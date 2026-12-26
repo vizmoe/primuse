@@ -32,12 +32,12 @@ struct SpokenWordTranscriptTimeObserver: View {
             .frame(width: 0, height: 0)
             .onRenderingVisibilityChange { isRenderingVisible = $0 }
             .task(id: shouldPoll) {
-                if isRenderingVisible {
+                if isRenderingVisible, !AppBackgroundFlag.flag.isSet {
                     onTick()
                 }
                 guard shouldPoll else { return }
-                // 和歌词页、普通文稿页同一个节奏:每 100 毫秒看一次。只有下标变了才写状态,不会多重画。
-                while !Task.isCancelled {
+                // 和歌词页、普通文稿页同一个节奏:每 100 毫秒看一次,锁了屏、切到别处就停着。只有下标变了才写状态,不会多重画。
+                while await AppBackgroundFlag.flag.waitUntilCleared() {
                     onTick()
                     do {
                         try await Task.sleep(for: .milliseconds(100))
@@ -47,7 +47,7 @@ struct SpokenWordTranscriptTimeObserver: View {
                 }
             }
             .onChange(of: isRenderingVisible) { _, visible in
-                if visible {
+                if visible, !AppBackgroundFlag.flag.isSet {
                     onTick()
                 }
             }
@@ -71,6 +71,7 @@ private struct SpokenWordTranscriptPausedTimeObserver: View {
         Color.clear
             .frame(width: 0, height: 0)
             .onChange(of: player.currentTime) { _, _ in
+                guard !AppBackgroundFlag.flag.isSet else { return }
                 onTick()
             }
     }

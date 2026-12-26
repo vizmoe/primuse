@@ -1,19 +1,6 @@
 import SwiftUI
 import PrimuseKit
 
-extension SongRadioBuilder {
-    static func queueForPlayback(from seed: Song, in library: MusicLibrary) async -> SongRadioQueue? {
-        let radio = await queue(from: seed, in: library)
-        if radio == nil, !Task.isCancelled {
-            PMToastPresenter.shared.show(.init(
-                key: "songRadio", message: String(localized: "song_radio_no_matches"),
-                systemImage: "dot.radiowaves.left.and.right"
-            ))
-        }
-        return radio
-    }
-}
-
 extension SongRadioOrigin {
     var queueLabel: String {
         switch self {
@@ -547,12 +534,13 @@ struct QueueView: View {
         offersStopPoint: Bool = false
     ) -> some View {
         let song = displayedSong ?? entry.song
+        let title = player.spokenWordQueueTitle(for: song, besideNumber: ordinal)
         // 停止点只给正在放和接下来的歌;Apple Music 自己排着队列时看不到曲终,不提供。
         let showsStopPoint = offersStopPoint && player.supportsEachTrackStop
         let stopsHere = player.stopsAfterQueueEntry(entry.id)
         let isDropTarget = dropTarget == reorderID && reorderID != nil
         let origin = player.songRadioOrigin(for: entry)?.queueLabel
-        let accessibilityLabel = [ordinal.formatted(), song.title, library.artistDisplayName(for: song), origin]
+        let accessibilityLabel = [ordinal.formatted(), title, library.artistDisplayName(for: song), origin]
             .compactMap { value in
                 guard let value, !value.isEmpty else { return nil }
                 return value
@@ -586,7 +574,7 @@ struct QueueView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     SongRowTrackNumber(number: ordinal, largestNumber: totalCount, respectsLibraryPreference: false)
-                    Text(song.title)
+                    Text(verbatim: title)
                         .font(.subheadline.weight(isPlaying ? .semibold : .regular))
                         .foregroundStyle(isPlaying ? Color.accentColor : Color.primary)
                         .lineLimit(1)

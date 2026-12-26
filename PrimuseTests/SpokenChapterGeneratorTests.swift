@@ -129,6 +129,7 @@ final class SpokenChapterGeneratorTests: XCTestCase {
         XCTAssertEqual(first.savedJobs.first?.completedRequests, 1_001)
         XCTAssertEqual(first.savedJobs.first?.status, .waitingForQuota)
         let resumed = SpokenChapterGenerator(checkpointURL: checkpoint, usesDefaultStorage: false)
+        await resumed.waitForStorageLoad()
         let job = try XCTUnwrap(resumed.savedJobs.first)
         XCTAssertEqual(job.retryAt, reset)
         var analyzed: [String] = []
@@ -171,6 +172,7 @@ final class SpokenChapterGeneratorTests: XCTestCase {
         await resumed.waitForCompletion()
         XCTAssertEqual(resumedCalls, 2)
         resumed.rename(songID: "one", index: 0, title: "Reviewed title")
+        await resumed.waitForPendingPersistence()
         let reopened = SpokenChapterGenerator(checkpointURL: checkpoint, usesDefaultStorage: false)
         reopened.start(songs: [song()], library: library, loadTranscript: { _ in self.transcript }, resuming: pausedID, request: { _ in
             XCTFail("A finished preview must not spend quota again"); throw G.Failure.invalidResponse
@@ -349,7 +351,9 @@ final class SpokenChapterGeneratorTests: XCTestCase {
         XCTAssertEqual(rows.last?.title, player.audiobookNowPlayingPresentation?.artist)
         player.currentSong = first
         player.refreshCurrentChapter()
-        XCTAssertEqual(player.spokenWordContentsRows().map(\.title), ["第1集 纸船", second.title])
+        // 目录左边已有序号列,名字里和它相同的「2_」不再写一遍(书页一直是这样);没有序号列的地方写回来。
+        XCTAssertEqual(player.spokenWordContentsRows().map(\.title), ["第1集 纸船", "纸塔（预告）"])
+        XCTAssertEqual(player.spokenWordContentsRows().map(\.line), ["第1集 纸船", "2. 纸塔（预告）"])
         XCTAssertEqual(player.audiobookNowPlayingPresentation?.artist, "第1集 纸船")
     }
 

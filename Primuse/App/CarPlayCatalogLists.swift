@@ -1,4 +1,5 @@
 #if os(iOS)
+@preconcurrency import CarPlay
 import Foundation
 import Observation
 import PrimuseKit
@@ -172,14 +173,17 @@ extension CarPlayCatalogLists {
         return shelf
     }
 
-    /// 打开的文件夹这一层的歌(碟号、曲号、标题排好),id 从目录索引取、歌按 id 分段从目录取,在主线程外排。
+    /// 打开的文件夹这一层的歌(碟号、曲号、标题排好),只读紧凑列在主线程外排序并按车机上限有界物化。
     func folderSongs(_ nodeID: LibraryFolderNodeID, in library: MusicLibrary,
                      folders: CarPlayFolderLibrary = .shared) -> [Song]? {
         guard let index = folders.index else { return nil }
         let indexRevision = UInt64(truncatingIfNeeded: folders.revision)
+        let limit = max(1, min(CPListTemplate.maximumItemCount, LibraryScale.maxMaterializedRows))
         return songs(.folderSongs(nodeID), in: library,
                      revisions: { [indexRevision, $0.songs, $0.membership, $0.everything] }) { reader in
-            .songs(try await CarPlayFolderLibrary.catalogSongs(in: nodeID, scope: .direct, index: index, reader: reader))
+            .songs(try await CarPlayFolderLibrary.catalogSongs(
+                in: nodeID, scope: .direct, index: index, reader: reader, limit: limit
+            ))
         }
     }
 
@@ -617,7 +621,7 @@ enum CarPlayPlaylistArtworkMemberCache {
     }
 
     private static var entries: [String: (key: Key, songIDs: Set<String>)] = [:]
-    private static let nonPodcastKinds = Set(LibraryCatalogContentKind.allCases).subtracting([.podcast])
+    private static let nonPodcastKinds = LibraryCatalogContentKind.libraryKinds.subtracting([.podcast])
 
     private static func makeKey(playlistID: String, in library: MusicLibrary) -> Key {
         Key(
@@ -674,7 +678,7 @@ enum CarPlayPlaylistArtworkMemberCache {
             ? LibrarySongScope(kinds: nonPodcastKinds, includesDisabledSources: false)
             : LibrarySongScope(includesDisabledSources: false)
         let lookup = library.authoritativeCatalogLookup ?? library.lookupOutsideTheModel
-        let disabled = library.disabledSourceIDs
+        let visibility = library.songVisibility
         let read: [Song]?
         if let host = library.catalogHost, host.revisions.isReadable {
             read = try? await host.reader.read { catalog -> [Song] in
@@ -684,7 +688,7 @@ enum CarPlayPlaylistArtworkMemberCache {
                     scope: scope,
                     isLikedSongs: isLikedSongs,
                     lookup: lookup,
-                    disabledSources: disabled,
+                    visibility: visibility,
                     catalog: catalog
                 )
             }
@@ -696,7 +700,7 @@ enum CarPlayPlaylistArtworkMemberCache {
                     scope: scope,
                     isLikedSongs: isLikedSongs,
                     lookup: lookup,
-                    disabledSources: disabled,
+                    visibility: visibility,
                     catalog: lookup.catalog
                 )
             }.value
@@ -768,7 +772,7 @@ enum CarPlayPlaylistArtworkMemberCache {
         scope: LibrarySongScope,
         isLikedSongs: Bool,
         lookup: LibraryCatalogSongLookup?,
-        disabledSources: Set<String>,
+        visibility: LibrarySongVisibility,
         catalog: LibraryCatalog
     ) throws -> [Song] {
         var picked: [Song] = []
@@ -781,7 +785,7 @@ enum CarPlayPlaylistArtworkMemberCache {
             let batch: [Song]
             if !isLikedSongs, let lookup, let resolved = try? lookup.songs(ids: slice) {
                 batch = resolved.compactMap { song in
-                    guard let song, !disabledSources.contains(song.sourceID) else { return nil }
+                    guard let song, visibility.shows(song) else { return nil }
                     return song
                 }
             } else {

@@ -181,6 +181,74 @@ final class MacPlaybackBarPlacementTests: XCTestCase {
             XCTAssertFalse(detached.showsFloatingSearch)
         }
     }
+
+    func testPlacementPersistsInWindowAndHiddenModesButNeverTransientDetach() throws {
+        let suite = "MacPlaybackBarPlacementTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertEqual(MacPlaybackBarPlacement.persistedMode(in: defaults), .docked)
+
+        let placement = MacPlaybackBarPlacement(defaults: defaults)
+        XCTAssertEqual(placement.mode, .docked)
+
+        placement.set(.floating)
+        XCTAssertEqual(MacPlaybackBarPlacement.persistedMode(in: defaults), .floating)
+        XCTAssertEqual(MacPlaybackBarPlacement(defaults: defaults).mode, .floating)
+
+        placement.set(.hidden)
+        XCTAssertEqual(MacPlaybackBarPlacement.persistedMode(in: defaults), .hidden)
+        XCTAssertEqual(MacPlaybackBarPlacement(defaults: defaults).mode, .hidden)
+
+        placement.set(.docked)
+        XCTAssertEqual(MacPlaybackBarPlacement.persistedMode(in: defaults), .docked)
+        XCTAssertEqual(MacPlaybackBarPlacement(defaults: defaults).mode, .docked)
+
+        // Detaching into desktop lyrics must not overwrite persisted in-window preference.
+        placement.set(.floating)
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 120, y: 120, width: 800, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.isReleasedWhenClosed = false
+        defer { hostWindow.close() }
+
+        let controller = DesktopLyricsWindowController(defaults: defaults, restoreOnLaunch: false)
+        defer { controller.hide(notifyUser: false) }
+
+        placement.set(.desktopLyrics, from: hostWindow, at: nil, desktopLyricsController: controller)
+        XCTAssertEqual(placement.mode, .desktopLyrics)
+        XCTAssertEqual(MacPlaybackBarPlacement.persistedMode(in: defaults), .floating)
+        XCTAssertEqual(MacPlaybackBarPlacement(defaults: defaults).mode, .floating)
+
+        // Closing detached desktop lyrics restores the prior in-window mode (.floating).
+        placement.desktopLyricsDidClose()
+        XCTAssertEqual(placement.mode, .floating)
+        XCTAssertEqual(MacPlaybackBarPlacement.persistedMode(in: defaults), .floating)
+
+        // Corrupt or manually written transient rawValue safely falls back to .docked.
+        defaults.set(MacPlaybackBarMode.desktopLyrics.rawValue, forKey: MacPlaybackBarPlacement.modeKey)
+        XCTAssertEqual(MacPlaybackBarPlacement.persistedMode(in: defaults), .docked)
+        XCTAssertEqual(MacPlaybackBarPlacement(defaults: defaults).mode, .docked)
+    }
+
+    /// 从哪里藏起播放栏都一样：重启以后再叫出来，还是藏之前的浮动，不是默认的停靠。
+    func testABarHiddenWhileFloatingComesBackFloatingAfterARelaunch() throws {
+        let suite = "MacPlaybackBarPlacementTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let placement = MacPlaybackBarPlacement(defaults: defaults)
+        placement.set(.floating)
+        placement.set(.hidden)
+
+        let relaunched = MacPlaybackBarPlacement(defaults: defaults)
+        XCTAssertEqual(relaunched.mode, .hidden)
+        MacPlaybackBarMenuController.toggleVisibility(currentMode: relaunched.mode, defaults: defaults) { relaunched.set($0) }
+        XCTAssertEqual(relaunched.mode, .floating)
+    }
 }
 
 @MainActor

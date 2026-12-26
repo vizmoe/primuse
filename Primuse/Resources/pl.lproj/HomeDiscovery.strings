@@ -44,6 +44,7 @@
 "home_freeform_style_coverGrid" = "Siatka okładek";
 "home_freeform_style_heroBanner" = "Duży baner";
 "home_freeform_style_collageCard" = "Kolaż okładek";
+"home_freeform_style_artistCards" = "Karty z portretem";
 "home_freeform_granularity_songs" = "Utwory";
 "home_freeform_granularity_albums" = "Albumy";
 "home_freeform_granularity_summaryCard" = "Karta zbiorcza";
@@ -141,6 +142,8 @@
 "home_freeform_granularity_label" = "Poziom zawartości";
 "home_freeform_rows_label" = "Liczba wierszy";
 "home_freeform_columns_label" = "Liczba kolumn";
+"home_freeform_columns_phone_label" = "Kolumny (iPhone w pionie)";
+"home_freeform_columns_phone_note" = "Tyle elementów mieści się w rzędzie na iPhonie w pionie. Na szerszych ekranach (iPhone w poziomie, rozłożony iPhone Duo, iPad, Mac) jest ich więcej, zależnie od szerokości, a większa liczba zmniejsza każdy element.";
 "home_freeform_cover_large" = "Duże okładki";
 "home_freeform_cover_small" = "Małe okładki";
 "home_freeform_sort_label" = "Sortowanie";

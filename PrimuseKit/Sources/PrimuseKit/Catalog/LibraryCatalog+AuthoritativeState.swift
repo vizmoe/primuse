@@ -224,7 +224,8 @@ extension LibraryCatalog {
 
     /// 快照同步的轻量只读读取:目录可能缺歌(从空重新开始、升级迁移可能少了歌)、还没重新扫描补齐
     /// (`catalog.rebuiltAfterCorruptionAt` 有值)时为 true。
-    /// 这时的曲库不完整,不能自动当成整份曲库上传去替换云端那一份。文件不在、读不了时为 false。
+    /// 这时的曲库不完整,不能自动或显式当成整份曲库上传去替换云端那一份。
+    /// 文件不在时为 false;文件存在但打不开或读失败时按不安全(true)处理,不把「查不到」当成「完整」。
     public static func startedEmptyAndNotYetRefilled(atCatalogPath path: String) -> Bool {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue else {
@@ -233,8 +234,14 @@ extension LibraryCatalog {
         var configuration = Configuration()
         configuration.label = "Primuse catalog rebuilt-mark read"
         configuration.busyMode = .timeout(5)
-        guard let queue = try? DatabaseQueue(path: path, configuration: configuration) else { return false }
-        return (try? queue.read { db in try Self.metaValue(MetaKey.rebuiltAfterCorruptionAt, in: db) != nil }) ?? false
+        for attempt in 0..<3 {
+            if let queue = try? DatabaseQueue(path: path, configuration: configuration),
+               let result = try? queue.read({ db in try Self.metaValue(MetaKey.rebuiltAfterCorruptionAt, in: db) != nil }) {
+                return result
+            }
+            if attempt < 2 { Thread.sleep(forTimeInterval: 0.015) }
+        }
+        return true
     }
 
     /// 歌已经重新扫描补齐:此后「目录里没有」重新算数。
@@ -463,6 +470,8 @@ public struct LibraryCatalogNonMusicClassificationSnapshot: Sendable {
     public let podcastOnlyIDs: Set<String>
     // crash-pattern: allow song-id-collection-property 后台目录环境音刷新临时集合
     public let ambientIDs: Set<String>
+    // crash-pattern: allow song-id-collection-property 后台刷新临时集合(标成「其他」的文件夹里的歌)
+    public let folderOnlyIDs: Set<String>
     public let musicVideoCount: Int
     public let spokenWordBookCount: Int
     public let spokenWordChapterCount: Int
@@ -655,7 +664,7 @@ extension LibraryCatalog {
             )
             overview.spokenWordCountsBySource = try Self.spokenWordCountsBySource(in: db)
             overview.musicVideoCount = try Self.musicVideoSongCount(in: db)
-            let (visSQL, visArgs) = try LibrarySongScope.visible.whereClause(in: db)
+            let (visSQL, visArgs) = try LibrarySongScope(includesExcluded: true).whereClause(in: db)
             let sourceCursor = try Row.fetchCursor(
                 db,
                 sql: "SELECT source.id, count(*) FROM song s JOIN source ON source.key = s.sourceKey WHERE \(visSQL) GROUP BY s.sourceKey",
@@ -663,6 +672,10 @@ extension LibraryCatalog {
             )
             while let row = try sourceCursor.next() {
                 overview.visibleCountBySource[row[0]] = row[1]
+            }
+            for hidden in try Self.excludedSongCounts(matching: visSQL, arguments: visArgs, in: db) where hidden.matching > 0 {
+                let shown = (overview.visibleCountBySource[hidden.sourceID] ?? 0) - hidden.matching
+                overview.visibleCountBySource[hidden.sourceID] = shown > 0 ? shown : nil
             }
             let (playSQL, playArgs) = try LibrarySongScope(playableOnly: true).whereClause(in: db)
             overview.hasPlayableVisibleSong = try Bool.fetchOne(
@@ -675,10 +688,11 @@ extension LibraryCatalog {
     /// 单条读连接内单趟扫描非音乐可见条目与分类统计,供 `MusicLibrary.refreshClassificationAndCountsFromTheCatalog` 使用。
     public func nonMusicClassificationSnapshot() throws -> LibraryCatalogNonMusicClassificationSnapshot {
         try reader.read { db in
-            let (sql, args) = try LibrarySongScope(kinds: [.spokenWord, .podcast, .ambient]).whereClause(in: db)
+            let (sql, args) = try LibrarySongScope(kinds: [.spokenWord, .podcast, .ambient, .folderOnly]).whereClause(in: db)
             var spokenOnly = Set<String>()
             var podcastOnly = Set<String>()
             var ambient = Set<String>()
+            var folderOnly = Set<String>()
             let cursor = try Row.fetchCursor(db, sql: "SELECT s.kind, s.id FROM song s WHERE \(sql)", arguments: args)
             while let row = try cursor.next() {
                 let kindRaw: Int = row[0]
@@ -687,6 +701,7 @@ extension LibraryCatalog {
                 case .spokenWord: spokenOnly.insert(id)
                 case .podcast: podcastOnly.insert(id)
                 case .ambient: ambient.insert(id)
+                case .folderOnly: folderOnly.insert(id)
                 default: break
                 }
             }
@@ -695,6 +710,7 @@ extension LibraryCatalog {
                 spokenOnlyIDs: spokenOnly,
                 podcastOnlyIDs: podcastOnly,
                 ambientIDs: ambient,
+                folderOnlyIDs: folderOnly,
                 musicVideoCount: try Self.musicVideoSongCount(in: db),
                 spokenWordBookCount: totals.books,
                 spokenWordChapterCount: totals.chapters,

@@ -64,8 +64,8 @@ struct TVNowPlayingView: View {
     @AppStorage(TVLyricsFontLevel.storageKey)
     private var lyricsFontLevelRawValue = TVLyricsFontLevel.standard.rawValue
     @Environment(\.accessibilityReduceTransparency) private var reduceLyricsTransparency
-    /// 逐字波浪:和 iPhone、Mac 同一个键,经 iCloud 键值同步(启动时在 App 里登记)。
-    @AppStorage(LyricSyllableWavePolicy.preferenceKey) private var lyricsSyllableWave = LyricSyllableWavePolicy.enabledByDefault
+    /// 逐字波浪与行距:和 iPhone、Mac 同一组键,经 iCloud 键值同步(启动时在 App 里登记)。
+    private var lyricsDisplay = TVLyricsDisplayPreferences()
     /// 和 iPhone、Mac 同一个键(设置 › 歌词 › 间奏提示点)。
     @AppStorage(PlayerAppearancePreferences.showsLyricsInterludeKey)
     private var showsLyricsInterlude = PlayerAppearancePreferences.showsLyricsInterludeByDefault
@@ -723,7 +723,7 @@ struct TVNowPlayingView: View {
 
     /// MV 全屏的控件排:标题、状态、进度和传输键。
     private var musicVideoChrome: some View {
-        let np = store.nowPlaying
+        let np = store.nowPlaying, playing = store.nowPlayingItemText
         return VStack(alignment: .leading, spacing: 0) {
             TVEyebrow(
                 text: PMString("ext.tv.nowPlaying.eyebrow"),
@@ -731,13 +731,13 @@ struct TVNowPlayingView: View {
             )
             .padding(.bottom, 18)
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(np.title)
+                Text(verbatim: playing.title)
                     .tvFont(size: 58, weight: .bold, relativeTo: .largeTitle)
                     .foregroundStyle(.white)
                     .lineLimit(2)
                 TVContentRatingBadge(songID: store.currentSongID)
             }
-            Text(np.artist)
+            Text(verbatim: playing.subtitle)
                 .tvFont(.cardTitle, weight: .regular)
                 .foregroundStyle(.white.opacity(0.74))
                 .padding(.top, 8)
@@ -1119,9 +1119,9 @@ struct TVNowPlayingView: View {
                 target: .previous
             ) { store.transportBackward() }
             focusedRoundButton(
-                icon: store.isPlaying ? "pause.fill" : "play.fill",
+                icon: store.playPauseAction.symbol,
                 size: 84,
-                accessibilityLabel: PMString(store.isPlaying ? "ext.control.pause" : "ext.control.play"),
+                accessibilityLabel: store.playPauseAction.tvLabel,
                 primary: true,
                 target: .playPause
             ) { store.togglePlayPause() }
@@ -1305,11 +1305,9 @@ struct TVNowPlayingView: View {
             ) { store.transportBackward() }
                 .disabled(!isSpokenWord && !availability.canGoPrevious)
             focusedRoundButton(
-                icon: store.isPlaying ? "pause.fill" : "play.fill",
+                icon: store.playPauseAction.symbol,
                 size: 76,
-                accessibilityLabel: PMString(
-                    store.isPlaying ? "ext.control.pause" : "ext.control.play"
-                ),
+                accessibilityLabel: store.playPauseAction.tvLabel,
                 primary: true,
                 immersiveDark: immersiveDark,
                 target: immersiveDark ? .songPrimary : .playPause
@@ -1471,7 +1469,7 @@ struct TVNowPlayingView: View {
                 let time = isCoveredWithSnapshot ? coveredPlayback.lyricTime : store.interpolatedTime()
                 let window = LyricsWindow(store: store, time: time, showsMarkers: showsLyricsInterlude,
                                           showsRestingMarkers: showsLyricsInterludeAlways)
-                CenteredLyricsLayout(center: window.center) {
+                CenteredLyricsLayout(center: window.center, spacing: lyricsDisplay.rowSpacing) {
                     ForEach(window.rows) { row in
                         switch row {
                         case .line(let index, let line, let handoverTime):
@@ -1487,7 +1485,7 @@ struct TVNowPlayingView: View {
             } else {
                 // 纯文本仍可手动浏览整篇。延迟创建的行只能读取与下标同一版的歌词。
                 ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 30) {
+                    LazyVStack(alignment: .leading, spacing: lyricsDisplay.rowSpacing) {
                         ForEach(lyrics.indices, id: \.self) { @Sendable index in
                             LazyItemCell {
                                 lyricLine(lyrics[index], index: index, songID: songID, handoverTime: nil,
@@ -1564,7 +1562,7 @@ struct TVNowPlayingView: View {
                 concurrent = nil
                 anchor = nil
             }
-            // 最小字号 40pt，另留 30pt 行距。上下各 12 句覆盖半屏和动画途中的相邻行。
+            // 最小字号 40pt，行距最窄 12pt。上下各 12 句覆盖半屏和动画途中的相邻行。
             let lower = max(0, (current ?? 0) - 12)
             let upper = min(lyrics.count, (current ?? 0) + 13)
             var entries: [Row] = []
@@ -1587,6 +1585,7 @@ struct TVNowPlayingView: View {
     /// 按实际行高让当前行居中，保留换行、和声、译文和注音占用的高度。
     struct CenteredLyricsLayout: Layout {
         let center: Int
+        var spacing = TVLyricsDisplayPreferences.standardRowSpacing
 
         func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
             proposal.replacingUnspecifiedDimensions()
@@ -1596,7 +1595,6 @@ struct TVNowPlayingView: View {
             guard subviews.indices.contains(center) else { return }
             let rowProposal = ProposedViewSize(width: bounds.width, height: nil)
             let heights = subviews.map { $0.sizeThatFits(rowProposal).height }
-            let spacing: CGFloat = 30
             var y = bounds.midY - heights[center] / 2 - heights.prefix(center).reduce(0, +) - CGFloat(center) * spacing
             for (index, row) in subviews.enumerated() {
                 row.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: rowProposal)
@@ -1695,7 +1693,7 @@ struct TVNowPlayingView: View {
                         writingDirection: ln.writingDirection,
                         alignment: flowAlignment,
                         handoverTime: nextLineTime,
-                        wavesSyllables: lyricsSyllableWave
+                        wave: lyricsDisplay.wave
                     )
                 }
             } else {
@@ -1721,7 +1719,7 @@ struct TVNowPlayingView: View {
                             activeStyle: lyricsColors.style(defaultColor: TVColor.text, layoutDirection: lyricLayoutDirection(for: background.writingDirection)),
                             writingDirection: background.writingDirection,
                             alignment: flowAlignment,
-                            wavesSyllables: lyricsSyllableWave
+                            wave: lyricsDisplay.wave
                         )
                     }
                     .opacity(0.72)
@@ -1893,8 +1891,8 @@ struct TVKaraokeLine: View {
     var italic: Bool = false
     var animatesLift: Bool = true
     var showsGlow: Bool = true
-    /// 逐字波浪(`syllableRaise`,见 TVKaraokeLine+Wave.swift)。
-    var wavesSyllables = false
+    /// 逐字波浪的起伏(`syllableRaise`,见 TVKaraokeLine+Wave.swift);没开波浪时是 nil。
+    var wave: LyricSyllableWaveFeel?
 
     @Environment(\.layoutDirection) private var inheritedLayoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

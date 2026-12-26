@@ -1173,6 +1173,8 @@ struct SongListView: View {
     @State private var folderIndexScopeToken = UUID()
     #if os(macOS)
     @State private var macViewMode: MacSongsViewMode = .list
+    @State private var macRatingSortOrder: MacSongRatingSortOrder? = nil
+    @State private var macRatingRows = MacSongRatingRowOrder()
     @Environment(\.locale) private var locale
     @State private var tableLayout = MacSongTableLayout.makeLibrary()
     @State private var macScrollChrome = MacSongScrollChromeModel()
@@ -1502,7 +1504,7 @@ struct SongListView: View {
                 }
             }
             .background {
-                SongListCatalogSelectionObserver(selection: selection, catalogList: catalogList)
+                SongListCatalogSelectionObserver(selection: selection, catalogList: catalogList, isCatalogActive: showsCatalogList)
             }
             .onDisappear(perform: handleViewDisappear)
             #if os(iOS)
@@ -1577,15 +1579,8 @@ struct SongListView: View {
                     syncFolderSortFromCache(order: newOrder, follows: follows)
                 }
                 if sortOrder != folderCache.sortOrder { sortOrder = folderCache.sortOrder }
-                // 目录列表的多选 id 取好后,已选里不在列表上的去掉(同 `pruneSelection`)。
-                let selectionModel = selection
-                catalogList.selectionIDsDidLoad = { ids in
-                    guard selectionModel.isActive, !selectionModel.isEmpty else { return }
-                    selectionModel.prune(to: Set(ids))
-                }
-                // NavigationStack keeps this destination alive while another
-                // tab is selected. Reuse its existing order instead of
-                // sorting 10K songs again on every return.
+                catalogList.bindSelectionPruning(to: selection)
+                // 切到别的标签页时这一页还留着:已有的顺序接着用,不是每次回来都重排一遍。
                 ensureSortedSnapshotIfNeeded()
                 if !publishReusableFolderIndex() {
                     scheduleFolderIndexRecompute()
@@ -1595,6 +1590,9 @@ struct SongListView: View {
                 }
                 handleLocationRequest(locationRequest)
             }
+            #if os(macOS)
+            .onChange(of: sortOrder) { _, _ in macRatingSortOrder = nil }
+            #endif
             .onChange(of: locationRequest) { _, request in
                 handleLocationRequest(request)
             }
@@ -1776,9 +1774,15 @@ struct SongListView: View {
         // 「已下载」只筛列表;整页的计数(空状态、来源筛选条)仍按整页。
         listScope.downloadedOnly = effectiveSongFilter == .downloaded
         var key = SongListCatalogList.Key(order: sortOrder.libraryOrder, scope: listScope, baseScope: base)
-        if sortOrder.criterion == .playCount {
+        #if os(macOS)
+        if let macRatingSortOrder {
+            key.ratingSort = MacSongRatingLookup.catalogRatingSort(in: library, order: macRatingSortOrder)
+        } else if sortOrder.criterion == .playCount {
             key.playCounts = LibrarySongPlayCounts(history: .shared)
         }
+        #else
+        if sortOrder.criterion == .playCount { key.playCounts = LibrarySongPlayCounts(history: .shared) }
+        #endif
         key.find = LibraryFindPolicy.query(projectionQuery)
         return key
     }
@@ -1894,7 +1898,7 @@ struct SongListView: View {
         }
     }
 
-    /// 目录列表上的动作要整份 id:按显示顺序取好再做(播放、加入队列、导出)。
+    /// 目录列表上的动作(播放、加入队列、导出、全选)要整份 id:按显示顺序取好再做,读不出来就提示。
     private func withCatalogSongIDs(_ body: @escaping @MainActor ([String]) -> Void) {
         Task { @MainActor in let ids = await catalogList.orderedSongIDs(); LibraryReadFailureNotice.deliver(ids, body) }
     }
@@ -2464,11 +2468,9 @@ struct SongListView: View {
         var visualHasher = Hasher()
         visualHasher.combine(library.playlistMembershipRevision); visualHasher.combine(LikeSymbolStyle.current)
         visualHasher.combine(PMColor.brand); visualHasher.combine(library.songReplacementToken)
-        visualHasher.combine(library.visibleSongCollectionRevision)
-        visualHasher.combine(PlayHistoryStore.shared.revision)
-        visualHasher.combine(sourceManager.offlineAudioSnapshotRevision)
-        visualHasher.combine(songPlays.revision)
-        visualHasher.combine(downloadedRevision)
+        visualHasher.combine(library.visibleSongCollectionRevision); visualHasher.combine(library.libraryReviewRevision)
+        visualHasher.combine(PlayHistoryStore.shared.revision); visualHasher.combine(sourceManager.offlineAudioSnapshotRevision)
+        visualHasher.combine(songPlays.revision); visualHasher.combine(downloadedRevision)
 
         return MacSongNativeTableConfig(
             rowCount: rowCount, rowRevision: rowRevision, loadedGeneration: loadedGeneration,
@@ -2477,8 +2479,10 @@ struct SongListView: View {
             showsHeader: tableLayout.showsHeader, columns: columns, columnWidths: columnWidths,
             sortOrder: sortOrder.libraryOrder, currentSongID: player.currentSong?.id,
             locatedSongID: songLocation.highlightedSongID, selectionIsActive: selection.isActive,
-            selectionRevision: selection.isActive ? selection.selectionRevision : 0, locale: locale,
-            playCountsBySongID: songPlays.counts, isSongDownloaded: { downloadedIDs.contains($0) },
+            selectionRevision: selection.selectionRevision, locale: locale,
+            playCountsBySongID: songPlays.counts, ratingSortOrder: macRatingSortOrder,
+            onSortByRating: { macRatingSortOrder = macRatingSortOrder?.toggled ?? .descending },
+            isSongDownloaded: { downloadedIDs.contains($0) },
             sourceLookup: sourceLookup, resetKey: request.resetKey, locateRequest: locateRequest,
             chromeModel: macScrollChrome, tableLayout: tableLayout, library: library,
             sourceManager: sourceManager, selection: selection, songAt: songAt,
@@ -2486,11 +2490,13 @@ struct SongListView: View {
             resolveAllSongIDs: resolveAllSongIDs, resolveRangeSongIDs: resolveRangeSongIDs, onPrefetchRange: onPrefetchRange,
             onPlay: { playSong($0) },
             onSort: { criterion in
+                macRatingSortOrder = nil
                 if showsFolderBrowser { folderFollowsListSort = true }
                 sortOrder = sortOrder.selecting(criterion)
             },
             enablesMetadataLinks: tableLayout.enablesMetadataLinks,
             onOpenArtist: { MacSongTableNavigation.openArtist(for: $0, in: library) },
+            onOpenNamedArtist: { MacSongTableNavigation.openArtist(named: $1, index: $2, for: $0, in: library) },
             onOpenAlbum: { MacSongTableNavigation.openAlbum(for: $0, in: library) },
             buildContextMenu: { buildMacSongContextMenu(for: $0) },
             onScrollInteractionChanged: { updateListInteraction(for: $0 ? .interacting : .idle) },
@@ -2500,22 +2506,21 @@ struct SongListView: View {
 
     @ViewBuilder
     private func macFlatSongList(rows: [SongListRowIdentity], request: MacSongLocationScrollRequest) -> some View {
+        let rated = macRatingSortOrder.map { macRatingRows.arranged(rows, in: library, order: $0) }
+        let displayRows = rated?.rows ?? rows, displayIDs = rated?.ids ?? filteredSongIDs
+        let rowRev = rated?.revision ?? listCache.rowOrderRevision
         if macViewMode == .list || macViewMode == .compact {
             let config = macNativeTableConfig(
-                rowCount: rows.count, rowRevision: listCache.rowOrderRevision, loadedGeneration: 0,
+                rowCount: displayRows.count, rowRevision: rowRev, loadedGeneration: 0,
                 request: request, downloadedIDs: downloadedSongIDs, downloadedRevision: UInt64(downloadedFilterRevision),
-                songAt: { rows.indices.contains($0) ? library.unobservedVisibleSong(id: rows[$0].id) : nil },
-                cachedSongAt: { rows.indices.contains($0) ? library.unobservedVisibleSong(id: rows[$0].id) : nil },
-                orderedSongIDs: { filteredSongIDs },
-                resolveAllSongIDs: { $0(filteredSongIDs) },
+                songAt: { displayRows.indices.contains($0) ? library.unobservedVisibleSong(id: displayRows[$0].id) : nil },
+                cachedSongAt: { displayRows.indices.contains($0) ? library.unobservedVisibleSong(id: displayRows[$0].id) : nil },
+                orderedSongIDs: { displayIDs }, resolveAllSongIDs: { $0(displayIDs) },
                 resolveRangeSongIDs: { range, done in
-                    let ids = filteredSongIDs
-                    guard !ids.isEmpty else { return }
-                    let lo = max(0, min(range.lowerBound, ids.count - 1))
-                    let hi = max(lo, min(range.upperBound, ids.count - 1))
-                    done(Array(ids[lo...hi]))
-                },
-                onPrefetchRange: { _ in }
+                    guard !displayIDs.isEmpty else { return }
+                    let lo = max(0, min(range.lowerBound, displayIDs.count - 1))
+                    done(Array(displayIDs[lo...max(lo, min(range.upperBound, displayIDs.count - 1))]))
+                }, onPrefetchRange: { _ in }
             )
             MacSongNativeTableSurface(config: config, chromeModel: macScrollChrome) {
                 macHeroChrome
@@ -2613,7 +2618,7 @@ struct SongListView: View {
 
     private func catalogSongGrid(rowCount: Int) -> some View {
         LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 20), count: 6),
+            columns: MacCoverGridPolicy.songs.gridItems(alignment: nil),
             alignment: .leading,
             spacing: 20
         ) {
@@ -2730,6 +2735,7 @@ struct SongListView: View {
                 .padding(.bottom, 112)
             }
         }
+        .macDetailBack(macFolderPath.isEmpty ? nil : { navigateMacFolder(to: macFolderPath.dropLast().last) })
         .scrollIndicators(.visible, axes: .vertical)
         .songLocationReader(songLocation, revision: FolderSongLocationRevision(
             nodeID: macFolderPath.last,
@@ -2772,11 +2778,11 @@ struct SongListView: View {
                     songFilter = .all
                 }
 
-                ForEach(sourcesStore.allSources.prefix(5), id: \.id) { source in
+                ForEach(sourcesStore.allSources, id: \.id) { source in
                     let count = showsCatalogList
                         ? catalogList.songCount(forSourceID: source.id)
                         : listCache.songCount(forSourceID: source.id)
-                    if count > 0 {
+                    if count > 0 || selectedSourceID == source.id {
                         sourceChip(title: source.name, count: count,
                                    color: sourceColor(source),
                                    active: selectedSourceID == source.id && effectiveSongFilter == .all) {
@@ -2789,6 +2795,7 @@ struct SongListView: View {
             }
             .padding(.vertical, 1)
         }
+        .pmEnableHorizontalDragScroll()
         .pmStopsAtVerticalBar()
     }
 
@@ -3042,30 +3049,25 @@ struct SongListView: View {
     }
 
     private func buildMacSongContextMenu(for song: Song) -> NSMenu {
-        MacSongContextMenuBuilder.buildMenu(
-            for: song,
-            library: library,
-            player: player,
-            sourceManager: sourceManager,
-            sourcesStore: sourcesStore,
-            backfill: backfill,
+        MacUnifiedSongNSMenu.build(
+            for: song, library: library, player: player, sourceManager: sourceManager,
+            sourcesStore: sourcesStore, backfill: backfill, selection: selection,
             actions: MacSongContextMenuActions(
-                play: { playSong($0) },
-                showInfo: { showSongInfo(for: $0) },
-                scrape: { openScrapeWindow(for: $0) },
-                editTags: { editTags(for: $0) },
+                play: { playSong($0) }, showInfo: { showSongInfo(for: $0) },
+                scrape: { openScrapeWindow(for: $0) }, editTags: { editTags(for: $0) },
                 editLyrics: { contextSongAction = SongRowActionRequest(song: $0, action: .editLyrics) },
                 addToPlaylist: { addToPlaylist($0) },
                 rereadTags: { contextSongAction = SongRowActionRequest(song: $0, action: .rereadTags) },
                 openPlaybackRange: { contextPlaybackRangeRequest = .init(song: $0, purpose: $1) },
                 share: { contextShareSong = $0 }
-            )
+            ),
+            onSimilar: { contextSongAction = SongRowActionRequest(song: $0, action: .similar) }
         )
     }
 
     private func songGrid(rows: [SongListRowIdentity]) -> some View {
         LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 20), count: 6),
+            columns: MacCoverGridPolicy.songs.gridItems(alignment: nil),
             alignment: .leading,
             spacing: 20
         ) {
@@ -3116,9 +3118,7 @@ struct SongListView: View {
                     .aspectRatio(1, contentMode: .fit)
 
                     if isCurrent {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
+                        SongRowPlayingWaveform(tint: .white, font: .system(size: 12, weight: .semibold))
                             .frame(width: 30, height: 30)
                             .background(PMColor.brand, in: .circle)
                             .shadow(color: .black.opacity(0.30), radius: 8, y: 2)
@@ -3377,7 +3377,8 @@ struct SongListView: View {
 
     /// 列表排好以前，定位也按当前页面的来源和内容范围判断。
     private func pageScopeContains(_ songID: String) -> Bool {
-        guard scope.showsAudiobookshelfContents(in: sourcesStore) || !library.nonMusicSongIDs.contains(songID),
+        guard scope.showsAudiobookshelfContents(in: sourcesStore) || !library.nonMusicSongIDs.contains(songID)
+                || (showsFolderBrowser && library.folderOnlySongIDs.contains(songID)),
               let song = library.unobservedVisibleSong(id: songID) else { return false }
         switch scope {
         case .library: return true
@@ -3487,14 +3488,11 @@ struct SongListView: View {
     }
     #endif
 
-    /// 过滤条件变了或歌被删了之后，丢掉已经不在列表里的选中项 —— 否则批量
-    /// 操作会作用到用户此刻根本看不见的歌上。
+    /// 筛选条件变了、歌被删了以后,丢掉已经不在列表里的选中项:不然批量操作会落到用户此刻看不见的歌上。
     private func pruneSelection() {
         guard selection.isActive, !selection.isEmpty else { return }
         if showsCatalogList {
-            // 目录列表的 id 还没取好时不修剪(取好后 `selectionIDsDidLoad` 再修剪)。
-            guard let ids = catalogList.selectionIDs else { return }
-            selection.prune(to: Set(ids))
+            Task { @MainActor in await catalogList.dropVanishedSongs(from: selection) }
             return
         }
         selection.prune(to: Set(batchOrderedSongIDs))
@@ -3923,7 +3921,7 @@ struct SongListView: View {
                   songListVersion.collectionRevision == collectionRevision,
                   library.playlistCollectionRevision == playlistRevision
             else { return }
-            folderCache.publish(prepared)
+            folderCache.publish(prepared, folderOnlySongIDs: library.folderOnlySongIDs)
             #if os(iOS) && DEBUG
             LibrarySectionSwitchTrace.mark("folder index built")
             #endif
@@ -3953,17 +3951,15 @@ struct SongListView: View {
         )
     }
 
-    /// 按目录建文件夹索引时的范围,与 `Scope.songs(in:sources:)` 同一口径:整库是音乐
-    /// (`musicSongs`),按源看是这个源的可见歌去掉有声与环境音(有声书服务器的源全要)。
+    /// 按目录建文件夹索引时的范围:`Scope.songs(in:sources:)` 那些(整库是音乐,按源看去掉有声与环境音,有声书服务器的源
+    /// 全要),再加上标成「其他」的文件夹里的歌,它们只在这里列出来。
     private var folderCatalogScope: SongListFolderCatalogScope {
         switch scope {
         case .library:
-            return SongListFolderCatalogScope(kinds: [.music], sourceID: nil)
+            return SongListFolderCatalogScope(kinds: LibraryCatalogContentKind.folderKinds, sourceID: nil)
         case .source(let sourceID):
-            return SongListFolderCatalogScope(
-                kinds: scope.showsAudiobookshelfContents(in: sourcesStore) ? nil : [.music, .collectionOnly],
-                sourceID: sourceID
-            )
+            let kinds = scope.showsAudiobookshelfContents(in: sourcesStore) ? nil : LibraryCatalogContentKind.folderKinds.union([.collectionOnly])
+            return SongListFolderCatalogScope(kinds: kinds, sourceID: sourceID)
         }
     }
 
@@ -3976,7 +3972,7 @@ struct SongListView: View {
         guard browseMode == .folder, !folderCache.hasIndex,
               let key = folderIndexReuseKey,
               let index = LibraryFolderIndexReuseCache.shared.index(for: key) else { return false }
-        folderCache.publish(index)
+        folderCache.publish(index, folderOnlySongIDs: library.folderOnlySongIDs)
         #if os(iOS) && DEBUG
         LibrarySectionSwitchTrace.mark("folder index reused")
         #endif
@@ -4962,7 +4958,6 @@ private struct MacLibraryFolderInlineContent: View {
     @Environment(ScanService.self) private var scanService
     @Environment(SourceManager.self) private var sourceManager
     @Environment(MusicScraperService.self) private var scraperService
-    @Environment(MetadataBackfillService.self) private var backfill
 
     let folderPath: [LibraryFolderNodeID]
     let folderCache: LibraryFolderBrowserCache
@@ -4970,7 +4965,6 @@ private struct MacLibraryFolderInlineContent: View {
     let selection: SongSelectionModel
     let onOpenFolder: (LibraryFolderNodeID) -> Void
     let onNavigate: (LibraryFolderNodeID?) -> Void
-    @State private var maintenance = LibraryFolderMaintenanceModel()
 
     @ViewBuilder
     var body: some View {
@@ -4979,7 +4973,7 @@ private struct MacLibraryFolderInlineContent: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 navigationBar(node)
 
-                LibraryFolderMaintenanceStatus(sourceID: nodeID.sourceID, model: maintenance)
+                LibraryFolderMaintenanceStatus(sourceID: nodeID.sourceID)
 
                 let children = folderCache.childIDs(of: nodeID)
                 if !children.isEmpty {
@@ -5053,7 +5047,6 @@ private struct MacLibraryFolderInlineContent: View {
             .foregroundStyle(PMColor.text)
             .help(parentTitle)
             .accessibilityLabel(Text(verbatim: parentTitle))
-
             Divider()
                 .frame(height: 18)
 
@@ -5117,14 +5110,11 @@ private struct MacLibraryFolderInlineContent: View {
             if let actions = LibraryFolderMaintenanceActions.make(
                 nodeID: node.id,
                 index: folderCache.index,
-                songIDs: memberSongIDs,
-                model: maintenance,
                 scanService: scanService,
                 sourceManager: sourceManager,
                 sourcesStore: sourcesStore,
                 library: library,
-                scraperService: scraperService,
-                backfill: backfill
+                scraperService: scraperService
             ) {
                 Menu {
                     LibraryFolderMaintenanceMenuItems(actions: actions)
@@ -5416,6 +5406,7 @@ private struct LibraryFolderSelectionButton: View {
         .buttonStyle(.plain)
         .disabled(snapshot.songCount == 0)
         .accessibilityAddTraits(snapshot.state == .all ? .isSelected : [])
+        .holdsSelectionState(membership)
     }
 }
 
@@ -5540,7 +5531,6 @@ private struct LibraryFolderNodeView: View {
     @Environment(ScanService.self) private var scanService
     @Environment(SourceManager.self) private var sourceManager
     @Environment(MusicScraperService.self) private var scraperService
-    @Environment(MetadataBackfillService.self) private var backfill
     #if os(iOS)
     @Environment(\.appNavigationMode) private var appNavigationMode
     #endif
@@ -5557,21 +5547,16 @@ private struct LibraryFolderNodeView: View {
     @AppStorage(SongListAppearance.storageKey)
     private var storedSongListAppearance = SongListAppearance.list.rawValue
     #endif
-    @State private var maintenance = LibraryFolderMaintenanceModel()
 
     private var maintenanceActions: LibraryFolderMaintenanceActions? {
-        // 只看成员(重新读取标签与先后无关):不为每一层开着的页面各排一份整棵子树。
         LibraryFolderMaintenanceActions.make(
             nodeID: nodeID,
             index: folderCache.index,
-            songIDs: folderCache.memberSongIDs(in: nodeID, listCache: listCache),
-            model: maintenance,
             scanService: scanService,
             sourceManager: sourceManager,
             sourcesStore: sourcesStore,
             library: library,
-            scraperService: scraperService,
-            backfill: backfill
+            scraperService: scraperService
         )
     }
 
@@ -5643,7 +5628,7 @@ private struct LibraryFolderNodeView: View {
                     macFolderHeader(node)
                     #endif
 
-                    LibraryFolderMaintenanceStatus(sourceID: nodeID.sourceID, model: maintenance)
+                    LibraryFolderMaintenanceStatus(sourceID: nodeID.sourceID)
 
                     let children = folderCache.childIDs(of: nodeID)
                     if !children.isEmpty {
@@ -6084,32 +6069,6 @@ private struct SongSelectionActivationObserver: View {
 }
 
 // MARK: - Catalog-backed rows (P2a)
-
-/// 目录列表里定位查行号的身份:哪首、对哪一版行号。
-private struct SongListCatalogLocateKey: Equatable {
-    let songID: String?
-    let rowRevision: Int
-}
-
-private struct SongListCatalogLocatedRow: Equatable {
-    let key: SongListCatalogLocateKey
-    let position: Int
-}
-
-/// 多选开始 / 结束时让目录列表取 / 放这份列表的 id。零尺寸子视图,父视图不观察多选状态。
-private struct SongListCatalogSelectionObserver: View {
-    let selection: SongSelectionModel
-    let catalogList: SongListCatalogList
-
-    var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .accessibilityHidden(true)
-            .onChange(of: selection.isActive, initial: true) { _, isActive in
-                catalogList.setWantsSelectionIDs(isActive)
-            }
-    }
-}
 
 #if os(iOS)
 /// `IOSSongListContainer` 的目录版:行数、分节来自目录,行按位置从当前那一份按页取,
@@ -6855,9 +6814,7 @@ private struct IOSSongListRow: View {
 
     var body: some View {
         let song = model.song
-        let membership = selection.isActive
-            ? selection.membership(for: song.id)
-            : nil
+        let membership = selection.isActive ? selection.membership(for: song.id) : nil
         let isSelected = membership?.isSelected == true
         Group {
             if let membership {
@@ -6907,6 +6864,7 @@ private struct IOSSongListRow: View {
                 )
             }
         }
+        .holdsSelectionState(membership)
         .songLocationRow(song.id, assignsScrollID: false, appearance: appearance)
         .task(id: scenePhase == .active && sourcesStore.source(id: song.sourceID)?.type == .local ? song.id : nil) {
             guard scenePhase == .active, sourcesStore.source(id: song.sourceID)?.type == .local else { return }
@@ -6982,10 +6940,7 @@ private struct IOSSelectionSongRow: View {
             Spacer(minLength: 8)
 
             if isPlaying {
-                Image(systemName: "speaker.wave.2.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tint)
-                    .accessibilityHidden(true)
+                SongRowPlayingWaveform(font: .caption.weight(.semibold))
             }
         }
         .frame(minHeight: 52)
@@ -7003,80 +6958,6 @@ private struct IOSSelectionSongRow: View {
                 return value
             }
             .joined(separator: " · ")
-    }
-}
-
-// MARK: - Folder maintenance
-
-private struct LibraryFolderMaintenanceMenuItems: View {
-    let actions: LibraryFolderMaintenanceActions
-
-    var body: some View {
-        if let rescan = actions.rescan {
-            Button(action: rescan) {
-                Label("folder_scan_incremental", systemImage: "arrow.clockwise")
-            }
-            .accessibilityIdentifier("libraryFolder.rescan")
-        }
-        if let rereadTags = actions.rereadTags {
-            Button(action: rereadTags) {
-                Label("reread_song_tags", systemImage: "tag")
-            }
-            .disabled(actions.isRereading)
-            .accessibilityIdentifier("libraryFolder.rereadTags")
-        }
-    }
-}
-
-/// 扫描进度只在这一行里读：扫描时 `scanStates` 一秒变好几次，放在页面主体上会让整页
-/// 跟着重绘（见扫描时音乐源页卡顿那次的教训）。
-private struct LibraryFolderMaintenanceStatus: View {
-    @Environment(ScanService.self) private var scanService
-
-    let sourceID: String
-    let model: LibraryFolderMaintenanceModel
-
-    var body: some View {
-        if let message {
-            HStack(spacing: 8) {
-                if isBusy {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-                Text(verbatim: message)
-                    .font(.footnote)
-                    .foregroundStyle(Color.secondary)
-                    .monospacedDigit()
-                    .lineLimit(2)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .accessibilityElement(children: .combine)
-        }
-    }
-
-    private var isScanning: Bool {
-        scanService.scanStates[sourceID]?.isScanning == true
-    }
-
-    private var isBusy: Bool { isScanning || model.isRereading }
-
-    private var message: String? {
-        if isScanning {
-            return String(localized: "scan_in_progress")
-        }
-        guard let progress = model.rereadProgress else { return nil }
-        if model.isRereading {
-            return String(
-                format: String(localized: "metadata_status_reread_progress_format"),
-                Int64(progress.processed), Int64(progress.total)
-            )
-        }
-        return String(
-            format: String(localized: "metadata_status_reread_result_format"),
-            Int64(progress.completed), Int64(progress.failed), Int64(progress.skipped)
-        )
     }
 }
 

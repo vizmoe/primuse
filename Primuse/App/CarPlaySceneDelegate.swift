@@ -43,8 +43,8 @@ final class CarPlaySceneDelegate: UIResponder {
     /// one refresh, so the main actor isn't pegged re-rendering CarPlay rows
     /// faster than anyone could read them.
     private var libraryRefreshTask: Task<Void, Never>?
-    private let libraryActions = NowPlayingLibraryActions()
-    private var songRadioTask: Task<Void, Never>?
+    var libraryActions = NowPlayingLibraryActions() // 测试里换成不联网的
+    var pendingSongRadio: PendingSongRadio?
 
     /// Currently visible queue page (if any). When the player advances, we
     /// patch its sections in place so the user sees the next track highlighted.
@@ -73,14 +73,15 @@ final class CarPlaySceneDelegate: UIResponder {
     /// taps Back, making the system button appear unresponsive.
     var nowPlayingPresentationTask: Task<Void, Never>?
     var nowPlayingPresentationRequestID: UUID?
-    private var isNowPlayingTransitionInFlight = false
-    private var navigationTransitionInFlight = false
+    var isNowPlayingTransitionInFlight = false
+    var navigationTransitionInFlight = false
     private let folderLibraryOwner = UUID()
-    private var connectionGeneration = 0
-    private var likeChangesObserver: NSObjectProtocol?
-    private var spokenWordChangesObserver: NSObjectProtocol?
-    private var podcastChangesObserver: NSObjectProtocol?
-    private var smartPlaylistChangesObserver: NSObjectProtocol?
+    var connectionGeneration = 0
+    var likeChangesObserver: NSObjectProtocol?
+    var likeChangesNotificationCenter: NotificationCenter = .default
+    var spokenWordChangesObserver: NSObjectProtocol?
+    var podcastChangesObserver: NSObjectProtocol?
+    var smartPlaylistChangesObserver: NSObjectProtocol?
     var radioControlLayoutObserver: NSObjectProtocol?
 
     var layout: CarPlayLayoutConfiguration { CarPlaySettingsStore.shared.configuration }
@@ -106,6 +107,7 @@ extension CarPlaySceneDelegate: CPTemplateApplicationSceneDelegate {
             self.interfaceController = interfaceController
             self.navigationTransitionInFlight = false
             self.isNowPlayingTransitionInFlight = false
+            self.removeNotificationObservers()
             self.connectionGeneration &+= 1
             let generation = self.connectionGeneration
             interfaceController.delegate = self
@@ -170,7 +172,7 @@ extension CarPlaySceneDelegate: CPTemplateApplicationSceneDelegate {
     private func installConnectionObservers(generation: Int) {
         observeLibraryChanges(generation: generation)
         observePlayerState(generation: generation)
-        observeLikeChanges()
+        observeLikeChanges(generation: generation)
         observeSpokenWordChanges(generation: generation)
         observePodcastChanges(generation: generation)
         observeLayoutChanges(generation: generation)
@@ -216,8 +218,8 @@ extension CarPlaySceneDelegate: CPTemplateApplicationSceneDelegate {
             self.staleDrillDownTemplates.removeAll()
             self.libraryRefreshTask?.cancel()
             self.libraryRefreshTask = nil
-            self.songRadioTask?.cancel()
-            self.songRadioTask = nil
+            self.pendingSongRadio?.task.cancel()
+            self.pendingSongRadio = nil
             self.nowPlayingNavigationCache.cancel()
             self.nowPlayingPresentationTask?.cancel()
             self.nowPlayingPresentationTask = nil
@@ -233,16 +235,7 @@ extension CarPlaySceneDelegate: CPTemplateApplicationSceneDelegate {
             self.lastPlayerState = nil
             self.lastObservedLiveRadio = false
             self.lastNowPlayingSignature = nil
-            if let observer = self.likeChangesObserver { NotificationCenter.default.removeObserver(observer) }
-            self.likeChangesObserver = nil
-            if let observer = self.spokenWordChangesObserver { NotificationCenter.default.removeObserver(observer) }
-            self.spokenWordChangesObserver = nil
-            if let observer = self.podcastChangesObserver { NotificationCenter.default.removeObserver(observer) }
-            self.podcastChangesObserver = nil
-            if let observer = self.smartPlaylistChangesObserver { NotificationCenter.default.removeObserver(observer) }
-            self.smartPlaylistChangesObserver = nil
-            if let observer = self.radioControlLayoutObserver { NotificationCenter.default.removeObserver(observer) }
-            self.radioControlLayoutObserver = nil
+            self.removeNotificationObservers()
         }
     }
 }
@@ -271,12 +264,11 @@ extension CarPlaySceneDelegate: CPInterfaceControllerDelegate {
 
     nonisolated func templateDidDisappear(_ aTemplate: CPTemplate, animated: Bool) {
         Task { @MainActor [weak self] in
-            guard let self, aTemplate === CPNowPlayingTemplate.shared else { return }
-            let remainsInStack = self.interfaceController?.templates.contains {
-                $0 === CPNowPlayingTemplate.shared
-            } ?? false
+            guard let self else { return }
+            self.handleFolderTemplateDisappeared(aTemplate)
+            guard aTemplate === CPNowPlayingTemplate.shared else { return }
+            let remainsInStack = self.interfaceController?.templates.contains { $0 === CPNowPlayingTemplate.shared } ?? false
             guard !remainsInStack else { return }
-
             // A real pop means the user chose to leave full screen. Invalidate
             // any delayed row-selection waiter so it cannot immediately re-push
             // the shared singleton and visually undo the Back action.
@@ -284,9 +276,7 @@ extension CarPlaySceneDelegate: CPInterfaceControllerDelegate {
             self.nowPlayingPresentationTask = nil
             self.nowPlayingPresentationRequestID = nil
             self.isNowPlayingTransitionInFlight = false
-            if let visible = self.tabBarTemplate?.selectedTemplate {
-                self.refreshVisibleRootTemplateIfStale(visible)
-            }
+            if let visible = self.tabBarTemplate?.selectedTemplate { self.refreshVisibleRootTemplateIfStale(visible) }
         }
     }
 }
@@ -508,7 +498,7 @@ extension CarPlaySceneDelegate {
         }
     }
 
-    private func finishNavigationTransition(label: String, error: Error?) {
+    func finishNavigationTransition(label: String, error: Error?) {
         navigationTransitionInFlight = false
         if let error {
             carplayLog.error("📱 navigation(\(label, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
@@ -945,7 +935,7 @@ extension CarPlaySceneDelegate {
             }
             else { pushAlbumDetail(album) }
         case .folder(let id, let directly):
-            if directly { CarPlayFolderLibrary.shared.songs(in: id) { [weak self] in self?.playCollection($0, title: item.title) } }
+            if directly { playFolder(nodeID: id, title: item.title) }
             else { pushFolderBrowser(nodeID: id) }
         case .radio(let id):
             let stations = AppServices.shared.radioStationsStore.stations
@@ -1297,17 +1287,15 @@ extension CarPlaySceneDelegate {
             CollectionEntry(title: NSLocalizedString(style.titleKey, comment: ""),
                             symbol: layout.visualStyle == style ? "checkmark.circle.fill" : "rectangle.3.group") { [weak self] in
                 CarPlaySettingsStore.shared.configuration.applyVisualStyle(style)
-                self?.interfaceController?.popTemplate(animated: true, completion: nil)
+                self?.safePop(label: "LayoutVisualStyle")
             }
         }
         entries += CarPlayLayoutPreset.allCases.map { preset in
             CollectionEntry(title: NSLocalizedString(preset.titleKey, comment: ""),
                             symbol: layout.matchingPreset == preset ? "checkmark.circle.fill" : "rectangle.3.group") { [weak self] in
                 CarPlaySettingsStore.shared.configuration.apply(preset)
-                self?.interfaceController?.popTemplate(animated: true) { [weak self] success, _ in
-                    Task { @MainActor in
-                        if success, preset == .focus { self?.showExistingNowPlaying() }
-                    }
+                self?.safePop(label: "LayoutPreset") { [weak self] success in
+                    if success, preset == .focus { self?.showExistingNowPlaying() }
                 }
             }
         }
@@ -1315,10 +1303,8 @@ extension CarPlaySceneDelegate {
             CollectionEntry(title: saved.name,
                             symbol: layout == saved.configuration ? "checkmark.circle.fill" : "rectangle.3.group") { [weak self] in
                 CarPlaySettingsStore.shared.configuration = saved.configuration
-                self?.interfaceController?.popTemplate(animated: true) { [weak self] success, _ in
-                    Task { @MainActor in
-                        if success, saved.configuration.opensNowPlayingOnConnect { self?.showExistingNowPlaying() }
-                    }
+                self?.safePop(label: "SavedLayout") { [weak self] success in
+                    if success, saved.configuration.opensNowPlayingOnConnect { self?.showExistingNowPlaying() }
                 }
             }
         }
@@ -1352,6 +1338,7 @@ extension CarPlaySceneDelegate {
     private func updateFolderTemplate(_ template: CPListTemplate, nodeID: LibraryFolderNodeID?) {
         if template === interfaceController?.topTemplate { cancelArtworkTasks() }
         let folders = CarPlayFolderLibrary.shared
+        folders.cancelPendingFolderPlayback()
         let index = folders.index
         template.userInfo = DetailContext.folder(nodeID)
         template.emptyViewTitleVariants = [folders.isLoading ? String(localized: "carplay_loading_folders") : String(localized: "carplay_empty_folders")]
@@ -1368,10 +1355,10 @@ extension CarPlaySceneDelegate {
                 let title = HomeDiscoveryText.folderTitle(node)
                 entries += [
                     CollectionEntry(title: String(localized: "carplay_play_all"), subtitle: title, symbol: "play.fill") { [weak self] in
-                        folders.songs(in: nodeID) { self?.playCollection($0, title: title) }
+                        self?.playFolder(nodeID: nodeID, title: title)
                     },
                     CollectionEntry(title: String(localized: "carplay_shuffle_all"), symbol: "shuffle") { [weak self] in
-                        folders.songs(in: nodeID) { self?.playCollection($0, title: title, shuffled: true) }
+                        self?.playFolder(nodeID: nodeID, title: title, shuffled: true)
                     }
                 ]
             }
@@ -1391,12 +1378,7 @@ extension CarPlaySceneDelegate {
                 return template.updateSections(sections + CarPlayArtistLists.preparingSections)
             }
             let items = songs.prefix(remaining).enumerated().map { index, song in
-                songItem(
-                    song,
-                    ordinal: index + 1,
-                    queueProvider: { (songs, index) },
-                    loadsArtwork: CarPlayArtworkLoadPolicy.shouldLoad(index: index)
-                )
+                folderSongItem(song, ordinal: index + 1, nodeID: nodeID, loadsArtwork: CarPlayArtworkLoadPolicy.shouldLoad(index: index))
             }
             if !items.isEmpty { sections.append(CPListSection(items: items)) }
         }
@@ -1653,14 +1635,14 @@ extension CarPlaySceneDelegate {
             ))
             if let position = SpokenWordBookSupport.chapterPosition(book) { details.append(position) }
         } else {
-            let subtitle = SpokenWordBookSupport.subtitle(book)
+            let subtitle = SpokenWordBookSupport.subtitle(book, authorOverride: isLocalPodcast ? nil : SpokenWordBookSupport.names(of: book).credit)
             if !subtitle.isEmpty { details.append(subtitle) }
         }
         let pixelSize = Int(CarPlayTemplateImages.listSide * artworkScale)
         let cover = loadsArtwork ? coverSong : nil
         let cached = cover.flatMap { initialArtwork(.song($0), pixelSize: pixelSize) }
         let item = CPListItem(
-            text: book.title,
+            text: isLocalPodcast ? book.title : SpokenWordBookSupport.title(of: book),
             detailText: details.isEmpty ? nil : details.joined(separator: " · "),
             image: cached ?? CarPlayTemplateImages.placeholder(CarPlayMainTab.Kind.spokenWord.symbol)
         )
@@ -1674,7 +1656,7 @@ extension CarPlaySceneDelegate {
         if let cover { loadArtwork(for: cover, into: item, skipInitialLoad: cached != nil) }
         item.handler = { [weak self] _, completion in
             Task { @MainActor in
-                await self?.playShelfEntry(book.id, podcast: isLocalPodcast, title: book.title)
+                self?.playShelfEntry(book.id, podcast: isLocalPodcast, title: isLocalPodcast ? book.title : SpokenWordBookSupport.title(of: book))
                 completion()
             }
         }
@@ -1831,8 +1813,7 @@ extension CarPlaySceneDelegate {
         if let podcastSong { loadArtwork(for: podcastSong, into: item, skipInitialLoad: cached != nil) }
         item.handler = { [weak self] _, completion in
             Task { @MainActor in
-                await AppServices.shared.playerService.playPodcast(episode, continuing: continuing)
-                self?.pushNowPlayingIfNeeded()
+                self?.playPodcastEpisode(episode, continuing: continuing)
                 completion()
             }
         }
@@ -1962,7 +1943,7 @@ extension CarPlaySceneDelegate {
         presentMessage(String(format: String(localized: "carplay_play_failed_format"), songTitle))
     }
 
-    private func presentMessage(_ title: String) {
+    func presentMessage(_ title: String) {
         guard let controller = interfaceController, controller.presentedTemplate == nil else { return }
         let alert = CPAlertTemplate(
             titleVariants: [title],
@@ -2330,24 +2311,6 @@ extension CarPlaySceneDelegate {
         return sheet(actions)
     }
 
-    func startSongRadio(from song: Song) {
-        songRadioTask?.cancel()
-        let services = AppServices.shared
-        let player = services.playerService
-        let queueToken = player.queueRequestToken
-        songRadioTask = Task { @MainActor [weak self] in
-            let radio = await SongRadioBuilder.queue(from: song, in: services.musicLibrary, fallbackHold: .carPlay)
-            guard !Task.isCancelled, let self, self.interfaceController != nil,
-                  player.queueRequestToken == queueToken, player.currentSong?.id == song.id,
-                  !player.isLiveRadio, !player.currentItemIsSpokenWord else { return }
-            guard let radio else {
-                self.presentMessage(String(localized: "similar_songs_empty"))
-                return
-            }
-            await radio.play(on: player)
-        }
-    }
-
     /// 「前往专辑」（系统的专辑 / 艺人键）先专辑、没有再艺人；「前往艺人」只看艺人，几位就先列出来。
     /// 和按钮亮不亮读的是同一处（`CarPlayNowPlayingNavigationCache.targets`），读完歌已经换了就不推。
     func openCurrentSong(artistsOnly: Bool) async {
@@ -2438,7 +2401,7 @@ extension CarPlaySceneDelegate {
 
     /// 喜欢当前曲目。改完库以后要立刻重绘按钮 —— `playlistSongIDs` 是
     /// private 的, observePlayerState 观察不到它, 靠通知或这里手动刷新。
-    /// 搜索里点播、还不在曲库的 Apple Music 歌先加进资料库、同步进来,再标在那一行上。
+    /// 搜索里点播、还不在曲库的:Apple Music 歌先加进资料库、同步进来再标在那一行上,服务器歌曲发给那台服务器。
     private func toggleLiked() {
         let player = AppServices.shared.playerService
         let library = AppServices.shared.musicLibrary
@@ -2450,9 +2413,9 @@ extension CarPlaySceneDelegate {
             player.republishNowPlayingSurfaces()
         } else {
             guard !libraryActions.isBusy else { return }
+            let desired = !isCurrentSongLiked(song)
             Task { @MainActor [weak self] in
-                guard let self,
-                      await self.libraryActions.perform(.like(true), song: song, library: library) else { return }
+                guard let self, await self.libraryActions.perform(.like(desired), song: song, library: library) else { return }
                 player.republishNowPlayingSurfaces()
                 self.refreshNowPlayingButtons()
             }
@@ -2512,7 +2475,7 @@ extension CarPlaySceneDelegate {
                 ? initialArtwork(.song(song), pixelSize: pixelSize)
                 : nil
             let item = CPListItem(
-                text: "\((offset + 1).formatted()). \(song.title)",
+                text: player.queueTitle(for: song, ordinal: offset + 1),
                 detailText: AppServices.shared.musicLibrary.artistDisplayName(for: song)
                     ?? song.albumTitle,
                 image: cached ?? CarPlayTemplateImages.placeholder("music.note")
@@ -2558,6 +2521,7 @@ extension CarPlaySceneDelegate {
     /// chapter can be finished or an item reclassified. Only a spoken-word
     /// list on screen is rebuilt; elsewhere it is marked stale.
     private func observeSpokenWordChanges(generation: Int) {
+        if let observer = spokenWordChangesObserver { NotificationCenter.default.removeObserver(observer) }
         spokenWordChangesObserver = NotificationCenter.default.addObserver(
             forName: .primuseSpokenWordDidChange,
             object: nil,
@@ -2575,6 +2539,8 @@ extension CarPlaySceneDelegate {
 
     /// 订阅变了、刷出了新单集:屏上的播客列表就地重建,不在屏上的标签页等切过去时再建。
     private func observePodcastChanges(generation: Int) {
+        if let observer = podcastChangesObserver { NotificationCenter.default.removeObserver(observer) }
+        if let observer = smartPlaylistChangesObserver { NotificationCenter.default.removeObserver(observer) }
         podcastChangesObserver = NotificationCenter.default.addObserver(
             forName: .primusePodcastsDidChange,
             object: nil,
@@ -2615,20 +2581,6 @@ extension CarPlaySceneDelegate {
                 rebuildRootTemplate(root)
             } else {
                 staleRootTemplates.insert(ObjectIdentifier(root))
-            }
-        }
-    }
-
-    private func observeLikeChanges() {
-        likeChangesObserver = NotificationCenter.default.addObserver(
-            forName: .primusePlaylistsDidChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            let ids = note.userInfo?["ids"] as? [String]
-            guard ids?.contains(MusicLibrary.likedSongsPlaylistID) ?? true else { return }
-            Task { @MainActor [weak self] in
-                self?.refreshNowPlayingButtons()
             }
         }
     }
@@ -2691,7 +2643,9 @@ extension CarPlaySceneDelegate {
         let player = AppServices.shared.playerService
         return CarPlayPlayerState(
             songID: player.currentSong?.id,
-            songTitle: player.currentSong?.title,
+            songTitle: player.currentSong.map { _ in player.nowPlayingItemText.title },
+            queueTitle: player.currentSong.map { player.spokenWordQueueTitle(for: $0) },
+            queueNamesRevision: player.spokenWordNamesRevision,
             stationID: player.currentRadioStation?.id,
             stationName: player.currentRadioStation?.name,
             isPlaying: player.isPlaying,
@@ -2711,9 +2665,8 @@ extension CarPlaySceneDelegate {
             _ = player.carPlayAudioQuality
             _ = player.audioEngine.observedOutputSampleRate
             _ = player.currentItemIsSpokenWord
-            _ = player.currentChapterIndex
-            _ = player.sleepStopAfterChapter
-            _ = player.sleepStopAfterSongID
+            _ = (player.currentChapterIndex, player.spokenWordNamesRevision)
+            _ = (player.sleepStopAfterChapter, player.sleepStopAfterSongID)
             _ = CarPlaySettingsStore.shared.favoriteStationIDs
             _ = player.playbackSettings.outputMode
             _ = player.isSystemAudioPlaybackActive
@@ -2726,8 +2679,7 @@ extension CarPlaySceneDelegate {
                 _ = player.playbackSettings.spokenWordSmartSpeedLevel
             }
             _ = SpokenWordAudioEffectsPreferences.shared.revision
-            _ = player.spokenWordSkipForwardSeconds
-            _ = player.spokenWordSkipBackwardSeconds
+            _ = (player.spokenWordSkipForwardSeconds, player.spokenWordSkipBackwardSeconds)
             _ = player.currentIndex
             _ = player.isLiveRadio
             _ = player.currentRadioStation?.id

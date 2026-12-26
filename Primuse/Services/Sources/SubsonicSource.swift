@@ -51,6 +51,7 @@ actor SubsonicSource: RefreshingMetadataSongConnector, ServerScrobblingConnector
     var isOpenSubsonic = false
     /// Navidrome 网页接口的会话(用户管理、变化源与歌曲信息里的真实路径共用)。只在内存里,连接器换掉就没了。
     var navidromeAdminSession: NavidromeAdmin.Session?
+    var navidromeAdminLoginTask: Task<NavidromeAdmin.Session, Error>?
     /// Set by `scanSongs` when the catalogue moved while it was being paged.
     private var catalogDriftInLastWalk = false
     /// 走查读到的每首歌的 `userRating`(Navidrome 对未评分的歌省略这一项,按 0 记)。
@@ -276,7 +277,9 @@ actor SubsonicSource: RefreshingMetadataSongConnector, ServerScrobblingConnector
         mediaTransportGeneration &+= 1
         if let scanID = catalogScanID { await endCatalogEnrichment(scanID: scanID) }
         clearCatalogObservations()
-        isConnected = false
+        navidromeAdminLoginTask?.cancel(); navidromeAdminLoginTask = nil; navidromeAdminSession = nil
+        downloadEndpointRejected = false; verifiedRouteGeneration = nil; songSearchRequestPageSizeLimit = nil
+        resolvedMediaCacheURLs.removeAll(keepingCapacity: false); isConnected = false
     }
 
     private func clearCatalogObservations() {
@@ -286,6 +289,7 @@ actor SubsonicSource: RefreshingMetadataSongConnector, ServerScrobblingConnector
     }
 
     deinit {
+        navidromeAdminLoginTask?.cancel()
         albumMetadataTask?.cancel()
         prefetchedSongPage?.task.cancel()
         if ownsSession { session.invalidateAndCancel() }
@@ -966,9 +970,9 @@ actor SubsonicSource: RefreshingMetadataSongConnector, ServerScrobblingConnector
                 continuesAfterShortPage: true
             ) else { return catalog }
             offset = nextOffset
-            page = try await (usesScanPrefetch
-                ? catalogSongPage(offset: offset, path: path)
-                : search3SongPage(offset: offset, path: path))
+            page = try await ScanRequestRetryPolicy.asking { // 断一下隔一会儿再要这一页，不从头走。
+                try await (usesScanPrefetch ? catalogSongPage(offset: offset, path: path) : search3SongPage(offset: offset, path: path))
+            }
         }
     }
 
@@ -1539,23 +1543,7 @@ actor SubsonicSource: RefreshingMetadataSongConnector, ServerScrobblingConnector
     }
 
     func streamData(for path: String) async throws -> AsyncThrowingStream<Data, Error> {
-        let localURL = try await localURL(for: path)
-        return AsyncThrowingStream { continuation in
-            Task {
-                do {
-                    let handle = try FileHandle(forReadingFrom: localURL)
-                    defer { try? handle.close() }
-                    while true {
-                        let chunk = try autoreleasepool { try handle.read(upToCount: 64 * 1024) } ?? Data()
-                        if chunk.isEmpty { break }
-                        continuation.yield(chunk)
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-        }
+        streamLocalFileChunks(at: try await localURL(for: path))
     }
 
     /// HTTP Range 读取原文件流 —— 给 prewarm(head+tail) 与 CloudPlaybackSource
@@ -2313,6 +2301,7 @@ actor SubsonicSource: RefreshingMetadataSongConnector, ServerScrobblingConnector
     func fetchRatedServerAlbums() async throws -> [String: Int]? {
         try await connect()
         var ratings: [String: Int] = [:]
+        var seenAlbumIDs: Set<String> = []
         var offset = 0
         for _ in 0..<Self.maximumRatedAlbumPages {
             try Task.checkCancellation()
@@ -2327,15 +2316,17 @@ actor SubsonicSource: RefreshingMetadataSongConnector, ServerScrobblingConnector
             guard let albums = container.albumList2.map({ $0.album ?? [] }) else {
                 throw SourceError.connectionFailed("Subsonic getAlbumList2 response is missing albumList2")
             }
+            var addedNewAlbum = false
             for album in albums {
                 guard let rating = album.userRating else { return nil }
                 guard (0...5).contains(rating) else {
                     throw SourceError.connectionFailed("Invalid Subsonic album rating")
                 }
+                if seenAlbumIDs.insert(album.id).inserted { addedNewAlbum = true }
                 if rating > 0 { ratings[album.id] = rating }
             }
+            if albums.isEmpty || !addedNewAlbum || albums.count < Self.pageSize { return ratings }
             offset += albums.count
-            if albums.count < Self.pageSize { return ratings }
         }
         throw SourceError.connectionFailed("Subsonic rated album list exceeded the safety limit")
     }
@@ -2417,36 +2408,30 @@ actor SubsonicSource: RefreshingMetadataSongConnector, ServerScrobblingConnector
 
     // MARK: - Similar songs (Song Radio)
 
-    nonisolated func serverSongID(for path: String) -> String? {
-        let last = (path as NSString).lastPathComponent
-        guard !last.isEmpty else { return nil }
-        return (last as NSString).deletingPathExtension
-    }
-
     /// 优先调用 OpenSubsonic / Subsonic ID3 接口 `getSimilarSongs2`，若无结果或旧服务端不支持则回退 `getSimilarSongs`。
     func fetchSimilarSongIDs(for path: String, limit: Int) async throws -> [String] {
         guard let seedID = songID(from: path), !seedID.isEmpty, limit > 0 else { return [] }
         try await connect()
-        let count = String(max(1, min(limit, 100)))
-        let query = [
-            URLQueryItem(name: "id", value: seedID),
-            URLQueryItem(name: "count", value: count),
-        ]
-
-        var rawIDs: [String] = []
-        do {
-            let v2: SimilarSongs2Container = try await requestJSON("getSimilarSongs2", query: query)
-            rawIDs = (v2.similarSongs2?.song ?? []).map(\.id)
-        } catch {
-            // 部分旧版 Subsonic 服务端只实现 getSimilarSongs，继续回退尝试。
-        }
-        if rawIDs.isEmpty {
-            if let v1: SimilarSongsContainer = try? await requestJSON("getSimilarSongs", query: query) {
-                rawIDs = (v1.similarSongs?.song ?? []).map(\.id)
-            }
+        let count = URLQueryItem(name: "count", value: String(max(1, min(limit, 100))))
+        let query = [URLQueryItem(name: "id", value: seedID), count]
+        // 部分旧版 Subsonic 服务端只实现 getSimilarSongs，答的是「没有这个接口」，继续回退尝试。
+        let v2: SimilarSongs2Container? = try await similarSongsReply("getSimilarSongs2", query: query)
+        var rawIDs = (v2?.similarSongs2?.song ?? []).map(\.id)
+        // Navidrome 的两个接口是同一段代码，第一个说没有就是没有。
+        if rawIDs.isEmpty, serverType?.lowercased() != "navidrome" {
+            let v1: SimilarSongsContainer? = try await similarSongsReply("getSimilarSongs", query: query)
+            rawIDs = (v1?.similarSongs?.song ?? []).map(\.id)
         }
         var seen: Set<String> = [seedID]
         return rawIDs.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// 服务器答了「不行」是 nil。没等到答复往上报：换个接口再发一遍，服务器又要从头找一次。
+    private func similarSongsReply<C: SubsonicResponseContainer>(_ method: String, query: [URLQueryItem]) async throws -> C? {
+        do {
+            let reply: C = try await responseJSON(method, query: query)
+            return reply.status == "ok" ? reply : nil
+        } catch where !SimilarSongsReply.gotNoAnswer(error) { return nil }
     }
 
     // MARK: - Song construction
@@ -3941,23 +3926,25 @@ private struct LyricsList: Decodable {
 
 /// Airsonic's editor uses a separate web session from its REST API. Keep
 /// cookies source-local and capture login redirects before following them.
-private actor AirsonicTagEditorClient {
+actor AirsonicTagEditorClient {
     private let baseURL: URL
     private let username: String
     private let password: String
     private let session: URLSession
+    private let pollTimeout: TimeInterval
+    private let maxPolls: Int
     private var cookies: [String: String] = [:]
 
-    init(baseURL: URL, username: String, password: String, session: URLSession?, tlsHostname: String?) {
-        self.baseURL = baseURL
-        self.username = username
-        self.password = password
+    init(
+        baseURL: URL, username: String, password: String,
+        session: URLSession?, tlsHostname: String?,
+        pollTimeout: TimeInterval = 30, maxPolls: Int = 60
+    ) {
+        self.baseURL = baseURL; self.username = username; self.password = password
+        self.pollTimeout = max(0.05, pollTimeout); self.maxPolls = max(1, maxPolls)
         let configuration = session?.configuration ?? .ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 30
-        configuration.timeoutIntervalForResource = 60
+        configuration.httpShouldSetCookies = false; configuration.httpCookieStorage = nil; configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 30; configuration.timeoutIntervalForResource = 60
         self.session = URLSession(configuration: configuration, delegate: AirsonicWebSessionDelegate(
             trust: SmartSSLDelegate(redirectPolicy: .sameEndpoint,
                 alternateServerTrustHostname: tlsHostname,
@@ -4090,7 +4077,9 @@ private actor AirsonicTagEditorClient {
 
     private func poll(route: String, command: String) async throws -> String {
         var buffered = ""
-        for _ in 0..<3 {
+        let deadline = Date().addingTimeInterval(pollTimeout)
+        for _ in 0..<maxPolls {
+            try Task.checkCancellation()
             let response = try await request(route + "/xhr", body: Data())
             for chunk in try AirsonicTagEditingProtocol.sockJSMessages(response) {
                 buffered += chunk
@@ -4106,6 +4095,7 @@ private actor AirsonicTagEditorClient {
                     }
                 }
             }
+            if Date() >= deadline { break }
         }
         throw URLError(.timedOut)
     }

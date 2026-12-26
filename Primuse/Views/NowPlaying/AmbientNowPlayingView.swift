@@ -13,14 +13,19 @@ struct AmbientNowPlayingLayout<Volume: View>: View {
     /// 封面取出来的控件色,光环按它和环境音自己的颜色呼吸。
     let accent: Color
     let showsVolume: Bool
-    var isRenderingVisible = true
+    var isRenderingVisible: Bool = true
     @ViewBuilder let volume: () -> Volume
     let onShowSleepTimer: () -> Void
     let onEnterFullscreen: () -> Void
 
     @Environment(AudioPlayerService.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isRenderingSceneActive) private var isRenderingSceneActive
+    @Environment(\.playerSurfaceIsAwake) private var surfaceIsAwake
+
+    private var isVisibleAndActive: Bool {
+        isRenderingVisible && isRenderingSceneActive && surfaceIsAwake
+    }
 
     var body: some View {
         let isLandscape = size.width > size.height * 1.15
@@ -78,8 +83,8 @@ struct AmbientNowPlayingLayout<Volume: View>: View {
                 isAnimating: AmbientNowPlayingSidePane.shouldAnimateHalo(
                     isPlaying: player.isPlaying,
                     reduceMotion: reduceMotion,
-                    isRenderingVisible: isRenderingVisible,
-                    isSceneActive: scenePhase == .active
+                    isRenderingVisible: isRenderingVisible && surfaceIsAwake,
+                    isSceneActive: isRenderingSceneActive
                 ),
                 diameter: side
             )
@@ -175,7 +180,7 @@ struct AmbientNowPlayingLayout<Volume: View>: View {
                 Image(systemName: "moon.zzz")
                     .font(.subheadline.weight(.semibold))
                 if let end = player.sleepTimerEndDate {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                    TimelineView(.animation(minimumInterval: 1, paused: !isVisibleAndActive)) { context in
                         Text(verbatim: AmbientSleepRemainingText.text(until: end, now: context.date))
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                     }
@@ -236,11 +241,12 @@ struct AmbientNowPlayingSidePane: View {
     let primary: Color
     let secondary: Color
     let accent: Color
-    var isRenderingVisible = true
+    var isRenderingVisible: Bool = true
 
     @Environment(AudioPlayerService.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isRenderingSceneActive) private var isRenderingSceneActive
+    @State private var isSelfRenderingVisible = true
 
     static func shouldAnimateHalo(
         isPlaying: Bool,
@@ -251,9 +257,11 @@ struct AmbientNowPlayingSidePane: View {
         isPlaying && !reduceMotion && isRenderingVisible && isSceneActive
     }
 
+    private var isSurfaceVisible: Bool { isRenderingVisible && isSelfRenderingVisible }
+    private var isVisibleAndActive: Bool { isSurfaceVisible && isRenderingSceneActive }
+
     var body: some View {
         let loops = player.repeatMode == .one
-        let isSurfaceAwake = isRenderingVisible && scenePhase == .active
         VStack(spacing: 22) {
             ZStack {
                 ImmersiveBreathingHalo(
@@ -261,8 +269,8 @@ struct AmbientNowPlayingSidePane: View {
                     isAnimating: Self.shouldAnimateHalo(
                         isPlaying: player.isPlaying,
                         reduceMotion: reduceMotion,
-                        isRenderingVisible: isRenderingVisible,
-                        isSceneActive: scenePhase == .active
+                        isRenderingVisible: isSurfaceVisible,
+                        isSceneActive: isRenderingSceneActive
                     ),
                     diameter: 170
                 )
@@ -303,7 +311,7 @@ struct AmbientNowPlayingSidePane: View {
                 .fixedSize(horizontal: true, vertical: false)
 
             if let end = player.sleepTimerEndDate {
-                TimelineView(.animation(minimumInterval: 1, paused: !isSurfaceAwake)) { context in
+                TimelineView(.animation(minimumInterval: 1, paused: !isVisibleAndActive)) { context in
                     Text(verbatim: AmbientSleepRemainingText.text(until: end, now: context.date))
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(secondary)
@@ -314,5 +322,6 @@ struct AmbientNowPlayingSidePane: View {
                 .frame(maxWidth: 320)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onRenderingVisibilityChange { isSelfRenderingVisible = $0 }
     }
 }

@@ -16,6 +16,14 @@ final class TVMusicVideoBrowse {
     @ObservationIgnored fileprivate var classifiedKey: [UInt64]?
 }
 
+extension TVMusicVideoBrowse {
+    func releaseCaches() {
+        classifications = nil
+        songIDsCache = nil
+        classifiedKey = nil
+    }
+}
+
 extension TVStore {
     /// 「MV」页列出的那些:按选中的曲风、地区筛过,新添加的在前。
     var shownMusicVideoSongIDs: [String] {
@@ -37,7 +45,7 @@ extension TVStore {
         return [revisions.songs, revisions.membership, revisions.everything]
     }
 
-    /// 在主线程外把 MV 归类。目录没变过就用上次那一份。
+    /// 在主线程外把 MV 归类并同步补齐 MV 排序 ID 列表。目录没变过就用上次那一份。
     func classifyMusicVideos() async {
         guard let key = musicVideoClassificationKey, key != musicVideoBrowse.classifiedKey,
               let reader = library.readableCatalogReader else { return }
@@ -46,15 +54,20 @@ extension TVStore {
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
         }
+        let mvRevision = library.musicVideoContentRevision &+ (library.catalogHost?.revisions.songs ?? 0)
         do {
-            let found = try await reader.read { catalog in
-                try catalog.musicVideoClassifications(
-                    rowids: catalog.musicVideoRowList().rowids.prefix(LibraryScale.maxMaterializedRows)
+            let (found, orderedIDs) = try await reader.read { catalog -> ([String: MusicVideoClassification], [String]) in
+                let rowids = try catalog.musicVideoRowList().rowids
+                let classes = try catalog.musicVideoClassifications(
+                    rowids: rowids.prefix(LibraryScale.maxMaterializedRows)
                 )
+                let ids = try catalog.musicVideoSongIDsByDateAdded()
+                return (classes, ids)
             }
             guard !Task.isCancelled else { return }
             musicVideoBrowse.classifications = found
             musicVideoBrowse.classifiedKey = key
+            musicVideoBrowse.songIDsCache = (mvRevision, orderedIDs)
         } catch {
             plog("TV music videos: classification failed (\(error))")
         }

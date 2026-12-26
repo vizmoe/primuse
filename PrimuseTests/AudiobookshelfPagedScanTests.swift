@@ -1,5 +1,6 @@
 import Foundation
 import PrimuseKit
+import UIKit
 import XCTest
 @testable import Primuse
 
@@ -35,6 +36,7 @@ final class AudiobookshelfPagedScanTests: IncomingRowsTwinTestCase {
 
     private func makeRig(_ name: String, routed: Bool = false) throws -> Rig {
         let source = MusicSource(id: "\(name)-abs", name: "Audiobookshelf", type: .audiobookshelf, host: "abs.example.com")
+        AudiobookshelfUnreadBooks(sourceID: source.id).replace(with: [])
         let (library, _) = try makeLaunchedTwin(name, songs: Self.fixture(prefix: name))
         let root = directory.appendingPathComponent("\(name)-abs-\(UUID().uuidString.prefix(6))", isDirectory: true)
         let store = SourcesStore(storageDirectoryURL: root.appendingPathComponent("sources"))
@@ -45,7 +47,8 @@ final class AudiobookshelfPagedScanTests: IncomingRowsTwinTestCase {
             username: "", secret: "fixture", authType: .apiKey,
             transport: AudiobookshelfRequestTransport(
                 data: { try await fake.respond(to: $0) },
-                download: { _ in throw URLError(.unsupportedURL) }
+                download: { _ in throw URLError(.unsupportedURL) },
+                restartPatience: Array(repeating: .milliseconds(5), count: 6)
             ),
             catalogPaging: .init(pageSongTarget: 4, listBlockSize: 2)
         )
@@ -67,6 +70,8 @@ final class AudiobookshelfPagedScanTests: IncomingRowsTwinTestCase {
             diagnosticProvider: { src, _ in SourceDiagnosticReport(source: src, startedAt: Date(), checks: []) }
         )
         scan.serverCatalogRemovalModeHandler = { _ in .confirmFirst }
+        // 断网的用例由用例自己决定什么时候接着扫;一页没成也不必真的等上几秒。
+        scan.sceneHistory.continuation = ScanContinuationPolicy(pauses: [600], restartPauses: [600], requestPauses: [0.01])
         let manager = SourceManager(sourcesProvider: { [source] }, connectorFactory: { _ in provider })
         return Rig(source: source, connector: connector, scan: scan, store: store, manager: manager, library: library)
     }
@@ -254,6 +259,127 @@ final class AudiobookshelfPagedScanTests: IncomingRowsTwinTestCase {
         XCTAssertEqual(songCount(rig), 20)
     }
 
+    /// 在服务器上改书名、给资料库改名,音频一个没换:下载好的章节不清,保持离线的不重下,书名照样跟上。
+    /// 平常的刷新和整库重读各来一遍;最后原地换掉一个文件,只有那一章算新的。
+    func testEditingABookOnTheServerKeepsItsDownloadedChapters() async throws {
+        await seedServer()
+        let rig = try makeRig("abs-edited")
+        try await runScan(rig)
+        let ids = (0..<3).map {
+            AudiobookshelfAPIProtocol.songID(sourceID: rig.source.id, itemID: "B2", kind: .file(ino: "B2-\($0)"))
+        }
+        let before = ids.compactMap { rig.library.storedSong(id: $0) }
+        XCTAssertEqual(before.map(\.albumTitle), ["B2", "B2", "B2"])
+        func offlineSignatures(_ songs: [Song]) -> [String] {
+            AlwaysDownloadCoordinator.makeDesiredSongs(selectedPlaylists: [("kept", songs)], sources: [rig.source])
+                .flatMap { [$0.contentSignature, $0.artifactSignature, $0.artifactPath] }
+        }
+        XCTAssertEqual(offlineSignatures(before).count, 9)
+
+        let edits: [(mode: SourceSyncMode, title: String)] = [(.automatic, "纸塔"), (.deep, "纸塔 (修订版)")]
+        for edit in edits {
+            await server.edit("B2", title: edit.title)
+            await server.renameLibrary("lib-books", to: edit.title)
+            let landing = try await land(rig.library) { try await self.runScan(rig, mode: edit.mode) }
+            XCTAssertNil(rig.scan.scanStates[rig.source.id]?.failureMessage)
+            XCTAssertEqual(landing.notes.filter { !$0.hasPrefix("pruned") }, [], "\(edit.title): no chapter is a new file")
+            let after = ids.compactMap { rig.library.storedSong(id: $0) }
+            XCTAssertEqual(after.map(\.albumTitle), [edit.title, edit.title, edit.title])
+            XCTAssertEqual(offlineSignatures(after), offlineSignatures(before), "\(edit.title): nothing is downloaded again")
+        }
+
+        await server.edit("B2", replacingFile: 1)
+        let landing = try await land(rig.library) { try await self.runScan(rig) }
+        XCTAssertEqual(landing.notes.filter { !$0.hasPrefix("pruned") }, ["content \(ids[1])@\(before[1].filePath)"])
+        XCTAssertEqual(ids.map { rig.library.storedSong(id: $0)?.fileSize }, [1_000, 2_048, 1_000])
+    }
+
+    /// 选中几章「补全缺失信息」补上的歌手、流派、年份,服务器那边一直空着:书没再动过,平常的刷新和整库重读都留着。
+    /// 补之前书在服务器上改过一次,手机上的行还是最早的版本,从此和服务器的对不上,这不算又改了一次。
+    func testWhatTheListenerFilledInSurvivesARefresh() async throws {
+        await server.addLibrary(id: "lib-books", name: "Books", mediaType: "book", items: [
+            .init(id: "B1", tracks: 2, author: nil, hasCover: true), .init(id: "B2", tracks: 1, author: nil),
+        ])
+        let rig = try makeRig("abs-filled")
+        try await runScan(rig)
+        await server.edit("B1", title: "纸塔")
+        try await runScan(rig)
+        let ids = [("B1", "B1-0"), ("B2", "B2-0")].map {
+            AudiobookshelfAPIProtocol.songID(sourceID: rig.source.id, itemID: $0.0, kind: .file(ino: $0.1))
+        }
+        for id in ids {
+            var filled = try XCTUnwrap(rig.library.storedSong(id: id))
+            XCTAssertNil(filled.artistName)
+            filled.artistName = "夜航"
+            filled.albumArtistName = "夜航"
+            filled.genre = "悬疑"
+            filled.year = 2008
+            rig.library.replaceSong(filled)
+        }
+        await rig.library.waitForPendingIndex()
+        await rig.library.waitForCatalogMirror()
+        for mode in [SourceSyncMode.automatic, .deep] {
+            try await runScan(rig, mode: mode)
+            XCTAssertNil(rig.scan.scanStates[rig.source.id]?.failureMessage)
+            for id in ids {
+                let row = try XCTUnwrap(rig.library.storedSong(id: id))
+                XCTAssertEqual([row.artistName, row.albumArtistName, row.genre], ["夜航", "夜航", "悬疑"], "\(mode)")
+                XCTAssertEqual(row.year, 2008, "\(mode)")
+            }
+        }
+    }
+
+    /// 在服务器上撤掉封面:行里不再指着它,手机上按歌曲存着的那张也跟着丢掉,不然没有引用时显示的还是它。
+    /// 用本机封面的那一章不动。平常的刷新和整库重读落地的路不同,各来一遍。
+    func testACoverTakenOffTheServerIsNoLongerShown() async throws {
+        await server.addLibrary(id: "lib-books", name: "Books", mediaType: "book", items: [
+            .init(id: "B1", tracks: 2), .init(id: "B2", tracks: 1),
+        ])
+        let rig = try makeRig("abs-cover")
+        try await runScan(rig)
+        let ids = (0..<2).map {
+            AudiobookshelfAPIProtocol.songID(sourceID: rig.source.id, itemID: "B1", kind: .file(ino: "B1-\($0)"))
+        }
+        let assets = MetadataAssetStore.shared
+        addTeardownBlock { for id in ids { MetadataAssetStore.shared.invalidateCoverCacheSync(forSongID: id) } }
+        let theirs = try picture(.red), mine = try picture(.blue)
+        let own = assets.expectedCoverFileName(for: ids[1])
+        var second = try XCTUnwrap(rig.library.storedSong(id: ids[1]))
+        second.coverArtFileName = own
+        rig.library.replaceSong(second)
+        await rig.library.waitForPendingIndex()
+        await rig.library.waitForCatalogMirror()
+        let storedOwn = await assets.cacheCover(mine, forSongID: ids[1])
+        XCTAssertTrue(storedOwn)
+
+        for mode in [SourceSyncMode.automatic, .deep] {
+            await server.edit("B1", hasCover: true)
+            try await runScan(rig)
+            let reference = try XCTUnwrap(rig.library.storedSong(id: ids[0])?.coverArtFileName)
+            let stored = await assets.cacheSourceCover(
+                theirs, songID: ids[0], sourceID: rig.source.id, reference: reference, maximumPixels: 1536
+            )
+            XCTAssertTrue(stored)
+            let key = try XCTUnwrap(SourceArtworkPolicy.cacheID(sourceID: rig.source.id, reference: reference, maximumPixels: 1536))
+            addTeardownBlock { MetadataAssetStore.shared.invalidateCoverCacheSync(forSongID: key) }
+            XCTAssertEqual(assets.displayCoverData(songID: ids[0], reference: reference), theirs)
+
+            await server.edit("B1", hasCover: false)
+            try await runScan(rig, mode: mode)
+            XCTAssertNil(rig.library.storedSong(id: ids[0])?.coverArtFileName, "\(mode)")
+            XCTAssertNil(assets.displayCoverData(songID: ids[0], reference: nil), "\(mode): the picture goes with it")
+            XCTAssertEqual(rig.library.storedSong(id: ids[1])?.coverArtFileName, own, "\(mode)")
+            XCTAssertEqual(assets.displayCoverData(songID: ids[1], reference: own), mine, "\(mode): this device's own cover stays")
+        }
+    }
+
+    private func picture(_ color: UIColor) throws -> Data {
+        try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { context in
+            color.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }.pngData())
+    }
+
     func testPodcastWithoutReportedEpisodeCountOnlyExpandsThatShow() async throws {
         await seedServer()
         await server.addLibrary(id: "lib-empty", name: "New", mediaType: "podcast", items: [.init(id: "P0", tracks: 0)])
@@ -278,9 +404,14 @@ final class AudiobookshelfPagedScanTests: IncomingRowsTwinTestCase {
         await server.removeItem("B4")
         await server.makeUnreadable("B3")
         try await runScan(rig)
-        XCTAssertEqual(songCount(rig), 20)
+        // 完整清单里已经没有 B4,它照常移除;B3 给不出内容,原来那一行留着。
         let priorID = AudiobookshelfAPIProtocol.songID(sourceID: rig.source.id, itemID: "B4", kind: .file(ino: "B4-0"))
-        XCTAssertNotNil(rig.library.song(id: priorID))
+        let keptID = AudiobookshelfAPIProtocol.songID(sourceID: rig.source.id, itemID: "B3", kind: .file(ino: "B3-0"))
+        XCTAssertEqual(songCount(rig), 19)
+        XCTAssertNotNil(rig.library.song(id: keptID))
+        let refreshed = await server.expandedBatches
+        XCTAssertEqual(refreshed, [["B3"]], "one unreadable book must not send the refresh back to a complete walk")
+        XCTAssertEqual(rig.scan.scanStates[rig.source.id]?.reconciliationMessage?.contains("B3"), true)
 
         await server.makeUnreadable(nil)
         await server.resetLog()
@@ -355,6 +486,135 @@ final class AudiobookshelfPagedScanTests: IncomingRowsTwinTestCase {
         try await runScan(rig)
         XCTAssertEqual(songCount(rig), 18, "the next still walk removes B1's two files")
     }
+
+    /// 大书一页一本。这一本取不回来,原来会让整个库每次都停在同一页(REQ-516)。
+    func testOneUnreadableBookNeitherStopsTheWalkNorRepeatsIt() async throws {
+        await seedServer()
+        await server.rename("P1", to: "长夜书")
+        await server.makeUnreadable("P1")
+        let rig = try makeRig("abs-one-bad")
+        try await runScan(rig)
+        let state = rig.scan.scanStates[rig.source.id]
+        XCTAssertNil(state?.failureMessage)
+        XCTAssertNotEqual(state?.hasPendingWork, true)
+        XCTAssertEqual(state?.reconciliationMessage?.contains("长夜书"), true, "the card names the skipped item")
+        XCTAssertEqual(songCount(rig), 15, "everything but P1's five episodes")
+        XCTAssertEqual(AudiobookshelfUnreadBooks(sourceID: rig.source.id).books.map(\.id), ["P1"])
+
+        // 之后每次刷新只再问这一条,不会退回整库走查。
+        await server.resetLog()
+        try await runScan(rig)
+        try await runScan(rig)
+        var batches = await server.expandedBatches
+        XCTAssertEqual(batches, [["P1"], ["P1"]])
+        XCTAssertEqual(songCount(rig), 15)
+
+        await server.makeUnreadable(nil)
+        await server.resetLog()
+        try await runScan(rig)
+        batches = await server.expandedBatches
+        XCTAssertEqual(batches, [["P1"]])
+        XCTAssertEqual(songCount(rig), 20)
+        XCTAssertNil(rig.scan.scanStates[rig.source.id]?.reconciliationMessage)
+        XCTAssertTrue(AudiobookshelfUnreadBooks(sourceID: rig.source.id).books.isEmpty)
+    }
+
+    func testABookThatNeverAnswersIsSkippedWhileTheServerIsStillThere() async throws {
+        await seedServer()
+        await server.stallExpansion(of: "P1")
+        let rig = try makeRig("abs-stalled")
+        try await runScan(rig)
+        XCTAssertNil(rig.scan.scanStates[rig.source.id]?.failureMessage)
+        XCTAssertEqual(songCount(rig), 15)
+        XCTAssertEqual(AudiobookshelfUnreadBooks(sourceID: rig.source.id).books.map(\.id), ["P1"])
+    }
+
+    /// Audiobookshelf 碰到坏数据时进程整个退出,由 Docker 拉起来。原来每次续扫都再问同一本,服务端就再退出一次。
+    func testABookThatStopsTheServerIsSkippedAndNotAskedForAgainUntilItChanges() async throws {
+        await seedServer()
+        await server.stopServer(whenAskedFor: "P1")
+        let rig = try makeRig("abs-stops")
+        try await runScan(rig)
+        XCTAssertNil(rig.scan.scanStates[rig.source.id]?.failureMessage)
+        XCTAssertNotEqual(rig.scan.scanStates[rig.source.id]?.hasPendingWork, true)
+        XCTAssertEqual(songCount(rig), 15)
+        let unread = AudiobookshelfUnreadBooks(sourceID: rig.source.id)
+        XCTAssertEqual(unread.books.map(\.id), ["P1"])
+        XCTAssertNotNil(unread.books.first?.avoidedSignature)
+
+        let stopsSoFar = await server.stops
+        try await runScan(rig)
+        try await runScan(rig)
+        var stops = await server.stops
+        XCTAssertEqual(stops, stopsSoFar, "later refreshes leave the server alone")
+        XCTAssertEqual(unread.books.map(\.id), ["P1"])
+
+        await server.stopServer(whenAskedFor: nil)
+        await server.rename("P1", to: "修好了")
+        try await runScan(rig)
+        stops = await server.stops
+        XCTAssertEqual(stops, stopsSoFar)
+        XCTAssertEqual(songCount(rig), 20, "it changed on the server, so it is asked for again")
+        XCTAssertTrue(unread.books.isEmpty)
+    }
+
+    func testAServerThatCannotDeliverAnyBookIsReportedInsteadOfWalkedThrough() async throws {
+        let count = AudiobookshelfUnreadRun.limit + 5
+        await server.addLibrary(id: "books", name: "Books", mediaType: "book",
+                                items: (0..<count).map { .init(id: String(format: "B%03d", $0), tracks: 4) })
+        let rig = try makeRig("abs-all-bad")
+        try await runScan(rig)
+        XCTAssertEqual(songCount(rig), count * 4)
+
+        await server.makeEverythingUnreadable()
+        await server.resetLog()
+        try await runScan(rig, mode: .deep)
+        XCTAssertNotNil(rig.scan.scanStates[rig.source.id]?.failureMessage)
+        let batches = await server.expandedBatches
+        XCTAssertLessThanOrEqual(batches.count, AudiobookshelfUnreadRun.limit)
+        XCTAssertEqual(songCount(rig), count * 4, "nothing is removed")
+    }
+
+    /// 每一本都一直等不到:到了限数一样停下来写明白,不因为「超时隔一会儿再要就好」把数清零、一页页等到底。
+    func testAServerWhereEveryBookTimesOutIsReportedInsteadOfWalkedThrough() async throws {
+        let count = AudiobookshelfUnreadRun.limit + 5
+        await server.addLibrary(id: "books", name: "Books", mediaType: "book",
+                                items: (0..<count).map { .init(id: String(format: "B%03d", $0), tracks: 4) })
+        let rig = try makeRig("abs-all-slow")
+        try await runScan(rig)
+        XCTAssertEqual(songCount(rig), count * 4)
+
+        await server.stallEverything()
+        await server.resetLog()
+        try await runScan(rig, mode: .deep)
+        let state = try XCTUnwrap(rig.scan.scanStates[rig.source.id])
+        XCTAssertEqual(state.failureMessage?.contains(PMString("error.audiobookshelf.noBookReadable")), true, state.failureMessage ?? "")
+        XCTAssertNil(state.pauseMessage, "it does not go on by itself")
+        let books = await Set(server.expandedBatches.joined())
+        XCTAssertEqual(books.count, AudiobookshelfUnreadRun.limit, "one book a page; the rest of the library is not asked for")
+        XCTAssertEqual(songCount(rig), count * 4, "nothing is removed")
+    }
+
+    func testAnUnreadBookIsAskedForAgainADayLaterEvenIfTheListingStandsStill() async throws {
+        await seedServer()
+        await server.makeUnreadable("P1")
+        let rig = try makeRig("abs-ask-again")
+        try await runScan(rig)
+        var status = try await rig.connector.fetchServerCatalogScanStatus(changedSince: nil)
+        XCTAssertNil(status.changedItemCount, "not before a day has passed")
+
+        let unread = AudiobookshelfUnreadBooks(sourceID: rig.source.id)
+        let yesterday = Date(timeIntervalSinceNow: -AudiobookshelfUnreadBooks.retryInterval - 60)
+        unread.noteRetry(at: yesterday)
+        status = try await rig.connector.fetchServerCatalogScanStatus(changedSince: nil)
+        XCTAssertNil(status.changedItemCount, "still unreadable")
+        XCTAssertTrue(unread.dueForRetry().isEmpty, "asked once, the next time is a day away")
+
+        await server.makeUnreadable(nil)
+        unread.noteRetry(at: yesterday)
+        status = try await rig.connector.fetchServerCatalogScanStatus(changedSince: nil)
+        XCTAssertEqual(status.changedItemCount, 1)
+    }
 }
 
 /// 假的 Audiobookshelf 服务端:库、条目(每条几个文件或几集),按入库顺序分页;可以让某一条取不回来、
@@ -366,6 +626,13 @@ actor FakeAudiobookshelfServer {
         var title: String?
         /// 入库先后(毫秒偏移),加库时按顺序给,删掉别的条目也不变。
         var added = 0
+        /// 在服务器上改过几次:每改一次,修改时间往后走一天。
+        var edits = 0
+        /// 原地换过内容的那个文件(第几个)。
+        var replacedFile: Int?
+        /// 服务器上登记的作者,nil 是没填。
+        var author: String? = "Author"
+        var hasCover = false
     }
 
     enum Change: Sendable {
@@ -384,7 +651,15 @@ actor FakeAudiobookshelfServer {
     private var sendsTotals = true
     func omitItemTotals() { sendsTotals = false }
     private var failing: String?
-    private var unreadable: String?
+    /// 取到 `failing` 那一刻网络断开,之后什么请求都不通,直到用例恢复它。
+    private var isDown = false
+    private var unreadable: Set<String> = []
+    /// 服务端还在,只有要到这几条时一直等不到答复。
+    private var stalling: Set<String> = []
+    /// 一问到就让服务端整个退出的条目;退出后先拒绝几个请求,再回来。
+    private var stopper: String?
+    private var refusals = 0
+    private(set) var stops = 0
     private var batchCount = 0
     private var pendingChange: (after: Int, change: Change)?
     private(set) var expandedBatches: [[String]] = []
@@ -400,13 +675,29 @@ actor FakeAudiobookshelfServer {
         libraries.append(Library(id: id, name: name, mediaType: mediaType, items: stamped))
     }
 
-    func failExpansion(of itemID: String?) { failing = itemID }
-    func makeUnreadable(_ itemID: String?) { unreadable = itemID }
+    func failExpansion(of itemID: String?) { failing = itemID; isDown = false }
+    func makeUnreadable(_ itemID: String?) { unreadable = itemID.map { [$0] } ?? [] }
+    func makeEverythingUnreadable() { unreadable = Set(libraries.flatMap { $0.items.map(\.id) }) }
+    func stopServer(whenAskedFor itemID: String?) { stopper = itemID }
+    func stallExpansion(of itemID: String?) { stalling = itemID.map { [$0] } ?? [] }
+    func stallEverything() { stalling = Set(libraries.flatMap { $0.items.map(\.id) }) }
     func resetLog() { expandedBatches = [] }
     func rename(_ id: String, to title: String) {
         for i in libraries.indices {
             if let j = libraries[i].items.firstIndex(where: { $0.id == id }) { libraries[i].items[j].title = title }
         }
+    }
+    func edit(_ id: String, title: String? = nil, replacingFile file: Int? = nil, hasCover: Bool? = nil) {
+        for i in libraries.indices {
+            guard let j = libraries[i].items.firstIndex(where: { $0.id == id }) else { continue }
+            libraries[i].items[j].edits += 1
+            if let title { libraries[i].items[j].title = title }
+            if let file { libraries[i].items[j].replacedFile = file }
+            if let hasCover { libraries[i].items[j].hasCover = hasCover }
+        }
+    }
+    func renameLibrary(_ id: String, to name: String) {
+        for i in libraries.indices where libraries[i].id == id { libraries[i].name = name }
     }
     func replace(_ id: String, with replacement: Item) {
         for i in libraries.indices {
@@ -434,6 +725,8 @@ actor FakeAudiobookshelfServer {
 
     func respond(to request: URLRequest) throws -> (Data, URLResponse) {
         let url = try XCTUnwrap(request.url)
+        if isDown { throw URLError(.networkConnectionLost) }
+        if refusals > 0 { refusals -= 1; throw URLError(.cannotConnectToHost) }
         let parts = url.path.split(separator: "/").map(String.init)
         let query = Dictionary(
             (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") },
@@ -465,14 +758,18 @@ actor FakeAudiobookshelfServer {
             let body = try XCTUnwrap(request.httpBody)
             let payload = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
             let ids = try XCTUnwrap(payload["libraryItemIds"] as? [String])
-            if let failing, ids.contains(failing) { throw URLError(.networkConnectionLost) }
+            if let failing, ids.contains(failing) { isDown = true; throw URLError(.networkConnectionLost) }
             expandedBatches.append(ids)
-            let found = ids.compactMap { id in expanded(id) }.filter { ($0["id"] as? String) != unreadable }
+            if let stopper, ids.contains(stopper) { stops += 1; refusals = 3; throw URLError(.networkConnectionLost) }
+            if !stalling.isDisjoint(with: ids) { throw URLError(.timedOut) }
+            let found = ids.filter { !unreadable.contains($0) }.compactMap { expanded($0) }
             defer { applyPendingChange() }
             return try Self.json(url, ["libraryItems": found] as [String: Any])
         case let path where path.count == 3 && path[1] == "items":
-            if path[2] == failing { throw URLError(.networkConnectionLost) }
-            guard path[2] != unreadable, let item = expanded(path[2]) else { return try Self.json(url, [String: Any](), status: 500) }
+            if path[2] == failing { isDown = true; throw URLError(.networkConnectionLost) }
+            if path[2] == stopper { stops += 1; refusals = 3; throw URLError(.networkConnectionLost) }
+            if stalling.contains(path[2]) { throw URLError(.timedOut) }
+            guard !unreadable.contains(path[2]), let item = expanded(path[2]) else { return try Self.json(url, [String: Any](), status: 500) }
             return try Self.json(url, item)
         case ["api", "me"]:
             return try Self.json(url, ["mediaProgress": [Any]()] as [String: Any])
@@ -497,8 +794,9 @@ actor FakeAudiobookshelfServer {
             var row = Self.minified(item, library: library)
             var media = row["media"] as? [String: Any] ?? [:]
             let files = (0..<item.tracks).map { index -> [String: Any] in
-                ["ino": "\(id)-\(index)", "index": index + 1, "duration": 60.0,
-                 "metadata": ["filename": "\(index + 1).mp3", "ext": ".mp3", "size": 1_000]]
+                let size = index == item.replacedFile ? 2_048 : 1_000
+                return ["ino": "\(id)-\(index)", "index": index + 1, "duration": 60.0,
+                        "metadata": ["filename": "\(index + 1).mp3", "ext": ".mp3", "size": size]]
             }
             if library.mediaType == "podcast" {
                 media["episodes"] = files.enumerated().map { index, file -> [String: Any] in
@@ -515,15 +813,19 @@ actor FakeAudiobookshelfServer {
     }
 
     private static func minified(_ item: Item, library: Library) -> [String: Any] {
-        var media: [String: Any] = ["metadata": ["title": item.title ?? item.id, "authors": [["id": "au-1", "name": "Author"]]]]
+        var metadata: [String: Any] = ["title": item.title ?? item.id]
+        if let author = item.author { metadata["authors"] = [["id": "au-1", "name": author]] }
+        var media: [String: Any] = ["metadata": metadata]
+        if item.hasCover { media["coverPath"] = "/metadata/items/\(item.id)/cover.jpg" }
         if library.mediaType == "podcast" {
             if item.tracks > 0 { media["numEpisodes"] = item.tracks }
         } else {
             media["numTracks"] = item.tracks
             media["numAudioFiles"] = item.tracks
         }
+        let updatedAt = 1_690_000_000_000 + item.edits * 86_400_000
         return ["id": item.id, "libraryId": library.id, "mediaType": library.mediaType,
-                "addedAt": 1_690_000_000_000 + item.added, "updatedAt": 1_690_000_000_000, "media": media]
+                "addedAt": 1_690_000_000_000 + item.added, "updatedAt": updatedAt, "media": media]
     }
 
     private static func json(_ url: URL, _ object: Any, status: Int = 200) throws -> (Data, URLResponse) {

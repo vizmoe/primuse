@@ -677,6 +677,7 @@
 "baidu_snapshot_deep_scan_required" = "Artımlı taramada çok fazla değişiklik bulunduğu için arşiv güncellenmedi. Uygulama ön plandayken “Tam tarama” seçeneğini çalıştırın.";
 "lock_desktop_lyrics" = "Masaüstü şarkı sözlerini kilitle";
 "desktop_lyrics_click_through" = "Tıklamaları masaüstü şarkı sözlerinin altına ilet";
+"desktop_lyrics_click_through_hint" = "Altına tıklama etkin · Görünüm menüsünden veya menü çubuğundan kapatın";
 "notify_scrape_missing_done_title" = "Eksik üst verilerin alınması tamamlandı";
 "yearly_personality_efnm_name" = "Gece Drifteri";
 "scraper_review_requests" = "İstekler";
@@ -1362,6 +1363,7 @@
 "gapless_desc" = "Parçalar arasında herhangi bir sessizlik boşluğu olmadan sorunsuz geçiş yapın.";
 "auto_continue_similar" = "Benzer şarkılarla devam et";
 "auto_continue_similar_footer" = "Sıra bittiğinde kitaplığındaki, son çalınanlara benzeyen şarkılar çalmaya devam eder. Sırada “Otomatik oynatma” altında görünürler. Sesli kitaplar, radyo ve tekrar bundan etkilenmez.";
+"auto_continue_server_radio_footer" = "“Şarkı Radyosu kaynağı” “Yalnızca sunucu” ya da “Önce sunucu” ise radyonun devamını sunucu seçer.";
 "music_hold_seek" = "Müzikte basılı tutarak sarma";
 "music_hold_seek_smooth" = "Akıcı";
 "music_hold_seek_accelerate" = "Hızlanarak";
@@ -2163,6 +2165,14 @@
 "metadata_reread_resume" = "Devam et";
 "metadata_reread_paused_format" = "Duraklatıldı: %1$lld / %2$lld";
 "metadata_reread_cancelled_format" = "İptal edildi. Okunmuş %lld şarkı korundu.";
+"tag_reread_counting" = "Şarkılar sayılıyor…";
+"tag_reread_confirm_message" = "Dosyalardaki şarkı adı, sanatçı ve albüm etiketleri ile gömülü kapaklar yeniden okunur. Kendi düzenlemelerin ve seçtiğin kapaklar olduğu gibi kalır.";
+"tag_reread_left_out_format" = "Dahil edilmeyenler (%@): CUE sayfasıyla bölünmüş parçaların, yayın bağlantılarının ve müzik sunucularındaki şarkıların okunacak dosya etiketi yoktur.";
+"tag_reread_large_note" = "Bu biraz sürebilir. Müzik kaynağının sayfasında duraklatabilir veya iptal edebilirsin. Primuse’u kapatırsan bir sonraki açışında kaldığı yerden sürer.";
+"tag_reread_server_tags_format" = "“%@” şarkı adlarını, sanatçıları ve kapakları kendisi sağlar; Primuse bunları dosyalardan okumaz. Orada değiştir, sonra kaynağı yeniden tara.";
+"tag_reread_nothing_to_read" = "Burada okunacak dosya etiketi yok. CUE sayfasıyla bölünmüş parçaların ve yayın bağlantılarının kendi etiketleri yoktur.";
+"tag_reread_already_listed" = "Bu etiketler zaten yeniden okunuyor";
+"tag_reread_stopped_note" = "Primuse bu noktada okurken arka arkaya iki kez beklenmedik şekilde kapandı, bu yüzden burada durdu. Sürdürmek için “Devam et”i seç.";
 "lyrics_editor_mode_structured" = "Satırlar";
 "Search…" = "Ara…";
 "playlist_import_match_path" = "Yol";
@@ -2481,6 +2491,12 @@
 "desktop_lyrics_no_song" = "Hiçbir şey oynatılmıyor";
 "weekday_thursday_short" = "Per";
 "server_favorite_update_failed_message" = "Sunucu favorisi güncellenemedi. Primuse yeniden senkronize etti veya önceki durumu geri yükledi.\n%@";
+"server_song_liked" = "Beğenildi";
+"server_song_unliked" = "Beğeni kaldırıldı";
+"server_song_like_failed_format" = "“%1$@” beğenilemedi: %2$@";
+"server_song_unlike_failed_format" = "“%1$@” için beğeni kaldırılamadı: %2$@";
+"server_song_removed_on_device" = "Bu şarkı bu cihazdan kaldırıldı. Önce kaynak sayfasından geri yükleyin.";
+"server_song_removed_from_library" = "Bu şarkı arşivinizden kaldırıldı.";
 "ai_playlist_prompt_summary_format" = "“%@”den oluşturulmuştur";
 "relay_import_error_title" = "Şarkı İçe Aktarılamadı";
 "go_to_artist" = "Sanatçıya Git";
@@ -5795,7 +5811,12 @@
 "tv_spoken_word_rate_unavailable" = "Başka bir cihazda (ör. AirPlay) çalarken yalnızca normal hız kullanılabilir.";
 "stats_spoken_word_time" = "Sesli kitap süresi";
 "directory_tag_menu_title" = "Bu klasördeki içerik";
-"directory_tag_hint" = "Seçili bir klasörün yanındaki etikete dokunup Sesli kitaplar’ı seçerseniz içindekiler müziğiniz yerine sesli kitap rafına gider. Alt klasörler üst klasörü izler ve tek tek değiştirilebilir.";
+"directory_tag_hint" = "Seçili bir klasörün yanındaki etikete dokunup Sesli kitaplar’ı seçerseniz içindekiler müziğiniz yerine sesli kitap rafına gider. Alt klasörler üst klasörü izler ve tek tek değiştirilebilir. Arşiv dışında’yı seçerseniz klasör arşivde görünmez, dosyaları yerinde kalır.";
+"directory_tag_folder_only" = "Diğer";
+"directory_tag_folder_only_caption" = "Yalnızca klasörlerde görünür, şarkılarda ve karıştırmada yer almaz";
+"directory_tag_excluded" = "Arşiv dışında";
+"directory_tag_excluded_caption" = "Arşivde görünmez, dosyalar silinmez";
+"directory_tag_excluded_drive_caption" = "Tarama bitince arşivde görünmez, dosyalar silinmez";
 "directory_tag_follows_format" = "“%@” ile aynı";
 "directory_tag_follows_parent" = "Üst klasörle aynı";
 "home_filter_clear_hint" = "Tümünü göstermek için tekrar dokunun";
@@ -5829,6 +5850,22 @@
 "home_spotlight_clear" = "Temizle";
 "home_spotlight_all_radio" = "Tüm istasyonlar";
 "home_spotlight_all_books" = "Tüm sesli kitaplar";
+"home_playlists_manage" = "Ana sayfada çalma listeleri";
+"home_playlists_title_header" = "Başlık";
+"home_playlists_title_footer" = "Ana sayfada bu bölümün üstünde görünür. Her zamanki başlık için boş bırakın.";
+"home_playlists_scope" = "Göster";
+"home_playlists_scope_all" = "Tüm çalma listeleri";
+"home_playlists_scope_chosen" = "Seçilen çalma listeleri";
+"home_playlists_scope_all_footer" = "Çalma listeleri sayfasıyla aynı sıradadır. Kaç tane gösterileceğini ana sayfa düzenleyicisinden ayarlayın.";
+"home_playlists_scope_chosen_footer_format" = "Ana sayfa bunları aşağıdaki sırayla, en fazla %d tane gösterir. Sırayı değiştirmek için sürükleyin.";
+"home_playlists_none_title" = "Çalma listesi seçilmedi";
+"home_playlists_none_message" = "Ana sayfada istediğiniz çalma listelerini dilediğiniz sırayla seçin.";
+"home_playlists_unavailable_title" = "Seçilen çalma listeleri gösterilemiyor";
+"home_playlists_unavailable_message" = "Gizlenmiş veya silinmiş, kapalı bir müzik kaynağına ait ya da bu aygıtla henüz eşzamanlanmamış olabilirler. Kullanılabilir olduklarında ana sayfaya dönerler.";
+"home_playlists_choose" = "Çalma listeleri seç";
+"home_playlists_unlisted_format" = "Şu anda gösterilemeyen çalma listeleri: %d";
+"home_playlists_forget_title" = "Bu çalma listeleri ana sayfadan kaldırılsın mı?";
+"home_playlists_forget_message" = "iCloud eşzamanlama açıkken, diğer aygıtlarınızda hâlâ gösterilebilseler bile oradaki ana sayfadan da kaldırılırlar. Çalma listelerinin kendisi silinmez.";
 "menu_bar_lyrics" = "Menü Çubuğunda Şarkı Sözleri";
 "menu_bar_lyrics_description" = "Menü çubuğunda Primuse simgesinin yanında o an söylenen satırı gösterir. Senkronize söz yoksa şarkı adını gösterir.";
 
@@ -5894,6 +5931,7 @@
 "server_playlist_append_partial_message %lld %lld" = "%1$lld şarkı eklendi. %2$lld şarkı sunucudaki bir parçayla eşleştirilemediği için eklenmedi.";
 "server_playlist_removed_locally" = "Yalnızca bu cihazdaki çalma listesinden kaldırıldı.";
 "server_playlist_append_footer" = "Şarkılar sunucudaki çalma listesine eklenir. Kaldırmak için listeyi sunucuda düzenleyin.";
+"playlist_add_songs_server_scope_format" = "Bu çalma listesi %@ üzerinde. Yalnızca bu sunucudaki şarkılar eklenebilir.";
 
 // MARK: - Apple TV scraping
 "tv_scrape_match_title" = "Üst verileri bul";
@@ -6795,6 +6833,9 @@
 "catalog_prune_held_format" = "Sunucu kataloğu daha önce listelediği %1$d parçayı artık içermiyor. Geçici bir sorun ihtimaline karşı korunuyorlar; %2$d tam tarama daha onları bulamazsa kaldırılacaklar. Korunmalarını istemiyorsanız “Sunucuda silinen parçalar” ayarını “Hemen kaldır” yapın.";
 "scan_prune_held_format" = "Bu tarama öncekine göre %1$d şarkı daha az buldu; bir sürücü veya paylaşılan klasör şu anda bağlı olmayabilir. Önlem olarak tutuluyorlar ve %2$d tam tarama daha onları bulamazsa kaldırılacaklar.";
 "scan_skipped_unreadable_folders_format" = "Tarama tamamlandı. Okunamayan %d klasör atlandı; bunlardan arşivde zaten olan şarkılar korunuyor.";
+"scan_skipped_unreadable_book_format" = "Tarama tamamlandı. Sunucu “%@” içeriğini veremediği için atlandı; arşivde zaten olanlar korunuyor. Sunucuda yeniden taradığınızda buraya kendiliğinden eklenir.";
+"scan_skipped_unreadable_books_format" = "Tarama tamamlandı. Sunucu “%1$@” ve diğerlerinin (toplam %2$d) içeriğini veremediği için atlandı; arşivde zaten olanlar korunuyor. Sunucuda yeniden taradığınızda buraya kendiliğinden eklenirler.";
+"scan_refused_cue_sheets_format" = "Tarama tamamlandı. %d CUE dosyası veya disk görüntüsü okunamadığı için bu kez parçalara ayrılmadı; arşivdeki şarkılar korunuyor. Bu kaynağın hesabının bu dosyaları okuyabildiğini kontrol edin, ardından yeniden tarayın.";
 "scan_download_quota_deferred_reads_format" = "Tarama tamamlandı. %@ indirme trafiği yetersiz olduğu için CUE dosyaları ve disk görüntüleri bu kez parçalara ayrılmadı; arşivdeki şarkılar korunuyor. İndirme trafiği veya paket satın alın, ardından tamamlamak için yeniden tarayın.";
 "catalog_prune_mode_title" = "Sunucuda silinen parçalar";
 "catalog_prune_mode_confirm" = "Doğrulandıktan sonra kaldır";
@@ -7492,6 +7533,9 @@
 
 "home_show_library_sections" = "Kategori sekmelerini göster";
 
+"home_artist_style_title" = "Sanatçı stili";
+"home_artist_style_round" = "Yuvarlak fotoğraflar";
+"home_artist_style_portraitCard" = "Portre kartlar";
 "home_hero_style_title" = "Kart stili";
 "home_hero_style_carousel" = "3B Karusel";
 "home_hero_style_featured" = "Öne çıkan kartlar";
@@ -7712,6 +7756,8 @@
 
 "library_song_row_swipe_actions" = "Şarkı satırını kaydırma eylemleri";
 "library_song_row_show_source" = "Müzik kaynağını göster";
+"library_song_row_quality_badge" = "Şarkı Satırlarında Kalite Etiketi";
+"library_song_row_quality_badge_help" = "Yalnızca Minimal Mod'da kullanılır; şarkı listeleri Hi-Res ve DSD'yi sanatçı adından önce işaretler.";
 "library_song_row_show_dislike_icon" = "Beğenmedim simgesini göster";
 "library_song_row_playlist_more_button" = "Listelerde Daha Fazla düğmesini göster";
 "library_song_row_more_button_style" = "Daha Fazla düğmesi stili";
@@ -8068,6 +8114,8 @@
 "source_files_folder_count_format" = "Arşivde %d şarkı";
 "source_files_folder_outside" = "Taranmıyor";
 "source_files_not_in_library" = "Henüz arşivde değil";
+"source_files_excluded_hint" = "Bu klasör arşivinin dışında tutuluyor. Dosyalarını buradan çalmaya devam edebilirsin. Klasörün etiketini değiştirirsen şarkılar çalma listeleri ve beğenileriyle geri gelir.";
+"source_files_excluded_drive_hint" = "Süren bir taramanın burada bulduğu şarkılar, tarama bitince gizlenir.";
 "source_files_cue_songs_format" = "%d şarkı";
 "source_files_other_files_format" = "%d başka dosya";
 "source_files_empty" = "Bu klasör boş";
@@ -8079,6 +8127,7 @@
 "source_file_in_library" = "Arşivinde";
 "source_file_in_library_count_format" = "Arşivinde · %d şarkı";
 "source_file_not_in_library_hint" = "Bu dosya henüz arşivinde değil. Bu klasörü bir kez tararsan görünür.";
+"source_file_not_scanned_hint" = "Bu dosya henüz taranmadı. Adını veya etiketlerini değiştirmek için bu klasörü bir kez tara.";
 "source_file_outside_scope_hint" = "Bu klasör tarama kapsamında değil. Önce Dizinleri Yönet’ten ekle.";
 "source_file_scan_folder" = "Bu klasörü tara";
 "source_file_path" = "Yol";
@@ -8518,6 +8567,13 @@
 "player_lyrics_syllable_glow_description" = "Koyu görünümde söylenen kelimenin çevresine yumuşak bir parıltı ekler. Kapalıyken de kelime geçişi sürer.";
 "player_lyrics_syllable_wave" = "Kelime Kelime Dalga";
 "player_lyrics_syllable_wave_description" = "Söylenen her kelime hafifçe yükselip yerine döner; yukarıda kalmak yerine satır boyunca ilerleyen bir dalga gibi görünür. Yalnızca kelime kelime eşzamanlı şarkı sözlerinde; Hareketi Azalt veya Düşük Güç Modu açıkken durur.";
+"tv_lyrics_syllable_wave_description" = "Söylenen her kelime hafifçe yükselip yerine döner; yukarıda kalmak yerine satır boyunca ilerleyen bir dalga gibi görünür. Yalnızca kelime kelime eşzamanlı şarkı sözlerinde; Hareketi Azalt açıkken durur.";
+"player_lyrics_wave_feel" = "Dalga Hareketi";
+"player_lyrics_wave_feel_lively" = "Canlı";
+"player_lyrics_wave_feel_gentle" = "Yumuşak";
+"player_lyrics_wave_feel_description" = "Canlı: Her kelime söylenirken birden yükselir. Yumuşak: Kelimeler biraz önceden yükselmeye başlar ve yavaşça iner; tek, akıcı bir dalga oluşur.";
+"player_lyrics_line_spacing" = "Şarkı Sözü Satır Aralığı";
+"player_lyrics_line_spacing_description" = "Şarkı sözlerinde bir satırla sonraki satır arasındaki mesafe.";
 "player_header_button_style_title" = "Başlık Düğmesi Stili";
 "player_header_button_style_footer" = "Dokunma alanını küçültmeden şarkı adının yanındaki favori ve menü düğmelerinin görünümünü değiştirir.";
 "player_header_button_style_plain" = "Sade";
@@ -8526,6 +8582,7 @@
 "player_progress_opacity" = "İlerleme Çubuğu Opaklığı";
 "player_volume_opacity" = "Ses Çubuğu Opaklığı";
 "player_airplay_bluetooth_glyph_title" = "Bluetooth Cihaz Simgesi";
+"player_airplay_output_glyph_title" = "AirPlay Cihaz Simgesi";
 "player_airplay_bluetooth_glyph_footer" = "Otomatik mod, kulak içi ve kafa üstü kulaklıkları ve hoparlörleri adına göre ayırt eder; genel Bluetooth cihazlar için varsayılan simge de seçebilirsiniz.";
 "player_airplay_bluetooth_glyph_auto" = "Otomatik";
 "player_airplay_bluetooth_glyph_earbuds" = "Kulak İçi";
@@ -8549,6 +8606,12 @@
 "player_audio_info_detail_hidden" = "Yok";
 "player_audio_info_show_equalizer" = "Ekolayzer Bilgisini Göster";
 "player_audio_info_show_equalizer_footer" = "EQ açık ve atlanmamışken ilerleme çubuğunun altında etkin ekolayzer ön ayarını gösterir.";
+"audio_quality_badge_title" = "Kalite Etiketi";
+"audio_quality_badge_words" = "Yazı";
+"audio_quality_badge_symbol_words" = "Simge ve Yazı";
+"audio_quality_badge_symbol" = "Yalnızca Simge";
+"audio_quality_badge_mac_help" = "Oynatıcıda şarkı adının üstünde Kayıpsız, Hi-Res, DSD ve Dolby Atmos'u işaretler.";
+"audio_quality_badge_tv_help" = "Oynatıcıdaki kalite etiketini yazı, simge ya da ikisi birden olarak gösterir.";
 "now_playing_audio_eq_bypassed" = "%@ (Yüksek Doğruluk Modunda Atlandı)";
 
 "source_address_reading_fnconnect_gateway %@" = "FN Connect Ağ Geçidi (%@)";
@@ -8586,6 +8649,9 @@
 "song_radio_building" = "Şarkı Radyosu oluşturuluyor…";
 "song_radio_started_format" = "Şarkı Radyosu başlatıldı · sırada %d şarkı";
 "song_radio_no_matches" = "Başka benzer şarkı bulunamadı";
+"song_radio_waiting_server" = "Sunucunuz benzer şarkılar arıyor…";
+"song_radio_server_no_answer" = "Sunucunuz zamanında yanıt vermedi. Birazdan tekrar deneyin.";
+"song_radio_cancel" = "Şarkı Radyosu'nu iptal et";
 "song_radio_source" = "Şarkı Radyosu kaynağı";
 "song_radio_source_automatic" = "Otomatik";
 "song_radio_source_server_only" = "Yalnızca sunucu";
@@ -8643,6 +8709,19 @@
 "varispeed_preset_nightcore" = "Nightcore";
 "varispeed_reset" = "Varispeed'i Sıfırla";
 "varispeed_semitone_unit" = "yt";
+"song_speed_pitch_only_this_song" = "Yalnızca bu şarkı için";
+"song_speed_pitch_only_this_song_note" = "Açıkken buradaki hız ve ton yalnızca bu şarkıda kalır. Diğer şarkılar eskisi gibi çalar.";
+"song_speed_pitch_only_this_song_menu_note" = "Diğer şarkılar eskisi gibi çalar";
+"song_speed_pitch_badge" = "Bu şarkı";
+"song_speed_pitch_transition_note" = "Art arda gelen iki şarkının hızı veya tonu farklıysa çapraz solma olmadan, kısa bir boşlukla geçilir.";
+"song_speed_pitch_unavailable_casting" = "Yayın sırasında sesi diğer aygıt çalar, bu yüzden hız ve ton etkili olmaz. Bu şarkının kendi ayarları, bu aygıtta çalarken kullanılmak üzere saklanır.";
+"song_speed_pitch_unavailable_high_fidelity" = "Yüksek doğruluklu doğrudan oynatma sesi olduğu gibi çıkış aygıtına gönderir, bu yüzden hız ve ton etkili olmaz. Kullanmak için efektli çıkışa geçin.";
+"song_speed_pitch_use_general" = "Genel ayarı kullan";
+"song_speed_pitch_settings_note" = "Şu an çalan şarkının kendi hızı ve tonu var, buradaki değişiklikler onu etkilemez.";
+"song_speed_pitch_list" = "Kendi hızı olan şarkılar";
+"song_speed_pitch_list_footer" = "Bu şarkılar genel ayar yerine kendi hız ve tonlarıyla çalar. Eklemek için oynatıcıda “Yalnızca bu şarkı için” seçeneğini açın.";
+"song_speed_pitch_list_empty" = "Henüz yok. Bir şarkı çalarken hız veya tonun yanındaki “Yalnızca bu şarkı için” seçeneğini açın, şarkı burada görünür.";
+"song_speed_pitch_list_limit_format" = "En fazla %lld şarkı hatırlanır; sonrasında önce en eskiler çıkarılır. iCloud ile diğer aygıtlarınızla eşzamanlanır.";
 "music_haptics_title" = "Müzik Dokunsalı";
 "music_haptics_enabled" = "Müzik Dokunsalını Etkinleştir";
 "music_haptics_off" = "Kapalı";
@@ -9257,4 +9336,13 @@
 "playlist_page_continue_eyebrow" = "Dinlemeye Devam Et";
 "playlist_page_album_count_format" = "%lld albümden";
 "playlist_page_in_progress" = "Yarım kalan çalma listeleri";
+"playlist_page_liked_section" = "Favoriler";
+"playlist_card_style" = "Kart stili";
+"playlist_card_style_sleeve" = "Plak kılıfı";
+"playlist_card_style_disc" = "Disk";
+"playlist_card_style_mosaic" = "Kapak kolajı";
 "playlist_page_progress_format" = "%2$lld parçadan %1$lld.";
+
+"settings_precondition_enable_audio_cache" = "Bu ayarı değiştirmek için Oynatma Önbelleğini etkinleştirin.";
+"settings_precondition_default_home_layout" = "Bu ayarı değiştirmek için Ana Ekran Düzenini Varsayılan Ana Ekran olarak değiştirin.";
+"recently_deleted_delete_item_confirm_format" = "“%@” kalıcı olarak silinsin mi? Bu işlem geri alınamaz.";

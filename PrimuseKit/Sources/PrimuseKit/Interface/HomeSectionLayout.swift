@@ -192,11 +192,11 @@ public enum HomeSectionLayoutPolicy {
         }
     }
 
-    /// 用户没设过条目数时，设置页显示的基准值。
+    /// 用户没设过条目数时的基准值，各种样式都一样的那几块直接用它。
     ///
-    /// 首页真正用的默认值还要看尺寸类（iPad 一行放得下更多），这里给的是紧凑
-    /// 宽度那一档 —— 设置页不知道首页当下有多宽，与其编一个数，不如取用户
-    /// 手机上最常见的那个。
+    /// 专辑、歌单、歌曲、艺人这几块还看样式与尺寸类（iPad 一行放得下更多），见
+    /// `defaultItemCount(for:style:usesPadMetrics:)`；铺成网格的在宽画布上会补满最后
+    /// 一行，编辑条上写的是补满以后的数（`HomeGridPolicy.automaticItemCount`）。
     public static func defaultItemCount(for section: HomeSectionKind) -> Int {
         switch section {
         case .continueListening: 12
@@ -474,8 +474,8 @@ public struct HomeSectionLayoutConfiguration: Codable, Equatable, Sendable {
     }
 
     public func supportsCoverSize(for section: HomeSectionKind) -> Bool {
-        section == .booksInProgress
-            ? booksInProgressStyle.supportsCoverSize
+        section == .booksInProgress ? booksInProgressStyle.supportsCoverSize
+            : section == .topArtists ? artistCardsHaveCoverSize
             : HomeSectionLayoutPolicy.supportsCoverSize(section, style: style(for: section))
     }
 
@@ -552,16 +552,16 @@ public struct HomeSectionLayoutConfiguration: Codable, Equatable, Sendable {
     }
 
     // 老版本存下来的 JSON 没有 itemCounts、columns、coverSizes 字段,缺省解成空字典而不是整份作废;
-    // 老版本读到新加的字段时直接忽略,方案、行数、条目数照常认。
+    // 哪一项写坏了也只丢那一项。老版本读到新加的字段时直接忽略,方案、行数、条目数照常认。
     private enum CodingKeys: String, CodingKey { case styles, itemCounts, rows, columns, coverSizes }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let storedStyles = try container.decodeIfPresent([String: String].self, forKey: .styles) ?? [:]
-        itemCounts = try container.decodeIfPresent([String: Int].self, forKey: .itemCounts) ?? [:]
-        columns = try container.decodeIfPresent([String: Int].self, forKey: .columns) ?? [:]
-        coverSizes = try container.decodeIfPresent([String: String].self, forKey: .coverSizes) ?? [:]
-        var migratedRows = try container.decodeIfPresent([String: Int].self, forKey: .rows) ?? [:]
+        let storedStyles = (try? container.decodeIfPresent([String: String].self, forKey: .styles)) ?? [:]
+        itemCounts = (try? container.decodeIfPresent([String: Int].self, forKey: .itemCounts)) ?? [:]
+        columns = (try? container.decodeIfPresent([String: Int].self, forKey: .columns)) ?? [:]
+        coverSizes = (try? container.decodeIfPresent([String: String].self, forKey: .coverSizes)) ?? [:]
+        var migratedRows = (try? container.decodeIfPresent([String: Int].self, forKey: .rows)) ?? [:]
         // 把老的「双行横排」就地迁成横排 + 2 行,之后写回去的就是新格式。
         var migratedStyles: [String: String] = [:]
         for (key, value) in storedStyles {

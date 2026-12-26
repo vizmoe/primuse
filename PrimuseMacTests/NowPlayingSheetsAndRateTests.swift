@@ -37,7 +37,7 @@ final class NowPlayingSheetsAndRateTests: XCTestCase {
             library: library,
             playbackSettings: PlaybackSettingsStore(defaults: defaults),
             playbackSessionStore: PlaybackSessionStore(url: directory.appendingPathComponent("session.json")),
-            activateAudioSession: { _ in true }
+            activateAudioSession: { _ in }
         )
     }
 

@@ -526,6 +526,7 @@ final class TVStartupOffMainReadTests: XCTestCase {
         XCTAssertNil(summary.leadingAlbumSongIDs)
         let duration = try XCTUnwrap(summary.totalMusicDuration)
         XCTAssertEqual(duration, 6 * 240, accuracy: 1)
+        for _ in 0..<300 where store.totalMusicDuration == 0 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(duration, store.totalMusicDuration, accuracy: 0.001)
         let cached = TVHomeHeroSnapshot.current(store: store)
         let synchronous = TVHomeHeroSnapshot.make(store: store)

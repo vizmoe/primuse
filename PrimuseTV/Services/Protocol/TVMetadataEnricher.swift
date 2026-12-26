@@ -58,9 +58,7 @@ private actor TVResolvedStreamMetadataReader: ByteRangeReader {
             return (Data(), knownContentLength ?? 0)
         }
         var request = URLRequest(url: resolved.url)
-        for (key, value) in resolved.headers {
-            request.setValue(value, forHTTPHeaderField: key)
-        }
+        for (key, value) in resolved.headers { request.setValue(value, forHTTPHeaderField: key) }
         request.setValue(range, forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         request.timeoutInterval = 12
@@ -68,7 +66,8 @@ private actor TVResolvedStreamMetadataReader: ByteRangeReader {
         let (data, response) = try await StreamResolverHTTPTransport.data(
             for: request,
             session: session,
-            maximumBytes: Int(clamping: length)
+            maximumBytes: Int(clamping: length),
+            redirectMode: resolved.headers[FnMusicAPIProtocol.authxHeaderField] != nil ? .fnMusic : .media
         )
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
@@ -136,8 +135,6 @@ actor TVMetadataReaderPool {
         .webdav, .infiniCloud, .openList, .s3, .synology, .qnap, .ugreen,
         .baiduPan, .aliyunDrive, .googleDrive, .oneDrive, .dropbox, .drime, .pan115, .pan123, .guangya, .pcloud,
     ]
-    /// 百度按路径取直链要先列父文件夹。这一批歌共用一个连接器,同一个文件夹只列一次。
-    private var baiduConnector: (any MusicSourceConnector)?
     private static let maximumCachedRangeBytes = 24 * 1024 * 1024
     private static let maximumIndividualCachedRangeBytes: Int64 = 4 * 1024 * 1024
 
@@ -151,8 +148,8 @@ actor TVMetadataReaderPool {
         configuration.timeoutIntervalForResource = 20
         configuration.httpMaximumConnectionsPerHost = MetadataReadingDeviceProfile.current
             .maximumWorkers(offlineSource: false)
-        // 与播放/歌词同一套证书策略(TVServerTrust);没有 delegate 时自签 WebDAV 读标签会报 -1202。
-        self.session = session ?? URLSession(configuration: configuration, delegate: TVInsecureTLSDelegate(), delegateQueue: nil)
+        // 证书与跳转都和播放同一套:没有 delegate 时自签 WebDAV 读标签会报 -1202;转到网盘的那一跳不带这个源的登录信息。
+        self.session = session ?? URLSession(configuration: configuration, delegate: TVMediaRangeSessionDelegate(keepsTimeout: true), delegateQueue: nil)
     }
 
     deinit { session.invalidateAndCancel() }
@@ -196,8 +193,8 @@ actor TVMetadataReaderPool {
         if let direct = TVPlaybackCoordinator.makeDirectReader(source: source, filePath: path, credential: credential) {
             reader = direct
         } else if source.type == .baiduPan, registry === StreamResolverRegistry.shared,
-                  let connector = baiduConnector ?? TVCloudConnectorFactory.makeConnector(source: source) {
-            baiduConnector = connector
+                  let connector = TVCloudConnectorFactory.sharedBaiduConnector(source: source) {
+            // 百度按路径取直链要先列父文件夹。各处共用一个连接器,同一个文件夹只列一次。
             reader = TVCloudConnectorFactory.makeRangeReader(
                 connector: connector, source: source, credential: credential, path: path, size: size
             )
@@ -726,9 +723,9 @@ enum TVMetadataEnricher {
         }
 
         if song.isCueTrack {
-            if song.cueEndTime == nil, let start = song.cueStartTime,
-               duration.isFinite, duration > start {
-                output.duration = duration - start
+            // 最后一轨的时长与手机端一个算法：文件头里的长度写成 0、写得过大时按文件大小算。
+            if song.cueEndTime == nil, let start = song.cueStartTime, duration.isFinite {
+                output.duration = AudioDurationPolicy.cueTrackDuration(of: song, start: start, fileDuration: duration, bitRateKbps: metadata.bitRate)
             }
         } else if duration > 0 {
             output.duration = duration

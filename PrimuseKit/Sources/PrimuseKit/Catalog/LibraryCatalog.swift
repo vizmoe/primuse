@@ -40,6 +40,8 @@ public final class LibraryCatalog: @unchecked Sendable {
     let walkedRowCounts = OSAllocatedUnfairLock(initialState: LibraryCatalogWalkedRows())
     public var walkedRows: LibraryCatalogWalkedRows { walkedRowCounts.withLock { $0 } }
     let spokenWordTotalsMemo = OSAllocatedUnfairLock<SpokenWordTotalsMemo?>(initialState: nil)
+    /// 换了文件夹标签之后重判到哪儿了(`LibraryCatalog+FolderTagKinds.swift`)。
+    let folderTagProgress = OSAllocatedUnfairLock<FolderTagProgress?>(initialState: nil)
     private let groupingState = OSAllocatedUnfairLock(initialState: LibraryGroupingConfiguration())
     let writeWorkState = OSAllocatedUnfairLock(initialState: LibraryCatalogWriteWorkState())
     /// `bulkInsert` 跨批复用的整数引用与艺人解析结果(写事务串行,不会并发用)。
@@ -227,6 +229,8 @@ public final class LibraryCatalog: @unchecked Sendable {
             try Self.ensureNameSortKeys(in: db)
             // 专辑版本列:同样在迁移器之外补(见 `LibraryCatalogSchema.ensureAlbumVersionColumn`)。
             try LibraryCatalogSchema.ensureAlbumVersionColumn(in: db)
+            // 逐首的账改了的流水:同样在迁移器之外。
+            try Self.ensureInspectionFeed(in: db)
             return dropped
         }
         try pool.writeWithoutTransaction { db in try db.execute(sql: "PRAGMA wal_autocheckpoint = 1000") }
