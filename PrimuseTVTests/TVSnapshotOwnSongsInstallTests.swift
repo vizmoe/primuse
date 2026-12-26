@@ -112,17 +112,19 @@ final class TVSnapshotOwnSongsInstallTests: XCTestCase {
             let sync = LibrarySnapshotSync.shared
             _ = await library.persistNowAndWait()
             await library.beginExternalSnapshotWrite()
-            let scanned = await store.locallyScannedSongs()
-            let own = try XCTUnwrap(scanned)
             let local = try sources.validatedSourcesForSnapshot()
+            let settled = await store.settledLocallyScannedCatalogForSnapshot()
+            let preserved = try XCTUnwrap(settled)
             let baseline = try XCTUnwrap(sync.readTVPayloadInstallBaseline(localSources: local, destinationDirectory: directory))
             let plan = try XCTUnwrap(sync.prepareTVPayloadInstall(
-                payload, credentialReference: nil, fromCloud: true, preservingSongs: own, localSources: local,
+                payload, credentialReference: nil, fromCloud: true,
+                preservingCatalogURL: preserved.catalogURL, preservingSourceIDs: preserved.sourceIDs, localSources: local,
                 existingLibraryData: baseline.existingLibraryData, hasExistingRadioStations: true,
                 destinationDirectory: directory, pageSize: 16
             ))
+            XCTAssertTrue(store.isStillSettled(preserved), "copying the songs leaves the catalog as it was")
             XCTAssertTrue(sync.applyTVPayloadInstall(plan.files, destinationDirectory: directory))
-            await store.reloadMerging(before: own, installed: plan)
+            await store.reloadMerging(installed: plan)
             await library.waitForPendingIndex()
             library.endExternalSnapshotWrite()
             _ = await library.persistNowAndWait()
@@ -133,8 +135,14 @@ final class TVSnapshotOwnSongsInstallTests: XCTestCase {
         /// 旧版装快照的样子:手机的行照手机的 id 整份写进目录,同一首歌两行。`addSongs` 认得出是同一个文件,造不出这种状态。
         func installLikeAnOlderVersion(adding phoneSongs: [Song]) async throws {
             _ = await library.persistNowAndWait()
-            let rows = await store.locallyScannedSongs()
-            let own = try XCTUnwrap(rows)
+            var own: [Song] = []
+            let catalog = try XCTUnwrap(library.catalogHost?.mirror.caughtUpCatalog)
+            for source in [feiniu, drive, nas] {
+                try catalog.forEachSong(.source(source.id)) { _, song in
+                    own.append(song)
+                    return true
+                }
+            }
             await library.beginExternalSnapshotWrite()
             let file = directory.appendingPathComponent("library-cache.json")
             var snapshot = try LibrarySnapshotSync.makeSnapshotDecoder().decode(
@@ -324,8 +332,7 @@ final class TVSnapshotOwnSongsInstallTests: XCTestCase {
         XCTAssertTrue(finished)
         // 返回时目录已经落定:总数当场就对。
         XCTAssertEqual(tv.library.catalogTotalSongCount(), 100)
-        let own = (0..<60).map { tv.feiniuSong($0, onTV: true) } + (0..<20).map { tv.driveSong($0, onTV: true) }
-        await tv.store.adoptTVSongIDsForLocallyScannedFiles(before: own)
+        await tv.store.adoptTVSongIDsForLocallyScannedFiles()
         await tv.library.waitForPendingIndex()
         let collapsed = try await tv.takeRowWrites()
         print("TV_SNAPSHOT_WRITES older-version delete \(collapsed)")
@@ -336,7 +343,7 @@ final class TVSnapshotOwnSongsInstallTests: XCTestCase {
         XCTAssertTrue(tv.library.isLiked(songID: tv.feiniuTVID(4)))
 
         _ = await tv.store.canonicalizeLegacySongIDs()
-        await tv.store.adoptTVSongIDsForLocallyScannedFiles(before: own)
+        await tv.store.adoptTVSongIDsForLocallyScannedFiles()
         let again = try await tv.takeRowWrites()
         XCTAssertEqual(again, RowWrites())
 

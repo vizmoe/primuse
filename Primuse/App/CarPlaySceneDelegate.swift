@@ -264,12 +264,11 @@ extension CarPlaySceneDelegate: CPInterfaceControllerDelegate {
 
     nonisolated func templateDidDisappear(_ aTemplate: CPTemplate, animated: Bool) {
         Task { @MainActor [weak self] in
-            guard let self, aTemplate === CPNowPlayingTemplate.shared else { return }
-            let remainsInStack = self.interfaceController?.templates.contains {
-                $0 === CPNowPlayingTemplate.shared
-            } ?? false
+            guard let self else { return }
+            self.handleFolderTemplateDisappeared(aTemplate)
+            guard aTemplate === CPNowPlayingTemplate.shared else { return }
+            let remainsInStack = self.interfaceController?.templates.contains { $0 === CPNowPlayingTemplate.shared } ?? false
             guard !remainsInStack else { return }
-
             // A real pop means the user chose to leave full screen. Invalidate
             // any delayed row-selection waiter so it cannot immediately re-push
             // the shared singleton and visually undo the Back action.
@@ -277,9 +276,7 @@ extension CarPlaySceneDelegate: CPInterfaceControllerDelegate {
             self.nowPlayingPresentationTask = nil
             self.nowPlayingPresentationRequestID = nil
             self.isNowPlayingTransitionInFlight = false
-            if let visible = self.tabBarTemplate?.selectedTemplate {
-                self.refreshVisibleRootTemplateIfStale(visible)
-            }
+            if let visible = self.tabBarTemplate?.selectedTemplate { self.refreshVisibleRootTemplateIfStale(visible) }
         }
     }
 }
@@ -938,7 +935,7 @@ extension CarPlaySceneDelegate {
             }
             else { pushAlbumDetail(album) }
         case .folder(let id, let directly):
-            if directly { CarPlayFolderLibrary.shared.songs(in: id) { [weak self] in self?.playCollection($0, title: item.title) } }
+            if directly { playFolder(nodeID: id, title: item.title) }
             else { pushFolderBrowser(nodeID: id) }
         case .radio(let id):
             let stations = AppServices.shared.radioStationsStore.stations
@@ -1341,6 +1338,7 @@ extension CarPlaySceneDelegate {
     private func updateFolderTemplate(_ template: CPListTemplate, nodeID: LibraryFolderNodeID?) {
         if template === interfaceController?.topTemplate { cancelArtworkTasks() }
         let folders = CarPlayFolderLibrary.shared
+        folders.cancelPendingFolderPlayback()
         let index = folders.index
         template.userInfo = DetailContext.folder(nodeID)
         template.emptyViewTitleVariants = [folders.isLoading ? String(localized: "carplay_loading_folders") : String(localized: "carplay_empty_folders")]
@@ -1357,10 +1355,10 @@ extension CarPlaySceneDelegate {
                 let title = HomeDiscoveryText.folderTitle(node)
                 entries += [
                     CollectionEntry(title: String(localized: "carplay_play_all"), subtitle: title, symbol: "play.fill") { [weak self] in
-                        folders.songs(in: nodeID) { self?.playCollection($0, title: title) }
+                        self?.playFolder(nodeID: nodeID, title: title)
                     },
                     CollectionEntry(title: String(localized: "carplay_shuffle_all"), symbol: "shuffle") { [weak self] in
-                        folders.songs(in: nodeID) { self?.playCollection($0, title: title, shuffled: true) }
+                        self?.playFolder(nodeID: nodeID, title: title, shuffled: true)
                     }
                 ]
             }
@@ -1380,12 +1378,7 @@ extension CarPlaySceneDelegate {
                 return template.updateSections(sections + CarPlayArtistLists.preparingSections)
             }
             let items = songs.prefix(remaining).enumerated().map { index, song in
-                songItem(
-                    song,
-                    ordinal: index + 1,
-                    queueProvider: { (songs, index) },
-                    loadsArtwork: CarPlayArtworkLoadPolicy.shouldLoad(index: index)
-                )
+                folderSongItem(song, ordinal: index + 1, nodeID: nodeID, loadsArtwork: CarPlayArtworkLoadPolicy.shouldLoad(index: index))
             }
             if !items.isEmpty { sections.append(CPListSection(items: items)) }
         }

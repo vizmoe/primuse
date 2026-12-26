@@ -19,7 +19,8 @@ enum OfflineSettingsCatalog {
         PlayerBackdropSettings.storageKey, PlayerBackdropSettings.customImagesStorageKey,
         FullscreenPlayerEffect.storageKey, LyricsRomanizationSettingsStore.storageKey,
         CloudKVSKey.lyricsFontScale, CloudKVSKey.lyricsTranslationFontScale,
-        EQPresetLibrary.storageKey, CarPlayLayoutConfiguration.storageKey, MacKeyboardShortcutPolicy.storageKey,
+        EQPresetLibrary.storageKey, CarPlayLayoutConfiguration.storageKey,
+        MacKeyboardShortcutPolicy.storageKey, MacGlobalHotKeyPolicy.storageKey,
         NowPlayingCarouselConfiguration.storageKey, NowPlayingCarouselConfiguration.enabledStorageKey,
         PlayerAppearancePreferences.swipeArtworkChangesTrackKey,
         NowPlayingCarouselCardSettings.storageKey, NowPlayingCarouselConfiguration.showsNowPlayingStripStorageKey,
@@ -63,6 +64,7 @@ enum OfflineSettingsCatalog {
         "desktopLyricsShowBackground", "desktopLyricsUsesArtworkColor", "desktopLyricsVisible",
         "desktopLyricsIslandSystemStatus", "desktopLyricsIslandAlwaysOnTop", "menuBarLyricsEnabled",
         "menuBarCompactWithLyricsIsland", "menuBarShowTitle", "miniPlayerVisible",
+        "macPlaybackBarMode", "primuse.mac.playbackBar.lastInWindowMode",
         "dlna.keepAlive", "dlna.rendererEnabled", "dlna.trebleRollOff",
         "pm.mac.appearance", "pm.mac.autoDetectMaterial", "pm.mac.lyricsScale", "pm.mac.sidebarWidth", "pm.mac.colorScheme",
         RecentlyAddedAlbumPolicy.showsExternalAlbumsKey, "primuse.interface.orientation", "primuse.externalDisplay.contentMode", "primuse.spotlight.showsArtwork",
@@ -79,6 +81,7 @@ enum OfflineSettingsCatalog {
         PlayerBackdropSettings.storageKey, LyricsRomanizationSettingsStore.storageKey,
         "primuse.lyrics.translation.settings.v1", "primuse.scrobble.settings.v1",
         EQPresetLibrary.storageKey, CarPlayLayoutConfiguration.storageKey, "primuse.carplay.savedLayouts.v1",
+        MacGlobalHotKeyPolicy.storageKey,
         PlayerAppearancePreferences.motionArtworkEndpointsKey, AmbientSoundMixLibrary.storageKey,
     ]
 

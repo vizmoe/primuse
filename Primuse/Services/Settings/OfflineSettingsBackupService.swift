@@ -132,7 +132,7 @@ enum OfflineSettingsBackupService {
                 values[key] = OfflineSettingsRedaction.preservingLocalCredentials(in: portable, from: defaults.object(forKey: key))
             }
         }
-        cloud.applyOfflineSnapshot(values: values, restoringKeys: Set(backup.standard.keys))
+        cloud.applyOfflineSnapshot(values: values, restoringKeys: restorableKeys(of: backup))
         // 小组件这组开关只有 Mac 的设置里有：带到 iPhone 上没有地方改回来，iPhone 的备份又会把 Mac 的清成默认。
         guard backup.platform == platform else { return }
         for key in backup.shared.keys {
@@ -140,6 +140,12 @@ enum OfflineSettingsBackupService {
                 sharedDefaults?.set(value, forKey: key)
             } else { sharedDefaults?.removeObject(forKey: key) }
         }
+    }
+
+    /// 备份里没有值的设置要恢复成默认。另一种设备的备份例外：它本来就没有 Mac 的快捷键、iPhone 的
+    /// CarPlay 排布这些设置，缺的不能当成「恢复默认」把本机的清掉，只写它带来的值。
+    static func restorableKeys(of backup: OfflineSettingsBackup) -> Set<String> {
+        backup.platform == platform ? Set(backup.standard.keys) : Set(backup.standard.values.keys)
     }
 
     static func restore(_ incoming: OfflineSettingsBackup) async throws {
@@ -171,8 +177,11 @@ enum OfflineSettingsBackupService {
         AmbientSoundMixStore.shared.reloadAfterOfflineImport()
         #else
         MacUIPreferences.shared.reloadAfterOfflineImport()
+        MacKeyboardShortcutStore.shared.reloadFromDefaults()
+        MacGlobalHotKeyController.shared.reloadFromDefaults()
+        PrimuseAppDelegate.shared?.reloadFloatingSurfacesAfterOfflineImport()
         #endif
-        CloudKVSSync.shared.finishOfflineSnapshot(keys: Set(backup.standard.keys))
+        CloudKVSSync.shared.finishOfflineSnapshot(keys: restorableKeys(of: backup))
         if backup.assets.contains(where: { $0.kind == .font }) { PlayerTextFontLibrary.shared.loadImportedFonts() }
         WidgetCenter.shared.reloadAllTimelines()
         #if os(iOS)

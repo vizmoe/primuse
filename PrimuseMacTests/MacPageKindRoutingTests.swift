@@ -204,8 +204,8 @@ final class MacSongScrollAuditOptimizationTests: XCTestCase {
         window.orderFront(nil)
         defer { window.contentView = nil; window.orderOut(nil); window.close() }
 
-        host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(120))
+        try await skipUnlessSwiftUIAccessibilityIsAvailable(in: host)
 
         var visited = Set<ObjectIdentifier>()
         var elements: [NSObject] = []

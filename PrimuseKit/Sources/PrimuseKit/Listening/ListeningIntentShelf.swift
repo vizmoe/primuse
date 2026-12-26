@@ -617,6 +617,7 @@ public extension ListeningIntentEngine {
         private let history: ListeningHistoryIndex
         private let limit: Int
         private var memo = ListeningGenreClassifier.Memo()
+        private var moodMemo = ListeningMoodClassifier.Memo()
         private var artistMemo = ListeningArtistKeyMemo()
         private(set) var ids: [String] = []
         private(set) var total = 0
@@ -631,7 +632,8 @@ public extension ListeningIntentEngine {
 
         mutating func add<Song: ListeningSongTraits>(_ song: Song) {
             let artistKey = rule.needsArtistKey ? artistMemo.key(for: song) : nil
-            guard rule.matches(song, mask: memo.mask(for: song.genre), artistKey: artistKey, history: history) else { return }
+            let mood = moodMemo.classification(for: song.mood)
+            guard rule.matches(song, mask: memo.mask(for: song.genre), mood: mood, artistKey: artistKey, history: history) else { return }
             total += 1
             if ids.count < limit { ids.append(song.id) }
         }

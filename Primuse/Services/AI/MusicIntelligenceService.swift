@@ -584,8 +584,8 @@ final class MusicIntelligenceService {
     private(set) var builtInRedeemOffered = false
     @ObservationIgnored private var builtInRedeemCheckedAt: Date?
 
-    private let credentialStore: any AICredentialStoring
-    private let engine: MusicIntelligenceEngine
+    let credentialStore: any AICredentialStoring
+    let engine: MusicIntelligenceEngine
     /// 诊断报告上传也走它:同一台设备只该有一份注册凭据,两个客户端各自注册会互相覆盖。
     let primuseRelayClient: PrimuseAIRelayClient
     @ObservationIgnored let isBuiltInRelaySupported: Bool
@@ -3511,7 +3511,7 @@ extension MusicIntelligenceService {
         }
     }
 
-    private func regionAuthorization(
+    func regionAuthorization(
         for captured: AIRegionSnapshot,
         configuration: AIRemoteProviderConfiguration,
         purpose: AIProviderRegionPurpose = .generation
@@ -4223,10 +4223,10 @@ extension AIRecommendationScene {
     }
 }
 
-private actor MusicIntelligenceEngine {
-    private let credentialStore: any AICredentialStoring
+actor MusicIntelligenceEngine {
+    let credentialStore: any AICredentialStoring
 
-    private let appleCloudAuthorization: @Sendable (UUID) async -> Bool
+    let appleCloudAuthorization: @Sendable (UUID) async -> Bool
 
     init(credentialStore: any AICredentialStoring, appleCloudAuthorization: @escaping @Sendable (UUID) async -> Bool) {
         self.credentialStore = credentialStore
@@ -4692,7 +4692,7 @@ private actor MusicIntelligenceEngine {
         return try await provider.transcribeAudio(request)
     }
 
-    private func withTimeout<Value: Sendable>(
+    func withTimeout<Value: Sendable>(
         seconds: TimeInterval,
         operation: @escaping @Sendable () async throws -> Value
     ) async throws -> Value {

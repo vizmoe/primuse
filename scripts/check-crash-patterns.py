@@ -1419,6 +1419,137 @@ def widget_button_ignores_click_switch(lines):
             yield line_of(text, match.start())
 
 
+@rule("window-update-assume-isolated",
+      "NSWindow.didUpdateNotification 的回调里直接 MainActor.assumeIsolated:AppKit 每轮事件都发它,不一定带着 Swift 的"
+      "执行器登记,隔离检查断言失败就闪退。先 DispatchQueue.main.async 再碰界面,或者用 MainActorNotificationRelay",
+      "Mac 窗口通知触发的线程断言修过两次(be47e2164、275a77dd0),#671 又写了回来",
+      hints=("NSWindow.didUpdateNotification",))
+def window_update_assume_isolated(lines):
+    text = code_text(lines)
+    for match in re.finditer(r"\bforName:\s*NSWindow\.didUpdateNotification\b", text):
+        call = next((span for span in enclosing(lines, match.start()) if text[span[0]] == "("), None)
+        if call is None:
+            continue
+        trailing = re.compile(r"\s*\{").match(text, call[1] + 1)
+        start = trailing.end() - 1 if trailing else text.find("{", match.end(), call[1])
+        if start < 0:
+            continue
+        body = text[start:closing(lines, start)]
+        asserted, deferred = body.find("assumeIsolated"), body.find("DispatchQueue.main.async")
+        if asserted >= 0 and not 0 <= deferred < asserted:
+            yield line_of(text, match.start())
+
+
+@rule("closes-whichever-window-is-key",
+      "`NSApp.keyWindow?.close()`:这一刻的 key 窗口不一定是想关的那个,主窗口、设置窗口都可能被关掉。"
+      "拿住要关的窗口或弹窗(NSPopover 用 performClose),关它自己",
+      "#671:在菜单栏播放器的子菜单外面点一下主窗口,主窗口被关掉",
+      hints=("keyWindow", "mainWindow"))
+def closes_whichever_window_is_key(lines):
+    pattern = re.compile(r"\b(?:NSApp|NSApplication\.shared)\??\.(?:key|main)Window\??\.(?:close|performClose|orderOut)\s*\(")
+    for number, code in enumerate(code_only(lines), start=1):
+        if pattern.search(code):
+            yield number
+
+
+@rule("window-name-literal",
+      "拿写死的字符串认窗口(`frameAutosaveName == \"…\"`):窗口换了名字(加 `.v3` 重置尺寸)以后这里不会跟着变,"
+      "副窗口就被当成主窗口。认主窗口用 MainWindowIdentity,别的窗口引用它自己的 frameAutosaveName 常量",
+      "#671:刮削窗改名 PrimuseScrapeOptions.v3 后被当成主窗口,菜单和快捷键找错窗口",
+      paths=lambda path: product_code(path),
+      hints=("frameAutosaveName",))
+def window_name_literal(lines):
+    pattern = re.compile(r"\bframeAutosaveName\s*[!=]=\s*\"[^\"]|\"[^\"]+\"\s*[!=]=\s*[\w.?]*\bframeAutosaveName\b")
+    for number, line in enumerate(lines, start=1):
+        if pattern.search(strip_comment(line)):
+            yield number
+
+
+CUT_WHEN_LONGER_RE = re.compile(
+    r"\b([\w.]+)\.count\s*>\s*LibraryScale\.maxMaterializedRows\b[^;]{0,160}?\b\1\.prefix\(\s*LibraryScale\.maxMaterializedRows\b")
+ID_LIMIT_CONSTANT_RE = re.compile(r"\blet\s+\w*(?:IDs|Selection)\w*\s*(?::\s*Int\s*)?=\s*LibraryScale\.maxMaterializedRows\b")
+
+
+@rule("id-list-cut-at-row-limit",
+      "把一列 id 截到 `LibraryScale.maxMaterializedRows`:这个数只管一次取多少行出来,不是能选、能分享、能检查多少首。"
+      "歌超过五千首时后面的悄悄没了,界面上看不出来。分批取到底,每批不超过这个数;真的只看前一截的,写明理由",
+      "#670:歌曲页的全选、⇧ 连选和批量操作,歌单的分享和「只看离线可用」都只看前五千首,合并时读代码查出,没有上线",
+      paths=product_code, hints=("LibraryScale.maxMaterializedRows",))
+def id_list_cut_at_row_limit(lines):
+    """认「比上限长就截」和拿这个数当 id、选中项的上限的常量;只取前一截给界面看的(`rowids.prefix(…)`)不算。"""
+    text = code_text(lines)
+    for pattern in (CUT_WHEN_LONGER_RE, ID_LIMIT_CONSTANT_RE):
+        for match in pattern.finditer(text):
+            yield line_of(text, match.start())
+
+
+@rule("queue-ids-cut-before-the-queue",
+      "先把要放的 id 截到 `QueueWindowPolicy.windowLimit`,再交给队列:队列以为这就是全部,不会把剩下的记成 `QueueContinuation`,"
+      "放完这一千首就没有了。整份 id 交给 `TVQueueInstallation.make`,由它装一段窗口、记住其余的",
+      "#679:电视上点一首歌,「接下来」最多只有一千首,放完就停,合并时读代码查出,没有上线",
+      paths=lambda path: path.startswith(("PrimuseTV/", CATALOG_PREFIX, "<self-test>")), hints=("QueueWindowPolicy.",))
+def queue_ids_cut_before_the_queue(lines):
+    pattern = re.compile(r"\bQueueWindowPolicy\.(?:windowLimit|leadingHistory)\b")
+    for number, code in enumerate(code_only(lines), start=1):
+        if pattern.search(code):
+            yield number
+
+
+SCAN_LOOKUPS = ("existingScanSongs", "scanCueSongs", "scanSourceIdentities", "scanAudiobookshelfDeltaRows",
+                "forEachScanIdentityRevision")
+
+
+@rule("scan-lookup-failure-ignored",
+      "扫描拿来对照的那几行用 `try?` 读:读不出来被当成「库里没有这首歌」,手动改过的资料、旧的 id 就被新扫的一行冲掉。"
+      "让错误抛出去,这次扫描停下,已经在库里的不动",
+      "#679:电视扫描的对照改成分批读目录时全用了 `try?`,合并时读代码查出,没有上线",
+      paths=product_code, hints=SCAN_LOOKUPS)
+def scan_lookup_failure_ignored(lines):
+    text = code_text(lines)
+    for match in re.finditer(r"\btry\?\s+(?:await\s+)?[\w.?!]*\b(?:" + "|".join(SCAN_LOOKUPS) + r")\s*\(", text):
+        yield line_of(text, match.start())
+
+
+@rule("whole-source-walk-for-one-folder",
+      "为了一个文件夹把整个源的歌走一遍(`forEachSongIdentity` 里比 `hasPrefix`):放进扫描里就是每遇到一个文件夹走一遍,"
+      "几万首、上千个文件夹时扫描慢到像停住。一趟走完、按文件夹分好记着,或者走文件夹索引;真的只在点一下时走一遍的,写明理由",
+      "#679:电视扫描每遇到一个 @eaDir 都把整个源的歌走一遍,合并时读代码查出,没有上线",
+      paths=product_code, hints=("forEachSongIdentity",))
+def whole_source_walk_for_one_folder(lines):
+    text = code_text(lines)
+    for match in re.finditer(r"\bforEachSongIdentity(?:InPages)?\s*\(", text):
+        after = closing(lines, match.end() - 1) + 1
+        trailing = re.compile(r"\s*\{").match(text, after)
+        if trailing and ".hasPrefix(" in text[trailing.end() - 1:closing(lines, trailing.end() - 1)]:
+            yield line_of(text, match.start())
+
+
+@rule("sqlite-step-result-ignored",
+      "`sqlite3_step` 的结果没有看全(`_ = sqlite3_step(…)`、`while sqlite3_step(…) == SQLITE_ROW`):"
+      "读到一半出错和「没有更多了」分不开,半份会被当成全部;写不进去也没人知道。读到 SQLITE_DONE 才算读完,写到 SQLITE_DONE 才算写成,别的一律当失败",
+      "#679:网盘文件夹名的库读不出时会交出一份空的,专辑艺人按没有文件夹整个重分,合并时读代码查出,没有上线",
+      paths=product_code, hints=("sqlite3_step(",))
+def sqlite_step_result_ignored(lines):
+    pattern = re.compile(r"_\s*=\s*sqlite3_step\s*\(|^\s*sqlite3_step\s*\([^()]*\)\s*$|\bwhile\s+sqlite3_step\s*\([^()]*\)\s*==\s*SQLITE_ROW\b")
+    for number, code in enumerate(code_only(lines), start=1):
+        if pattern.search(code):
+            yield number
+
+
+@rule("all-ratings-walked-in-a-view",
+      "界面代码把全部评分的账本(`libraryReviewsBySubject`)走一遍:整页每次重绘、表格每一格都来一遍,评过几千首时滚动就掉帧。"
+      "一首歌的问 `libraryReview(for:)`,表格里用按评分修订号记着的那一份(`MacSongRatingLookup`)",
+      "#670:歌曲表格加上评分列以后每次重绘都把全部评分走一遍,按评分排的歌单每读一次就重排一次,合并时读代码查出",
+      paths=lambda path: path.startswith(("Primuse/Views/", "PrimuseTV/Views/", "<self-test>")),
+      hints=("libraryReviewsBySubject",))
+def all_ratings_walked_in_a_view(lines):
+    pattern = re.compile(r"\blibraryReviewsBySubject\s*\.\s*(?:values|keys|filter|map|compactMap|reduce|forEach|contains)\b"
+                         r"|\bin\s+[\w.]*\blibraryReviewsBySubject\b(?!\s*[.\[])")
+    for number, code in enumerate(code_only(lines), start=1):
+        if pattern.search(code):
+            yield number
+
+
 UNIQUE_BY_ID_RE = re.compile(
     r"\buniqueKeysWithValues:\s*[^{};]*?\.(?:map|compactMap)\s*\{\s*"
     r"(?:(?:\$0\.id|\(\s*\$0\.id)\s*,|(\w+)\s+in\s*(?:return\s+)?\(\s*\1\.id\s*,)")
@@ -2939,6 +3070,41 @@ SELF_TEST = [
     ("selection-state-not-held", "var body: some View {\n  let state = isActive ? selection.membership(for: id) : nil\n"
                                  "  CheckedRow(song: song, membership: state)\n}", False),
     ("selection-state-not-held", "CheckedRow(\n  song: song,\n  membership: selection.isActive ? selection.membership(for: song.id) : nil,\n  onTap: tap\n)", False),
+    ("window-update-assume-isolated", "center.addObserver(\n  forName: NSWindow.didUpdateNotification, object: nil, queue: .main\n) { [weak self] note in\n  guard let window = note.object as? NSWindow else { return }\n  MainActor.assumeIsolated { self?.update(window) }\n}", True),
+    ("window-update-assume-isolated", "center.addObserver(forName: NSWindow.didUpdateNotification, object: nil, queue: .main, using: { _ in\n  MainActor.assumeIsolated { refresh() }\n})", True),
+    ("window-update-assume-isolated", "center.addObserver(\n  forName: NSWindow.didUpdateNotification, object: nil, queue: .main\n) { [weak self] note in\n  DispatchQueue.main.async { [weak self] in\n    MainActor.assumeIsolated { self?.drain() }\n  }\n}", False),
+    ("window-update-assume-isolated", "center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in\n  MainActor.assumeIsolated { close(note) }\n}\nlet names = [NSWindow.didUpdateNotification]", False),
+    ("closes-whichever-window-is-key", "MenuRootReader(coordinator: coordinator) {\n  NSApp.keyWindow?.close()\n}", True),
+    ("closes-whichever-window-is-key", "NSApplication.shared.mainWindow?.performClose(nil)", True),
+    ("closes-whichever-window-is-key", "popover.performClose(nil)\nif NSApp.keyWindow === window { window.close() }", False),
+    ("window-name-literal", "return !(window is NSPanel) && window.frameAutosaveName != \"PrimuseSettings\"", True),
+    ("window-name-literal", "window.frameAutosaveName == MiniPlayerWindowController.frameAutosaveName", False),
+    ("window-name-literal", "if window.frameAutosaveName == \"\" { return }", False),
+    ("id-list-cut-at-row-limit", "let bounded = ids.count > LibraryScale.maxMaterializedRows\n    ? Array(ids.prefix(LibraryScale.maxMaterializedRows))\n    : ids", True),
+    ("id-list-cut-at-row-limit", "if ids.count > LibraryScale.maxMaterializedRows {\n    ids = Array(ids.prefix(LibraryScale.maxMaterializedRows))\n}", True),
+    ("id-list-cut-at-row-limit", "static let maxSelectionIDs = LibraryScale.maxMaterializedRows", True),
+    ("id-list-cut-at-row-limit", "while start < ids.count {\n    let end = min(ids.count, start + LibraryScale.maxMaterializedRows)\n    songs += try catalog.songs(ids: Array(ids[start..<end]))\n    start = end\n}", False),
+    ("id-list-cut-at-row-limit", "return try catalog.songs(rowids: rowids.prefix(LibraryScale.maxMaterializedRows))", False),
+    ("id-list-cut-at-row-limit", "guard batch.count >= LibraryScale.maxMaterializedRows else { return nil }", False),
+    ("queue-ids-cut-before-the-queue", "let window = try catalog.boundedQueueWindowAround(\n    songID: id, shuffled: shuffled, limit: QueueWindowPolicy.windowLimit\n)", True),
+    ("queue-ids-cut-before-the-queue", "let lead = min(QueueWindowPolicy.leadingHistory, max(0, cap - 1))", True),
+    ("queue-ids-cut-before-the-queue", "let plan = TVPlaybackQueuePolicy.plan(count: ids.count, selectedIndex: index, shuffled: shuffled, songIDs: ids)\nreturn TVQueueInstallation.make(songIDs: ids, plan: plan)", False),
+    ("queue-ids-cut-before-the-queue", "guard let window = QueueWindowPolicy.window(count: order.count, selectedIndex: plan.queueIndex) else { return whole }", False),
+    ("scan-lookup-failure-ignored", "if let catalog,\n   let rows = try? catalog.existingScanSongs(sourceID: sourceID, ids: ids, filePaths: paths) {\n}", True),
+    ("scan-lookup-failure-ignored", "let rows = (try? await reader.catalog?.scanCueSongs(sourceID: sourceID, filePaths: paths)) ?? []", True),
+    ("scan-lookup-failure-ignored", "let rows = try stored { try catalog.existingScanSongs(sourceID: sourceID, ids: ids, filePaths: paths) }", False),
+    ("whole-source-walk-for-one-folder", "try forEachSongIdentity(.source(sourceID)) { _, id, path in\n    if path.hasPrefix(folder + \"/\") { ids.append(id) }\n    return true\n}", True),
+    ("whole-source-walk-for-one-folder", "try forEachSongIdentity(.source(sourceID)) { _, id, path in\n    for folder in systemFolders(enclosing: path) { ids[folder, default: []].append(id) }\n    return true\n}", False),
+    ("sqlite-step-result-ignored", "for id in ids {\n    sqlite3_reset(stmt)\n    _ = sqlite3_step(stmt)\n}", True),
+    ("sqlite-step-result-ignored", "while sqlite3_step(stmt) == SQLITE_ROW {\n    rows.append(text(stmt, 0))\n}", True),
+    ("sqlite-step-result-ignored", "sqlite3_bind_text(stmt, 1, key, -1, transient)\nsqlite3_step(stmt)", True),
+    ("sqlite-step-result-ignored", "guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,\n      sqlite3_step(stmt) == SQLITE_ROW else { return nil }", False),
+    ("sqlite-step-result-ignored", "guard sqlite3_step(stmt) == SQLITE_DONE else { throw failure(handle) }", False),
+    ("sqlite-step-result-ignored", "while true {\n    switch sqlite3_step(stmt) {\n    case SQLITE_ROW: body()\n    case SQLITE_DONE: return\n    default: throw failure(handle)\n    }\n}", False),
+    ("all-ratings-walked-in-a-view", "for review in library.libraryReviewsBySubject.values where review.subject.kind == .song {\n}", True),
+    ("all-ratings-walked-in-a-view", "for (key, review) in library.libraryReviewsBySubject {\n}", True),
+    ("all-ratings-walked-in-a-view", "let own = library.libraryReviewsBySubject[subject.storageKey]", False),
+    ("all-ratings-walked-in-a-view", "let stars = library.libraryReview(for: .song(song.id), song: song)?.rating", False),
     ("widget-button-ignores-click-switch", "var body: some View {\n  HStack {\n    Button(intent: PrimuseWidgetNextIntent()) { icon }\n  }\n}", True),
     ("widget-button-ignores-click-switch", "if state.isPlaying {\n  Toggle(isOn: isLiked, intent: PrimuseWidgetSetLikedIntent(value: !isLiked)) { icon }\n}", True),
     ("widget-button-ignores-click-switch", "if WidgetSettings.clickableInteractionEnabled() {\n  icon\n} else {\n  Button(intent: intent) { icon }\n}", True),

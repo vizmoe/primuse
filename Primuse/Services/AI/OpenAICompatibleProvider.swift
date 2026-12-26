@@ -265,7 +265,7 @@ actor OpenAICompatibleProvider: AISemanticSearchProviding, AIEmbeddingProviding,
     nonisolated let descriptor: AIProviderDescriptor
 
     private var streamObservers: [UUID: (String) -> Void] = [:]
-    private let configuration: AIRemoteProviderConfiguration
+    let configuration: AIRemoteProviderConfiguration
     private let credentialStore: any AICredentialStoring
     private let apiKeyOverride: String?
     private let requestAuthorization: @Sendable () async -> Bool
@@ -1011,11 +1011,11 @@ actor OpenAICompatibleProvider: AISemanticSearchProviding, AIEmbeddingProviding,
         }
     }
 
-    private static func batches<T>(_ values: [T], size: Int) -> [[T]] {
+    static func batches<T>(_ values: [T], size: Int) -> [[T]] {
         stride(from: 0, to: values.count, by: size).map { Array(values[$0..<min($0 + size, values.count)]) }
     }
 
-    private func generateText(
+    func generateText(
         instructions: String,
         input: String,
         maximumTokens: Int

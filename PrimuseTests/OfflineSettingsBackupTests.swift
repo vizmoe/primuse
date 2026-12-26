@@ -90,6 +90,27 @@ final class OfflineSettingsBackupTests: XCTestCase {
         XCTAssertNil(shared.object(forKey: sync))
     }
 
+    /// 另一种设备的备份里没有的设置（Mac 的快捷键、iPhone 的底部栏排布）保持本机原样，不当成「恢复默认」清掉。
+    func testABackupFromAnotherKindOfDeviceOnlyWritesTheValuesItBrings() throws {
+        let navigation = "primuse.navigation.hiddenTabs.v1"
+        defaults.set("[\"library\"]", forKey: navigation)
+        var backup = OfflineSettingsBackup(
+            appVersion: "1", platform: OfflineSettingsBackupService.platform == "iOS" ? "macOS" : "iOS",
+            standard: .init(keys: ["primuse.appearance", navigation],
+                            values: ["primuse.appearance": LANSettingsBundle.encodeValue("dark")!]),
+            shared: .init(keys: [], values: [:]))
+        let cloud = CloudKVSSync(store: nil, defaults: defaults, observing: nil)
+        XCTAssertEqual(OfflineSettingsBackupService.restorableKeys(of: backup), ["primuse.appearance"])
+        try OfflineSettingsBackupService.restorePreferences(backup, defaults: defaults, cloud: cloud, sharedDefaults: shared)
+        XCTAssertEqual(defaults.string(forKey: "primuse.appearance"), "dark")
+        XCTAssertEqual(defaults.string(forKey: navigation), "[\"library\"]")
+
+        backup.platform = OfflineSettingsBackupService.platform
+        XCTAssertEqual(OfflineSettingsBackupService.restorableKeys(of: backup), ["primuse.appearance", navigation])
+        try OfflineSettingsBackupService.restorePreferences(backup, defaults: defaults, cloud: cloud, sharedDefaults: shared)
+        XCTAssertNil(defaults.object(forKey: navigation))
+    }
+
     func testForgedCredentialScopeFailsBeforeWritingAnyPreference() throws {
         defaults.set("before", forKey: "primuse.appearance")
         let backup = OfflineSettingsBackup(appVersion: "1", platform: "iOS",

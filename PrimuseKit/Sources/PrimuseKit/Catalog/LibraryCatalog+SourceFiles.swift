@@ -65,6 +65,7 @@ extension LibraryCatalog {
         let isRoot = path == "/" || path.isEmpty
         var members: [(path: String, rowid: Int32)] = []
         var overflow = false
+        // crash-pattern: allow whole-source-walk-for-one-folder 点一下「播放这个文件夹」走一遍,不在循环里
         try forEachSongIdentity(LibrarySongScope(sourceID: sourceID, includesExcluded: includesExcluded)) { rowid, _, filePath in
             guard isRoot || filePath.hasPrefix(prefix) else { return true }
             members.append((filePath, rowid))
@@ -79,5 +80,57 @@ extension LibraryCatalog {
             case .orderedSame: lhs.rowid < rhs.rowid
             }
         }.map(\.rowid)
+    }
+
+    /// Lightweight per-row projection for computing `album.nfo` folder marks across an entire source
+    /// without truncating at `LibraryScale.maxMaterializedRows` or materializing whole-source `[Song]` arrays.
+    public struct FolderMarkRow: Sendable, Equatable {
+        public let rowid: Int32
+        public let id: String
+        public let albumID: String?
+        public let filePath: String
+    }
+
+    /// Streams every row of `sourceID` (visible / enabled) returning compact folder-mark projections.
+    public func forEachFolderMarkRow(
+        sourceID: String,
+        _ body: (FolderMarkRow) throws -> Bool
+    ) throws {
+        typealias Column = LibraryCatalogSongCodec.Column
+        try reader.read { db in
+            let (scopeSQL, scopeArguments) = try LibrarySongScope.source(sourceID, includesDisabled: false).whereClause(in: db)
+            let rows = try Row.fetchCursor(
+                db,
+                sql: """
+                    SELECT s.rowid, s.id, s.albumID, s.filePath,
+                           CASE WHEN s.extra IS NOT NULL AND (instr(s.id, char(65533)) > 0
+                                    OR instr(s.albumID, char(65533)) > 0
+                                    OR instr(s.filePath, char(65533)) > 0) THEN s.extra END
+                    FROM song s WHERE \(scopeSQL) ORDER BY s.rowid
+                    """,
+                arguments: scopeArguments
+            )
+            var strings: [Int: String] = [:]
+            var doubles: [Int: UInt64] = [:]
+            try rows.forEachReleasingTemporaries { row in
+                var id: String = row[1]
+                var albumID: String? = row[2]
+                var filePath: String = row[3]
+                if let blob = row.dataNoCopy(atIndex: 4) {
+                    strings.removeAll(keepingCapacity: true)
+                    var reader = ExtraReader(blob)
+                    try LibraryCatalogSongCodec.decodeOverrides(&reader, strings: &strings, doubles: &doubles)
+                    if let overrideID = strings[Column.id] { id = overrideID }
+                    if let overrideAlbumID = strings[Column.albumID] { albumID = overrideAlbumID }
+                    if let overridePath = strings[Column.filePath] { filePath = overridePath }
+                }
+                return try body(FolderMarkRow(
+                    rowid: try Self.rowid32(row[0]),
+                    id: id,
+                    albumID: albumID,
+                    filePath: filePath
+                ))
+            }
+        }
     }
 }

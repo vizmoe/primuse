@@ -40,18 +40,7 @@ struct MacPlaybackBarPlacementRow: View {
     var body: some View {
         MacSTRow(String(localized: "playback_bar_position")) {
             MacSTPicker(
-                selection: Binding(
-                    snapshot: placement.mode,
-                    set: { mode in
-                        let previous = placement.mode
-                        if mode.isInWindow {
-                            UserDefaults.standard.set(mode.rawValue, forKey: "primuse.mac.playbackBar.lastInWindowMode")
-                        } else if previous.isInWindow {
-                            UserDefaults.standard.set(previous.rawValue, forKey: "primuse.mac.playbackBar.lastInWindowMode")
-                        }
-                        placement.set(mode)
-                    }
-                ),
+                selection: Binding(snapshot: placement.mode, set: { placement.set($0) }),
                 options: options,
                 width: 180
             )

@@ -287,6 +287,7 @@ struct ArtistListView: View {
                     searchText = ""
                     selectedArtistID = artist.id
                     selectedCatalogArtist = artist
+                    selectedCatalogArtistKey = macDesiredCatalogKey
                 }
                 .task(id: macDesiredCatalogKey) { updateCatalogArtistList() }
                 .libraryInsightBatchFill(kind: .artist, request: $requestsIntroFill) {
@@ -638,6 +639,8 @@ struct ArtistListView: View {
     @State private var macCatalogArtists = ArtistCatalogList(retryDelays: AlbumGridCatalogKey.retryDelays)
     /// 目录列表里点选(或从别处打开)的那位。目录列表只物化可见区附近,选中的那位单独留着。
     @State private var selectedCatalogArtist: Artist?
+    /// 选他的时候列表按什么条件列的,见 `resolveCatalogSelection`。
+    @State private var selectedCatalogArtistKey: ArtistCatalogKey?
 
     /// 目录的艺人顺序与 `visibleArtists` / `visibleAlbumArtists` 一致,计数按可见歌曲算。读取任务按这个键走,失败由列表自己重读。
     private var macDesiredCatalogKey: ArtistCatalogKey? {
@@ -671,12 +674,28 @@ struct ArtistListView: View {
         macCatalogArtists.update(key, host: host, query: key.query(readingOrder: false))
     }
 
+    /// 右栏显示谁。点选(或从别处打开)的那位一直留着,他那一行滚远了、没取到也一样;换了查找词、打开「只看喜欢」以后
+    /// 他对不上了才先给第一位,条件清掉又回到他。就在眼前这组条件下选的,后来取消了喜欢也不换走。一个都没有时谁也不显示。
+    static func resolveCatalogSelection(
+        count: Int, chosen: Artist?, chosenKey: ArtistCatalogKey?, shownKey: ArtistCatalogKey?,
+        isLiked: (Artist) -> Bool, firstItem: () -> Artist?
+    ) -> Artist? {
+        guard count > 0 else { return nil }
+        guard let chosen else { return firstItem() }
+        let search = shownKey?.search ?? "", likedOnly = shownKey?.likedRevision != nil
+        if let chosenKey, chosenKey.search == search, (chosenKey.likedRevision != nil) == likedOnly { return chosen }
+        let fits = (search.isEmpty || chosen.name.localizedCaseInsensitiveContains(search)) && (!likedOnly || isLiked(chosen))
+        return fits ? chosen : firstItem()
+    }
+
     private func selectedArtist(in listed: [Artist]) -> Artist? {
         if showsCatalogArtistList, let model = catalogArtistList {
-            if let id = selectedArtistID, let artist = selectedCatalogArtist, artist.id == id {
-                return artist
-            }
-            return model.leadingItem
+            // 按眼前这一份列表的条件算:新条件的列表取好之前右栏先不动。
+            return Self.resolveCatalogSelection(
+                count: model.count, chosen: selectedCatalogArtist, chosenKey: selectedCatalogArtistKey,
+                shownKey: macCatalogArtists.key ?? macCatalogKey,
+                isLiked: { favorites.isLiked($0) }, firstItem: { model.leadingItem }
+            )
         }
         if let id = selectedArtistID, let match = listed.first(where: { $0.id == id }) { return match }
         return listed.first
@@ -687,13 +706,9 @@ struct ArtistListView: View {
     @ViewBuilder
     private var macBody: some View {
         if hasNoArtists {
-            ContentUnavailableView(
-                "no_artists",
-                systemImage: "music.mic",
-                description: Text("no_artists_desc")
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(PMColor.bg.ignoresSafeArea())
+            ContentUnavailableView("no_artists", systemImage: "music.mic", description: Text("no_artists_desc"))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(PMColor.bg.ignoresSafeArea())
         } else {
             let listed = listedArtists
             let selected = selectedArtist(in: listed)
@@ -717,7 +732,9 @@ struct ArtistListView: View {
                             .id(artist.id)
                     } else if !showsCatalogArtistList && (!library.isReady || macCatalogKey != nil || library.catalogHost != nil) {
                         ProgressView()
-                    } else if showsCatalogArtistList || showsEmptyBrowseList {
+                    } else if showsCatalogArtistList
+                        ? (catalogArtistList?.count == 0 && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !showsLikedOnly)
+                        : showsEmptyBrowseList {
                         emptyBrowseList
                     } else {
                         ContentUnavailableView.search(text: searchText)
@@ -851,6 +868,7 @@ struct ArtistListView: View {
         PMScrollingButton {
             selectedArtistID = artist.id
             selectedCatalogArtist = artist
+            selectedCatalogArtistKey = macDesiredCatalogKey
         } label: {
             HStack(spacing: 10) {
                 ArtistArtworkView(
