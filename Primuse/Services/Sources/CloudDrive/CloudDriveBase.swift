@@ -434,35 +434,49 @@ struct CloudDriveHelper: Sendable {
         referer: String? = nil,
         timeoutSeconds: TimeInterval = 60,
         resourceTimeoutSeconds: TimeInterval? = nil,
-        forceTCP: Bool = false, session: URLSession = Self.rangeSession
+        forceTCP: Bool = false,
+        priority: RangeFetchPriority = .userInitiated,
+        session: URLSession? = nil
     ) async throws -> Data {
-        // Range callers already own chunk/short-read recovery. This executor
-        // admits one transfer and shares its cooldown without nesting retries.
         let executor = requests.executor(sourceID: sourceID, url: url)
-        // The request timeout measures inactivity. A separate total budget lets
-        // slow transfers keep their received bytes while they are making progress.
-        return try await executor.execute(timeout: resourceTimeoutSeconds ?? timeoutSeconds, operation: {
-            try await self.performRangeRequest(
-                url: url, offset: offset, length: length, accessToken: accessToken,
-                userAgent: userAgent, referer: referer, timeoutSeconds: timeoutSeconds,
-                forceTCP: forceTCP, session: session
-            )
-        })
+        let requestPriority = priority.executorPriority
+        let totalTimeout = resourceTimeoutSeconds ?? timeoutSeconds
+        let replayWindow = min(totalTimeout, timeoutSeconds)
+        let resolvedSession = session ?? (apiSession === URLSession.shared ? Self.rangeSession : apiSession)
+        let maxAttempts = priority == .userInitiated ? 3 : 2
+        // Bounded idempotent retry covers transient HTTP 429/5xx while respecting
+        // shared cooldowns and leaving transport-level retries to the playback layer.
+        return try await executor.execute(
+            replay: .idempotent,
+            timeout: totalTimeout,
+            replayWindow: replayWindow,
+            priority: requestPriority,
+            maximumAttempts: maxAttempts,
+            retriesTransportFailures: false,
+            operation: {
+                try await self.performRangeRequest(
+                    url: url, offset: offset, length: length, accessToken: accessToken,
+                    userAgent: userAgent, referer: referer, timeoutSeconds: timeoutSeconds,
+                    forceTCP: forceTCP, priority: requestPriority, session: resolvedSession
+                )
+            }
+        )
     }
 
     func scheduledOperation<T: Sendable>(
         url: URL,
         timeoutSeconds: TimeInterval = 60,
+        priority: RequestExecutor.Priority = .normal,
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         let executor = requests.executor(sourceID: sourceID, url: url)
-        return try await executor.execute(timeout: timeoutSeconds, operation: operation)
+        return try await executor.execute(timeout: timeoutSeconds, priority: priority, operation: operation)
     }
 
     private func performRangeRequest(
         url: URL, offset: Int64, length: Int64, accessToken: String?,
         userAgent: String?, referer: String?, timeoutSeconds: TimeInterval,
-        forceTCP: Bool, session: URLSession
+        forceTCP: Bool, priority: RequestExecutor.Priority, session: URLSession
     ) async throws -> Data {
         // forceTCP：用 NWConnection 走 TCP+HTTP/1.1 绕开 HTTP/3(QUIC)。OneDrive CDN
         // 的 QUIC 路径在 iOS 上慢 20~30 倍(实测 ~100KB/s vs macOS h2 ~2MB/s)，而
@@ -472,7 +486,8 @@ struct CloudDriveHelper: Sendable {
             do {
                 let data = try await TCPRangeFetcher.fetch(
                     url: url, offset: offset, length: length,
-                    userAgent: userAgent, timeoutSeconds: timeoutSeconds
+                    userAgent: userAgent, timeoutSeconds: timeoutSeconds,
+                    priority: priority
                 )
                 plog(String(format: "🔌 TCP range host=%@ off=%lld got=%dKB in %.2fs (h1.1, no-QUIC)",
                             url.host ?? "?", offset, data.count / 1024, Date().timeIntervalSince(t0)))
@@ -505,10 +520,14 @@ struct CloudDriveHelper: Sendable {
         }
         request.timeoutInterval = timeoutSeconds
         let (data, response) = try await TrustedHTTPTransport.boundedSessionData(
-            for: request, session: session, maxBytes: Int(clamping: length), policy: .cloudRange
+            for: request, session: session, maxBytes: Int(clamping: length),
+            policy: .cloudRange, priority: priority
         )
         guard let http = response as? HTTPURLResponse else { throw CloudDriveError.invalidResponse }
-        try Self.checkHTTPFailure(data: Data(), response: http)
+        if !(200...299).contains(http.statusCode) {
+            try self.validateResponse(data, http)
+        }
+        try Self.checkHTTPFailure(data: data, response: http)
         switch http.statusCode {
         case 206:
             return data

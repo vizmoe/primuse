@@ -8,7 +8,7 @@ actor AliyunDriveSource: MusicSourceConnector, OAuthCloudSource,
     EmbeddedMetadataWritebackAdapter {
     let sourceID: String
     nonisolated let supportsSidecarWriting = true   // 刮削歌词/封面写回阿里云盘同目录
-    private let helper: CloudDriveHelper
+    let helper: CloudDriveHelper
     private var driveId: String?
 
     /// 写 sidecar 到阿里云盘。已有同名文件时沿用原 file_id 覆盖内容；新文件
@@ -1001,12 +1001,7 @@ actor AliyunDriveSource: MusicSourceConnector, OAuthCloudSource,
         plog("🗑️ Aliyun Drive item moved to recycle bin: \(path)")
     }
 
-    func fetchRange(path: String, offset: Int64, length: Int64) async throws -> Data {
-        let url = try await getDownloadURL(for: path)
-        return try await helper.rangeRequest(url: url, offset: offset, length: length)
-    }
-
-    private func getDownloadURL(for path: String) async throws -> URL {
+    func getDownloadURL(for path: String) async throws -> URL {
         if let cached = downloadURLCache[path], cached.expiresAt > Date() {
             return cached.url
         }

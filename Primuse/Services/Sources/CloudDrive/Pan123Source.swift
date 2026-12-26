@@ -134,8 +134,17 @@ actor Pan123Source: MusicSourceConnector, OAuthCloudSource, LyricsSidecarTargetR
     }
 
     func fetchRange(path: String, offset: Int64, length: Int64) async throws -> Data {
+        try await fetchRange(path: path, offset: offset, length: length, priority: .userInitiated)
+    }
+
+    func fetchRange(
+        path: String,
+        offset: Int64,
+        length: Int64,
+        priority: RangeFetchPriority
+    ) async throws -> Data {
         let url = try await getDownloadURL(for: path)
-        return try await helper.rangeRequest(url: url, offset: offset, length: length)
+        return try await helper.rangeRequest(url: url, offset: offset, length: length, priority: priority)
     }
 
     // MARK: - Embedded metadata replacement

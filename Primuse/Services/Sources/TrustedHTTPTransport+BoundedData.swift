@@ -1,9 +1,11 @@
 import Foundation
+import PrimuseKit
 
 extension TrustedHTTPTransport {
     enum ResponseBodyPolicy {
         case complete
-        // Only a 206 body may supply bytes. The caller still needs other statuses and Retry-After.
+        // Only a 206 body may supply audio bytes; non-2xx error responses still
+        // read a bounded prefix so provider adapters can inspect JSON quota codes.
         case cloudRange
     }
 
@@ -16,13 +18,15 @@ extension TrustedHTTPTransport {
         for request: URLRequest,
         session: URLSession,
         maxBytes: Int,
-        policy: ResponseBodyPolicy = .complete
+        policy: ResponseBodyPolicy = .complete,
+        priority: RequestExecutor.Priority = .normal
     ) async throws -> (Data, URLResponse) {
         try Task.checkCancellation()
         guard maxBytes >= 0 else { throw URLError(.dataLengthExceedsMaximum) }
         let progress = DownloadProgress.observer
         let delegate = BoundedDataTaskDelegate(maxBytes: maxBytes, policy: policy, progress: progress)
         let task = session.dataTask(with: request)
+        task.priority = priority.urlSessionTaskPriority
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 delegate.start(task: task, continuation: continuation)
@@ -34,7 +38,13 @@ extension TrustedHTTPTransport {
 }
 
 final class BoundedDataTaskDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    /// Bounded JSON/text prefix retained for non-2xx `.cloudRange` responses
+    /// (e.g. Google Drive 403 `rateLimitExceeded` / `userRateLimitExceeded`).
+    static let cloudRangeErrorBodyLimit = 16 * 1_024
+
     private let maxBytes: Int
+    private var effectiveMaxBytes: Int
+    private var isCloudRangeErrorBody = false
     private let policy: TrustedHTTPTransport.ResponseBodyPolicy
     private let progress: (@Sendable (Int) -> Void)?
     private let lock = NSLock()
@@ -49,6 +59,7 @@ final class BoundedDataTaskDelegate: NSObject, URLSessionDataDelegate, @unchecke
 
     init(maxBytes: Int, policy: TrustedHTTPTransport.ResponseBodyPolicy, progress: (@Sendable (Int) -> Void)?) {
         self.maxBytes = maxBytes
+        self.effectiveMaxBytes = maxBytes
         self.policy = policy
         self.progress = progress
     }
@@ -94,15 +105,40 @@ final class BoundedDataTaskDelegate: NSObject, URLSessionDataDelegate, @unchecke
             return
         }
         self.response = response
-        if policy == .cloudRange, (response as? HTTPURLResponse)?.statusCode != 206 || maxBytes == 0 {
-            completedEarly = true
-            lock.unlock()
-            progress?(0)
-            completionHandler(.cancel)
-            return
+        if policy == .cloudRange {
+            let statusCode = (response as? HTTPURLResponse)?.statusCode
+            if statusCode == 206 {
+                if maxBytes == 0 {
+                    completedEarly = true
+                    lock.unlock()
+                    progress?(0)
+                    completionHandler(.cancel)
+                    return
+                }
+                effectiveMaxBytes = maxBytes
+                isCloudRangeErrorBody = false
+            } else if let statusCode, !(200...299).contains(statusCode) {
+                // Non-2xx error responses (403 quota JSON, 429, 5xx) retain a small
+                // bounded prefix for provider validation without buffering whole files.
+                effectiveMaxBytes = Self.cloudRangeErrorBodyLimit
+                isCloudRangeErrorBody = true
+                if response.expectedContentLength > 0 {
+                    data.reserveCapacity(min(Int(clamping: response.expectedContentLength), Self.cloudRangeErrorBodyLimit))
+                }
+                lock.unlock()
+                completionHandler(.allow)
+                return
+            } else {
+                // HTTP 200 (server ignored Range) or non-HTTP response: abort immediately.
+                completedEarly = true
+                lock.unlock()
+                progress?(0)
+                completionHandler(.cancel)
+                return
+            }
         }
         if response.expectedContentLength > 0,
-           response.expectedContentLength <= Int64(maxBytes) {
+           response.expectedContentLength <= Int64(effectiveMaxBytes) {
             data.reserveCapacity(min(Int(response.expectedContentLength), 4 * 1_024 * 1_024))
         }
         lock.unlock()
@@ -118,20 +154,22 @@ final class BoundedDataTaskDelegate: NSObject, URLSessionDataDelegate, @unchecke
             lock.unlock()
             return
         }
-        let remaining = maxBytes - data.count
+        let remaining = effectiveMaxBytes - data.count
         if policy == .complete, chunk.count > remaining {
             terminalError = URLError(.dataLengthExceedsMaximum)
         } else {
             let accepted = min(remaining, chunk.count)
             data.append(chunk.prefix(accepted))
-            unreported += accepted
-            if unreported >= stride {
-                toReport = policy == .cloudRange ? unreported / stride * stride : unreported
-                unreported -= toReport
+            if !isCloudRangeErrorBody {
+                unreported += accepted
+                if unreported >= stride {
+                    toReport = policy == .cloudRange ? unreported / stride * stride : unreported
+                    unreported -= toReport
+                }
             }
             // Let exact Content-Length requests finish normally so the connection can be reused.
-            if policy == .cloudRange, data.count == maxBytes,
-               chunk.count > remaining || response?.expectedContentLength != Int64(maxBytes) {
+            if policy == .cloudRange, data.count == effectiveMaxBytes,
+               chunk.count > remaining || response?.expectedContentLength != Int64(effectiveMaxBytes) {
                 completedEarly = true
             }
         }

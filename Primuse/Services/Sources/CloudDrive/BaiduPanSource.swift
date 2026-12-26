@@ -13,10 +13,10 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
     let sourceID: String
     nonisolated let supportsSidecarWriting = true   // 刮削歌词/封面写回百度网盘同目录
     nonisolated var preferredDeleteBatchSize: Int { 100 }
-    private let helper: CloudDriveHelper
+    let helper: CloudDriveHelper
     private let session: URLSession
     private let cdnResolutionSession: URLSession
-    private let rangeSession: URLSession
+    let rangeSession: URLSession
     private let downloadSession: URLSession
     private let requests: CloudRequestScheduler
     private let tokenProvider: (@Sendable () async throws -> String)?
@@ -245,8 +245,8 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
     /// `rangeRequestUsingCachedDlink` — Baidu's CDN refuses or throttles
     /// to ~10KB/s otherwise, mimicking what alist & openlist's official
     /// driver pin verbatim ("pan.baidu.com").
-    private static let dlinkUserAgent = "pan.baidu.com"
-    private static let dlinkReferer = "https://pan.baidu.com/"
+    static let dlinkUserAgent = "pan.baidu.com"
+    static let dlinkReferer = "https://pan.baidu.com/"
 
     /// dir → (full paginated listing, expiry).
     /// Lets backfill skip the file/list call entirely for songs that share
@@ -806,24 +806,11 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
         helper.scanAudioFiles(from: path) { [self] p in try await listFiles(at: p) }
     }
 
-    func fetchRange(path: String, offset: Int64, length: Int64) async throws -> Data {
-        try await withCdnURLRetry(path: path, label: "fetchRange") { cdnURL in
-            plog("☁️ Baidu fetchRange got CDN URL for \(path) → \(cdnURL.host ?? "?")\(cdnURL.path.prefix(80))")
-            let data = try await self.helper.rangeRequest(
-                url: cdnURL, offset: offset, length: length,
-                userAgent: Self.dlinkUserAgent, referer: Self.dlinkReferer,
-                resourceTimeoutSeconds: 600, session: self.rangeSession
-            )
-            plog("☁️ Baidu fetchRange got \(data.count) bytes for \(path) [offset=\(offset)]")
-            return data
-        }
-    }
-
     /// Resolve the 302 CDN target once and run `operation` against it so
     /// `User-Agent: pan.baidu.com` is never stripped across the cross-origin
     /// redirect. On 401/403/404/410 (or token expiration), invalidate cached
     /// CDN+dlink, refresh the OAuth token if needed, and retry once under cooldown.
-    private func withCdnURLRetry<T>(
+    func withCdnURLRetry<T>(
         path: String, label: String, operation: (URL) async throws -> T
     ) async throws -> T {
         if let cooldownUntil = dlinkRetryCooldownUntil[path], cooldownUntil > Date() {

@@ -140,9 +140,19 @@ actor PCloudSource: MusicSourceConnector, OAuthCloudSource, EmbeddedMetadataWrit
     }
 
     func fetchRange(path: String, offset: Int64, length: Int64) async throws -> Data {
+        try await fetchRange(path: path, offset: offset, length: length, priority: .userInitiated)
+    }
+
+    func fetchRange(
+        path: String,
+        offset: Int64,
+        length: Int64,
+        priority: RangeFetchPriority
+    ) async throws -> Data {
         let url = try await fileLink(for: path)
         do {
             return try await helper.rangeRequest(url: url, offset: offset, length: length,
+                                                 priority: priority,
                                                  session: session ?? CloudDriveHelper.rangeSession)
         } catch CloudDriveError.apiError(let status, _) where [401, 403, 410].contains(status) {
             // 直链在有效期内也可能失效(比如换了网络出口)。换一条再试一次,
@@ -150,6 +160,7 @@ actor PCloudSource: MusicSourceConnector, OAuthCloudSource, EmbeddedMetadataWrit
             fileLinkCache.removeValue(forKey: path)
             let refreshed = try await fileLink(for: path)
             return try await helper.rangeRequest(url: refreshed, offset: offset, length: length,
+                                                 priority: priority,
                                                  session: session ?? CloudDriveHelper.rangeSession)
         }
     }

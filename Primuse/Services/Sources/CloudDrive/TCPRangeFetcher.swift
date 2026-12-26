@@ -103,7 +103,8 @@ enum TCPRangeFetcher {
         offset: Int64,
         length: Int64,
         userAgent: String?,
-        timeoutSeconds: TimeInterval
+        timeoutSeconds: TimeInterval,
+        priority: RequestExecutor.Priority = .normal
     ) async throws -> Data {
         guard let host = url.host else { throw FetchError.badURL }
         let rawPort = UInt16(exactly: url.port ?? 443) ?? 443
@@ -111,7 +112,8 @@ enum TCPRangeFetcher {
         let endpoint = await TCPConnectionPool.shared.endpoint(host: host, port: port)
         return try await endpoint.fetch(
             url: url, offset: offset, length: length,
-            userAgent: userAgent, timeoutSeconds: timeoutSeconds
+            userAgent: userAgent, timeoutSeconds: timeoutSeconds,
+            priority: priority
         )
     }
 }
@@ -142,16 +144,24 @@ private actor TCPHostEndpoint {
     /// 当前复用的连接；nil 表示尚未建立或已被丢弃。
     private var conn: PooledConnection?
 
-    // 异步互斥锁：保证同一 host 同时只有一个 fetch 在跑。
+    private struct Waiter {
+        let id: UUID
+        let priority: RequestExecutor.Priority
+        let sequence: UInt64
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    // 异步互斥锁：保证同一 host 同时只有一个 fetch 在跑；高优先级前台读取先出队。
     private var locked = false
-    private var waiters: [(UUID, CheckedContinuation<Void, Error>)] = []
+    private var waiters: [Waiter] = []
+    private var nextWaiterSequence: UInt64 = 0
 
     init(host: String, port: NWEndpoint.Port) {
         self.host = host
         self.port = port
     }
 
-    private func acquire() async throws {
+    private func acquire(priority: RequestExecutor.Priority) async throws {
         let id = UUID()
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -159,8 +169,15 @@ private actor TCPHostEndpoint {
                 locked = true
                 return
             }
+            let sequence = nextWaiterSequence
+            nextWaiterSequence &+= 1
             try await withCheckedThrowingContinuation { continuation in
-                waiters.append((id, continuation))
+                waiters.append(Waiter(
+                    id: id,
+                    priority: priority,
+                    sequence: sequence,
+                    continuation: continuation
+                ))
             }
         } onCancel: {
             Task { await self.cancelWaiter(id) }
@@ -168,17 +185,25 @@ private actor TCPHostEndpoint {
     }
 
     private func cancelWaiter(_ id: UUID) {
-        guard let index = waiters.firstIndex(where: { $0.0 == id }) else { return }
-        waiters.remove(at: index).1.resume(throwing: CancellationError())
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
     private func release() {
-        if waiters.isEmpty {
+        guard !waiters.isEmpty else {
             locked = false
-        } else {
-            let next = waiters.removeFirst()
-            next.1.resume()
+            return
         }
+        var bestIndex = 0
+        for index in 1..<waiters.count {
+            let candidate = waiters[index]
+            let best = waiters[bestIndex]
+            if candidate.priority > best.priority
+                || (candidate.priority == best.priority && candidate.sequence < best.sequence) {
+                bestIndex = index
+            }
+        }
+        waiters.remove(at: bestIndex).continuation.resume()
     }
 
     func fetch(
@@ -186,9 +211,10 @@ private actor TCPHostEndpoint {
         offset: Int64,
         length: Int64,
         userAgent: String?,
-        timeoutSeconds: TimeInterval
+        timeoutSeconds: TimeInterval,
+        priority: RequestExecutor.Priority = .normal
     ) async throws -> Data {
-        try await acquire()
+        try await acquire(priority: priority)
         defer { release() }
         try Task.checkCancellation()
 

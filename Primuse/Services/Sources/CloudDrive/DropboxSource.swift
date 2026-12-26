@@ -619,6 +619,15 @@ actor DropboxSource: MusicSourceConnector, OAuthCloudSource, IncrementalMusicSou
     }
 
     func fetchRange(path: String, offset: Int64, length: Int64) async throws -> Data {
+        try await fetchRange(path: path, offset: offset, length: length, priority: .userInitiated)
+    }
+
+    func fetchRange(
+        path: String,
+        offset: Int64,
+        length: Int64,
+        priority: RangeFetchPriority
+    ) async throws -> Data {
         // Use Dropbox's `get_temporary_link` to obtain a short-lived
         // pre-signed URL (4-hour validity per Dropbox docs; we cache 50 min
         // for safety). Range requests against the link don't need our
@@ -627,11 +636,11 @@ actor DropboxSource: MusicSourceConnector, OAuthCloudSource, IncrementalMusicSou
         // what alist's official driver does.
         let url = try await getTemporaryLink(for: path)
         do {
-            return try await helper.rangeRequest(url: url, offset: offset, length: length)
+            return try await helper.rangeRequest(url: url, offset: offset, length: length, priority: priority)
         } catch CloudDriveError.apiError(let code, _) where code == 401 || code == 403 || code == 410 {
             invalidateTemporaryLink(for: path)
             let fresh = try await getTemporaryLink(for: path)
-            return try await helper.rangeRequest(url: fresh, offset: offset, length: length)
+            return try await helper.rangeRequest(url: fresh, offset: offset, length: length, priority: priority)
         }
     }
 

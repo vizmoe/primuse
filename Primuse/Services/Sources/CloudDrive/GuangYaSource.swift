@@ -141,15 +141,24 @@ actor GuangYaSource: MusicSourceConnector, OAuthCloudSource {
     }
 
     func fetchRange(path: String, offset: Int64, length: Int64) async throws -> Data {
+        try await fetchRange(path: path, offset: offset, length: length, priority: .userInitiated)
+    }
+
+    func fetchRange(
+        path: String,
+        offset: Int64,
+        length: Int64,
+        priority: RangeFetchPriority
+    ) async throws -> Data {
         let url = try await getDownloadURL(for: path)
         do {
-            return try await helper.rangeRequest(url: url, offset: offset, length: length)
+            return try await helper.rangeRequest(url: url, offset: offset, length: length, priority: priority)
         } catch CloudDriveError.apiError(let status, _) where [401, 403, 410].contains(status) {
             // 直链在有效期内也可能被服务端提前作废(换 IP / 会话失效)。
             // 丢掉缓存重新换一条再试一次,而不是把这次播放判死。
             invalidateDownloadURL(for: path)
             let refreshed = try await getDownloadURL(for: path)
-            return try await helper.rangeRequest(url: refreshed, offset: offset, length: length)
+            return try await helper.rangeRequest(url: refreshed, offset: offset, length: length, priority: priority)
         }
     }
 
