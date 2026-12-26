@@ -9474,3 +9474,6 @@
 "ai_song_tagging_error_rate_limited" = "リクエスト制限のため進捗を保存して一時停止しました";
 "ai_song_tagging_error_auth" = "APIキーまたは認証に失敗しました";
 "ai_song_tagging_error_batch_failed" = "エラーが続いたため進捗を保存して一時停止しました";
+
+"source_read_only_mode" = "読み取り専用モード";
+"source_read_only_mode_info" = "オンにすると、Primuseはこのソース上のファイルやメタデータを変更・削除しません。タグ、カバー、歌詞の編集はPrimuse内にのみ保存され、リモートファイルの削除・名前変更・移動は無効になります。";

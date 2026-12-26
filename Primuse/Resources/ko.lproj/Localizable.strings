@@ -9473,3 +9473,6 @@
 "ai_song_tagging_error_rate_limited" = "요청이 너무 많아 진행 상태를 저장하고 일시정지했습니다";
 "ai_song_tagging_error_auth" = "API 키 또는 인증에 실패했습니다";
 "ai_song_tagging_error_batch_failed" = "연속 요청 실패로 진행 상태를 저장하고 일시정지했습니다";
+
+"source_read_only_mode" = "읽기 전용 모드";
+"source_read_only_mode_info" = "켜면 Primuse가 이 소스의 파일이나 메타데이터를 수정하거나 삭제하지 않습니다. 태그, 커버 및 가사 편집은 Primuse에만 저장되며 원격 파일 삭제, 이름 변경 및 이동이 비활성화됩니다.";

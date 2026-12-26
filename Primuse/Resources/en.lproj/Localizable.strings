@@ -9242,3 +9242,6 @@
 "ai_song_tagging_error_rate_limited" = "Rate limited; paused with progress saved";
 "ai_song_tagging_error_auth" = "API key or authorization failed";
 "ai_song_tagging_error_batch_failed" = "Repeated request failures; paused with progress saved";
+
+"source_read_only_mode" = "Read-Only Mode";
+"source_read_only_mode_info" = "When on, Primuse never modifies or deletes files or metadata on this source. Tag, cover, and lyrics edits stay in Primuse, and remote file deletion, rename, and move are disabled.";

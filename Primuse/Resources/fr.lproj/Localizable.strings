@@ -9473,3 +9473,6 @@
 "ai_song_tagging_error_rate_limited" = "Limite atteinte ; mis en pause avec progression enregistrée";
 "ai_song_tagging_error_auth" = "Échec de la clé API ou de l’autorisation";
 "ai_song_tagging_error_batch_failed" = "Échecs répétés ; mis en pause avec progression enregistrée";
+
+"source_read_only_mode" = "Mode lecture seule";
+"source_read_only_mode_info" = "Lorsqu'il est activé, Primuse ne modifie ni ne supprime aucun fichier ou métadonnée sur cette source. Les modifications des tags, pochettes et paroles restent dans Primuse, et la suppression, le renommage et le déplacement à distance sont désactivés.";

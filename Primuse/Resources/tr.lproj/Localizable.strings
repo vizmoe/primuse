@@ -9379,3 +9379,6 @@
 "ai_song_tagging_error_rate_limited" = "İstek sınırına ulaşıldı; ilerleme kaydedilerek duraklatıldı";
 "ai_song_tagging_error_auth" = "API anahtarı veya yetkilendirme başarısız";
 "ai_song_tagging_error_batch_failed" = "Ardışık istek hataları; ilerleme kaydedilerek duraklatıldı";
+
+"source_read_only_mode" = "Salt Okunur Mod";
+"source_read_only_mode_info" = "Açık olduğunda Primuse bu kaynaktaki dosyaları veya üst verileri değiştirmez ya da silmez. Etiket, kapak ve şarkı sözü düzenlemeleri yalnızca Primuse'de saklanır; uzak dosya silme, yeniden adlandırma ve taşıma devre dışı bırakılır.";

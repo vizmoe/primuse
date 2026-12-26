@@ -9379,3 +9379,6 @@
 "ai_song_tagging_error_rate_limited" = "Limit zapytań; wstrzymano z zapisanym postępem";
 "ai_song_tagging_error_auth" = "Błąd klucza API lub autoryzacji";
 "ai_song_tagging_error_batch_failed" = "Powtarzające się błędy; wstrzymano z zapisanym postępem";
+
+"source_read_only_mode" = "Tryb tylko do odczytu";
+"source_read_only_mode_info" = "Po włączeniu Primuse nigdy nie modyfikuje ani nie usuwa plików ani metadanych w tym źródle. Zmiany tagów, okładek i tekstów pozostają w Primuse, a zdalne usuwanie, zmiana nazw i przenoszenie plików są wyłączone.";

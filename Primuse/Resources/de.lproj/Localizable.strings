@@ -9473,3 +9473,6 @@
 "ai_song_tagging_error_rate_limited" = "Ratenlimit erreicht; pausiert mit gespeichertem Fortschritt";
 "ai_song_tagging_error_auth" = "API-Schlüssel oder Autorisierung fehlgeschlagen";
 "ai_song_tagging_error_batch_failed" = "Wiederholte Fehler; pausiert mit gespeichertem Fortschritt";
+
+"source_read_only_mode" = "Schreibgeschützter Modus";
+"source_read_only_mode_info" = "Wenn aktiviert, ändert oder löscht Primuse keine Dateien oder Metadaten auf dieser Quelle. Änderungen an Tags, Covern und Liedtexten bleiben in Primuse, und das Löschen, Umbenennen und Verschieben entfernter Dateien ist deaktiviert.";
