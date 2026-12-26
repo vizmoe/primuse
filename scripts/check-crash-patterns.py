@@ -1483,6 +1483,59 @@ def id_list_cut_at_row_limit(lines):
             yield line_of(text, match.start())
 
 
+@rule("queue-ids-cut-before-the-queue",
+      "先把要放的 id 截到 `QueueWindowPolicy.windowLimit`,再交给队列:队列以为这就是全部,不会把剩下的记成 `QueueContinuation`,"
+      "放完这一千首就没有了。整份 id 交给 `TVQueueInstallation.make`,由它装一段窗口、记住其余的",
+      "#679:电视上点一首歌,「接下来」最多只有一千首,放完就停,合并时读代码查出,没有上线",
+      paths=lambda path: path.startswith(("PrimuseTV/", CATALOG_PREFIX, "<self-test>")), hints=("QueueWindowPolicy.",))
+def queue_ids_cut_before_the_queue(lines):
+    pattern = re.compile(r"\bQueueWindowPolicy\.(?:windowLimit|leadingHistory)\b")
+    for number, code in enumerate(code_only(lines), start=1):
+        if pattern.search(code):
+            yield number
+
+
+SCAN_LOOKUPS = ("existingScanSongs", "scanCueSongs", "scanSourceIdentities", "scanAudiobookshelfDeltaRows",
+                "forEachScanIdentityRevision")
+
+
+@rule("scan-lookup-failure-ignored",
+      "扫描拿来对照的那几行用 `try?` 读:读不出来被当成「库里没有这首歌」,手动改过的资料、旧的 id 就被新扫的一行冲掉。"
+      "让错误抛出去,这次扫描停下,已经在库里的不动",
+      "#679:电视扫描的对照改成分批读目录时全用了 `try?`,合并时读代码查出,没有上线",
+      paths=product_code, hints=SCAN_LOOKUPS)
+def scan_lookup_failure_ignored(lines):
+    text = code_text(lines)
+    for match in re.finditer(r"\btry\?\s+(?:await\s+)?[\w.?!]*\b(?:" + "|".join(SCAN_LOOKUPS) + r")\s*\(", text):
+        yield line_of(text, match.start())
+
+
+@rule("whole-source-walk-for-one-folder",
+      "为了一个文件夹把整个源的歌走一遍(`forEachSongIdentity` 里比 `hasPrefix`):放进扫描里就是每遇到一个文件夹走一遍,"
+      "几万首、上千个文件夹时扫描慢到像停住。一趟走完、按文件夹分好记着,或者走文件夹索引;真的只在点一下时走一遍的,写明理由",
+      "#679:电视扫描每遇到一个 @eaDir 都把整个源的歌走一遍,合并时读代码查出,没有上线",
+      paths=product_code, hints=("forEachSongIdentity",))
+def whole_source_walk_for_one_folder(lines):
+    text = code_text(lines)
+    for match in re.finditer(r"\bforEachSongIdentity(?:InPages)?\s*\(", text):
+        after = closing(lines, match.end() - 1) + 1
+        trailing = re.compile(r"\s*\{").match(text, after)
+        if trailing and ".hasPrefix(" in text[trailing.end() - 1:closing(lines, trailing.end() - 1)]:
+            yield line_of(text, match.start())
+
+
+@rule("sqlite-step-result-ignored",
+      "`sqlite3_step` 的结果没有看全(`_ = sqlite3_step(…)`、`while sqlite3_step(…) == SQLITE_ROW`):"
+      "读到一半出错和「没有更多了」分不开,半份会被当成全部;写不进去也没人知道。读到 SQLITE_DONE 才算读完,写到 SQLITE_DONE 才算写成,别的一律当失败",
+      "#679:网盘文件夹名的库读不出时会交出一份空的,专辑艺人按没有文件夹整个重分,合并时读代码查出,没有上线",
+      paths=product_code, hints=("sqlite3_step(",))
+def sqlite_step_result_ignored(lines):
+    pattern = re.compile(r"_\s*=\s*sqlite3_step\s*\(|^\s*sqlite3_step\s*\([^()]*\)\s*$|\bwhile\s+sqlite3_step\s*\([^()]*\)\s*==\s*SQLITE_ROW\b")
+    for number, code in enumerate(code_only(lines), start=1):
+        if pattern.search(code):
+            yield number
+
+
 @rule("all-ratings-walked-in-a-view",
       "界面代码把全部评分的账本(`libraryReviewsBySubject`)走一遍:整页每次重绘、表格每一格都来一遍,评过几千首时滚动就掉帧。"
       "一首歌的问 `libraryReview(for:)`,表格里用按评分修订号记着的那一份(`MacSongRatingLookup`)",
@@ -3033,6 +3086,21 @@ SELF_TEST = [
     ("id-list-cut-at-row-limit", "while start < ids.count {\n    let end = min(ids.count, start + LibraryScale.maxMaterializedRows)\n    songs += try catalog.songs(ids: Array(ids[start..<end]))\n    start = end\n}", False),
     ("id-list-cut-at-row-limit", "return try catalog.songs(rowids: rowids.prefix(LibraryScale.maxMaterializedRows))", False),
     ("id-list-cut-at-row-limit", "guard batch.count >= LibraryScale.maxMaterializedRows else { return nil }", False),
+    ("queue-ids-cut-before-the-queue", "let window = try catalog.boundedQueueWindowAround(\n    songID: id, shuffled: shuffled, limit: QueueWindowPolicy.windowLimit\n)", True),
+    ("queue-ids-cut-before-the-queue", "let lead = min(QueueWindowPolicy.leadingHistory, max(0, cap - 1))", True),
+    ("queue-ids-cut-before-the-queue", "let plan = TVPlaybackQueuePolicy.plan(count: ids.count, selectedIndex: index, shuffled: shuffled, songIDs: ids)\nreturn TVQueueInstallation.make(songIDs: ids, plan: plan)", False),
+    ("queue-ids-cut-before-the-queue", "guard let window = QueueWindowPolicy.window(count: order.count, selectedIndex: plan.queueIndex) else { return whole }", False),
+    ("scan-lookup-failure-ignored", "if let catalog,\n   let rows = try? catalog.existingScanSongs(sourceID: sourceID, ids: ids, filePaths: paths) {\n}", True),
+    ("scan-lookup-failure-ignored", "let rows = (try? await reader.catalog?.scanCueSongs(sourceID: sourceID, filePaths: paths)) ?? []", True),
+    ("scan-lookup-failure-ignored", "let rows = try stored { try catalog.existingScanSongs(sourceID: sourceID, ids: ids, filePaths: paths) }", False),
+    ("whole-source-walk-for-one-folder", "try forEachSongIdentity(.source(sourceID)) { _, id, path in\n    if path.hasPrefix(folder + \"/\") { ids.append(id) }\n    return true\n}", True),
+    ("whole-source-walk-for-one-folder", "try forEachSongIdentity(.source(sourceID)) { _, id, path in\n    for folder in systemFolders(enclosing: path) { ids[folder, default: []].append(id) }\n    return true\n}", False),
+    ("sqlite-step-result-ignored", "for id in ids {\n    sqlite3_reset(stmt)\n    _ = sqlite3_step(stmt)\n}", True),
+    ("sqlite-step-result-ignored", "while sqlite3_step(stmt) == SQLITE_ROW {\n    rows.append(text(stmt, 0))\n}", True),
+    ("sqlite-step-result-ignored", "sqlite3_bind_text(stmt, 1, key, -1, transient)\nsqlite3_step(stmt)", True),
+    ("sqlite-step-result-ignored", "guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,\n      sqlite3_step(stmt) == SQLITE_ROW else { return nil }", False),
+    ("sqlite-step-result-ignored", "guard sqlite3_step(stmt) == SQLITE_DONE else { throw failure(handle) }", False),
+    ("sqlite-step-result-ignored", "while true {\n    switch sqlite3_step(stmt) {\n    case SQLITE_ROW: body()\n    case SQLITE_DONE: return\n    default: throw failure(handle)\n    }\n}", False),
     ("all-ratings-walked-in-a-view", "for review in library.libraryReviewsBySubject.values where review.subject.kind == .song {\n}", True),
     ("all-ratings-walked-in-a-view", "for (key, review) in library.libraryReviewsBySubject {\n}", True),
     ("all-ratings-walked-in-a-view", "let own = library.libraryReviewsBySubject[subject.storageKey]", False),

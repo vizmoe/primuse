@@ -8,10 +8,10 @@ extension MetadataAssetStore {
     func invalidateRemovedSongCaches(
         songs: [Song],
         songIDs: Set<String>,
-        reader: LibraryCatalogReader?,
+        reader: LibraryCatalogReader,
         lastWrittenBefore cutoff: Date
     ) async {
-        guard !songIDs.isEmpty || !songs.isEmpty, let reader else { return }
+        guard !songIDs.isEmpty || !songs.isEmpty else { return }
         var pacer = CacheCleanupPacer()
         do {
             try await pacer.checkpoint()
@@ -107,7 +107,7 @@ extension MetadataAssetStore {
     /// still referenced in SQLite without loading `[Song]`.
     func invalidateSourceArtworkCaches(
         forSourceIDs sourceIDs: Set<String>,
-        reader: LibraryCatalogReader?,
+        reader: LibraryCatalogReader,
         lastWrittenBefore cutoff: Date
     ) async {
         guard !sourceIDs.isEmpty else { return }
@@ -135,7 +135,7 @@ extension MetadataAssetStore {
             }
 
             let protectedCovers: Set<String>
-            if !candidateCoverNames.isEmpty, let reader {
+            if !candidateCoverNames.isEmpty {
                 let checkNames = candidateCoverNames
                 protectedCovers = try await reader.readCancellable(qos: .utility) { catalog, cancellation in
                     try cancellation.check()

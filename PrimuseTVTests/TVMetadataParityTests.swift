@@ -37,14 +37,14 @@ final class TVMetadataParityTests: XCTestCase {
     func testServerCatalogPublishesEarlyRowsThenReturnsOneEnrichedRow() async throws {
         let connector = TVEnrichingCatalogFixture()
         let scanner = TVSourceScanner()
-        var delivered: [Song] = []
-        let songs = try await scanner.collectCatalog(from: connector) { delivered.append($0) }
-        XCTAssertEqual(songs.count, 1)
-        XCTAssertEqual(delivered.count, 2)
-        XCTAssertNil(delivered.first?.serverAlbumDateAdded)
-        XCTAssertEqual(songs.first?.serverAlbumDateAdded, Date(timeIntervalSince1970: 100))
-        XCTAssertEqual(songs.first?.albumArtistName, "Various Artists")
-        XCTAssertEqual(delivered.last, songs.first)
+        var listed: [Song] = []
+        var detailed: [Song] = []
+        try await scanner.collectCatalogStreaming(from: connector, onAlbumDetails: { detailed.append($0) }) { listed.append($0) }
+        XCTAssertEqual(listed.count, 1)
+        XCTAssertNil(listed.first?.serverAlbumDateAdded)
+        XCTAssertEqual(detailed.map(\.id), listed.map(\.id))
+        XCTAssertEqual(detailed.first?.serverAlbumDateAdded, Date(timeIntervalSince1970: 100))
+        XCTAssertEqual(detailed.first?.albumArtistName, "Various Artists")
     }
 
     func testDirectoryInventoryDefersEveryMetadataReadAcrossSourceFamilies() async throws {

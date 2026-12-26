@@ -54,7 +54,7 @@ extension TVSourceScanner {
         let start = try await client.catalogSnapshot(books: books.revision)
         if !reread, let baseline = songloftBaselines[source.id],
            Date().timeIntervalSince(baseline.walked) < ServerCatalogIncrementalSyncPolicy.completeWalkInterval,
-           baseline.local.count == existing.songCount(),
+           try await Task.detached(priority: .utility, operation: { try existing.songCount() }).value == baseline.local.count,
            try await applySongloftChanges(
                 sourceID: source.id, existing: existing, client: client, books: books,
                 from: baseline, through: start, retainsResultSongs: retainsResultSongs,
@@ -136,7 +136,7 @@ extension TVSourceScanner {
             if retainsResultSongs, !keptIDsForHydration.isEmpty {
                 for start in stride(from: 0, to: keptIDsForHydration.count, by: LibraryScale.importBatchSize) {
                     let slice = Array(keptIDsForHydration[start..<min(keptIDsForHydration.count, start + LibraryScale.importBatchSize)])
-                    for song in existing.songs(ids: slice) { keepSong(song) }
+                    for song in try existing.songs(ids: slice) { keepSong(song) }
                 }
             }
         } else {

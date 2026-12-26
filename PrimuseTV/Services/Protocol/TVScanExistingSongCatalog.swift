@@ -2,9 +2,17 @@
 import Foundation
 import PrimuseKit
 
+/// 扫描要对照的歌从曲库里读不出来。这不等于「库里没有这些歌」:当成没有,手动改过的资料、旧的 id、读不出的 CUE 留着的分轨
+/// 都会被新扫的一行冲掉,所以扫描在这里停下,下次接着扫。文案同扫描开始时读不了曲库的那一句。
+struct TVScanStoredSongsUnreadable: LocalizedError {
+    var errorDescription: String? { PMString("ext.tv.persistence.failed") }
+}
+
 /// On-demand lookup facade for `TVSourceScanner` backed by SQLite `LibraryCatalog`
 /// plus an optional small inline array (locally removed file segments or test fixtures).
 /// Eliminates materializing whole-source `[Song]` arrays during tvOS scans.
+///
+/// Every lookup throws when the catalog cannot be read; none of them answers "no such song" instead.
 struct TVScanExistingSongCatalog: Sendable {
     let sourceID: String
     let catalog: LibraryCatalog?
@@ -41,22 +49,42 @@ struct TVScanExistingSongCatalog: Sendable {
         ].joined(separator: "\u{1F}")
     }
 
-    nonisolated func songCount() -> Int {
-        if let catalog, let count = try? catalog.songCount(.source(sourceID)) {
-            return count
+    /// nil: there is no catalog behind this scan (fixtures); the inline songs are all there is.
+    private nonisolated func stored<Value>(_ read: (LibraryCatalog) throws -> Value) throws -> Value? {
+        guard let catalog else { return nil }
+        do {
+            return try read(catalog)
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            plog("⚠️ TV scan could not read stored songs: \(error)")
+            throw TVScanStoredSongsUnreadable()
         }
-        return inlineSongs.count
+    }
+
+    nonisolated func songCount() throws -> Int {
+        try stored { try $0.songCount(.source(sourceID)) } ?? inlineSongs.count
+    }
+
+    /// 这些路径上的文件在库里此刻记着的 id(哪个文件看 `TVSnapshotSongIDMatcher.fileIdentity`)。
+    /// 开头有没有斜杠算同一个文件(S3 在手机上存对象键,在电视上存浏览路径),目录却是照原样查的,所以两种写法都问。
+    nonisolated func storedIDsByFile(filePaths: [String]) throws -> [String: String] {
+        let bare = filePaths.map { String($0.drop { $0 == "/" }) }
+        let paths = Set(filePaths).union(bare).union(bare.map { "/" + $0 })
+        let rows = try stored { try $0.existingScanSongs(sourceID: sourceID, ids: [], filePaths: paths) } ?? []
+        return Dictionary(rows.map { (TVSnapshotSongIDMatcher.fileIdentity(of: $0), $0.id) },
+                          uniquingKeysWith: { first, _ in first })
     }
 
     /// Resolves existing songs matching a small batch of candidate IDs and file paths.
     nonisolated func lookupBatch(
         ids: [String],
         filePaths: [String]
-    ) -> (byID: [String: Song], byLocation: [String: Song]) {
+    ) throws -> (byID: [String: Song], byLocation: [String: Song]) {
         var byID: [String: Song] = [:]
         var byLocation: [String: Song] = [:]
-        if let catalog, !ids.isEmpty || !filePaths.isEmpty,
-           let rows = try? catalog.existingScanSongs(sourceID: sourceID, ids: ids, filePaths: filePaths) {
+        if !ids.isEmpty || !filePaths.isEmpty,
+           let rows = try stored({ try $0.existingScanSongs(sourceID: sourceID, ids: ids, filePaths: filePaths) }) {
             byID.reserveCapacity(rows.count)
             byLocation.reserveCapacity(rows.count)
             for song in rows {
@@ -102,13 +130,10 @@ struct TVScanExistingSongCatalog: Sendable {
         return nil
     }
 
-    nonisolated func cueSongs(forFilePaths filePaths: [String]) -> [String: [Song]] {
-        var result: [String: [Song]] = [:]
-        if let catalog, !filePaths.isEmpty,
-           let fromCatalog = try? catalog.scanCueSongs(sourceID: sourceID, filePaths: filePaths) {
-            result = fromCatalog
-        }
-        if !inlineSongs.isEmpty, !filePaths.isEmpty {
+    nonisolated func cueSongs(forFilePaths filePaths: [String]) throws -> [String: [Song]] {
+        guard !filePaths.isEmpty else { return [:] }
+        var result = try stored { try $0.scanCueSongs(sourceID: sourceID, filePaths: filePaths) } ?? [:]
+        if !inlineSongs.isEmpty {
             let wanted = Set(filePaths)
             for song in inlineSongs where song.sourceID == sourceID && song.isCueTrack && wanted.contains(song.filePath) {
                 var list = result[song.filePath] ?? []
@@ -121,53 +146,35 @@ struct TVScanExistingSongCatalog: Sendable {
         return result
     }
 
-    nonisolated func systemFolderSongIDs(folderPath: String) -> [String] {
-        var ids: [String] = []
-        var seen: Set<String> = []
-        if let catalog, let found = try? catalog.scanSystemFolderSongIDs(sourceID: sourceID, folderPath: folderPath) {
-            for raw in found {
-                let id = TVScanPipelinePolicy.canonicalSongID(raw)
-                if seen.insert(id).inserted { ids.append(id) }
+    /// 以前扫进来、落在系统文件夹(`@eaDir`、回收站)里的歌,按那一层文件夹的路径分好,多半一首也没有。
+    /// 每次扫描只走这一遍:群晖的每个文件夹里都有 `@eaDir`,逐个去问等于把整个源走上几千遍。
+    /// 路径的写法同列目录时的那个文件夹(NFS 的浏览路径是编过码的,不能拿前缀去比)。
+    nonisolated func songIDsBySystemFolder() throws -> [String: [String]] {
+        var grouped: [String: [String]] = [:]
+        func group(_ id: String, _ path: String) {
+            for folder in TVNFSPathPolicy.systemFolders(enclosing: path) {
+                grouped[folder, default: []].append(TVScanPipelinePolicy.canonicalSongID(id))
             }
         }
-        if !inlineSongs.isEmpty {
-            let grouped = ScanSystemFolderPolicy.songsBySystemFolder(
-                inlineSongs,
-                folders: TVNFSPathPolicy.systemFolders(enclosing:)
-            )
-            for song in grouped[folderPath] ?? [] {
-                let id = TVScanPipelinePolicy.canonicalSongID(song.id)
-                if seen.insert(id).inserted { ids.append(id) }
+        _ = try stored {
+            try $0.forEachSongIdentity(.source(sourceID)) { _, id, path in
+                try Task.checkCancellation()
+                group(id, path)
+                return true
             }
         }
-        return ids
+        for song in inlineSongs { group(song.id, song.filePath) }
+        return grouped
     }
 
-    nonisolated func systemFolderSongs(folderPath: String) -> [Song] {
-        if let catalog {
-            let ids = systemFolderSongIDs(folderPath: folderPath)
-            guard !ids.isEmpty else { return [] }
-            return songs(ids: ids)
-        }
-        let grouped = ScanSystemFolderPolicy.songsBySystemFolder(
-            inlineSongs,
-            folders: TVNFSPathPolicy.systemFolders(enclosing:)
-        )
-        return grouped[folderPath] ?? []
-    }
-
-    nonisolated func songs(ids: [String]) -> [Song] {
+    nonisolated func songs(ids: [String]) throws -> [Song] {
         guard !ids.isEmpty else { return [] }
         var byID: [String: Song] = [:]
-        if let catalog {
-            for start in stride(from: 0, to: ids.count, by: LibraryScale.importBatchSize) {
-                let slice = Array(ids[start..<min(ids.count, start + LibraryScale.importBatchSize)])
-                if let fetched = try? catalog.existingScanSongs(sourceID: sourceID, ids: slice, filePaths: []) {
-                    for song in fetched {
-                        byID[TVScanPipelinePolicy.canonicalSongID(song.id)] = song
-                        byID[song.id] = song
-                    }
-                }
+        for start in stride(from: 0, to: ids.count, by: LibraryScale.importBatchSize) {
+            let slice = Array(ids[start..<min(ids.count, start + LibraryScale.importBatchSize)])
+            for song in try stored({ try $0.existingScanSongs(sourceID: sourceID, ids: slice, filePaths: []) }) ?? [] {
+                byID[TVScanPipelinePolicy.canonicalSongID(song.id)] = song
+                byID[song.id] = song
             }
         }
         for id in ids where byID[id] == nil {
@@ -178,14 +185,15 @@ struct TVScanExistingSongCatalog: Sendable {
 
     /// Lightweight `(existingIDs, songIDsByServerSongID)` for Subsonic/Navidrome ID carry-over
     /// without materializing whole-source `[Song]`.
+    /// Navidrome 升级后还要按路径里的服务端 ID 接回旧行。
     nonisolated func subsonicIdentityContext(
         isSubsonicFamily: Bool,
         isCancelled: () -> Bool = { false }
-    ) -> (existingIDs: Set<String>, songIDsByServerSongID: [String: String]) {
+    ) throws -> (existingIDs: Set<String>, songIDsByServerSongID: [String: String]) {
         guard isSubsonicFamily else { return ([], [:]) }
         var existingIDs = Set<String>()
         var entries: [(String, String)] = []
-        if let catalog, let rows = try? catalog.scanSourceIdentities(sourceID: sourceID, isCancelled: isCancelled) {
+        if let rows = try stored({ try $0.scanSourceIdentities(sourceID: sourceID, isCancelled: isCancelled) }) {
             existingIDs.reserveCapacity(rows.count + inlineSongs.count)
             entries.reserveCapacity(rows.count + inlineSongs.count)
             for row in rows {
@@ -207,15 +215,15 @@ struct TVScanExistingSongCatalog: Sendable {
 
     nonisolated func songloftSignature(isCancelled: () -> Bool = { false }) throws -> TVSongloftBaseline.LocalSignature {
         var result = TVSongloftBaseline.LocalSignature()
-        if let catalog {
-            try catalog.forEachScanIdentityRevision(sourceID: sourceID) { row in
+        let walked: Void? = try stored {
+            try $0.forEachScanIdentityRevision(sourceID: sourceID) { row in
                 if isCancelled() { return false }
                 result.add(id: row.id, revision: row.revision)
                 return true
             }
             if isCancelled() { throw CancellationError() }
-            return result
         }
+        guard walked == nil else { return result }
         for song in inlineSongs {
             if isCancelled() { throw CancellationError() }
             result.add(song)
@@ -226,10 +234,7 @@ struct TVScanExistingSongCatalog: Sendable {
     nonisolated func audiobookshelfDeltaRows(
         isCancelled: () -> Bool = { false }
     ) throws -> [LibraryCatalogAudiobookshelfScanRow] {
-        if let catalog {
-            return try catalog.scanAudiobookshelfDeltaRows(sourceID: sourceID, isCancelled: isCancelled)
-        }
-        return inlineSongs.map {
+        try stored { try $0.scanAudiobookshelfDeltaRows(sourceID: sourceID, isCancelled: isCancelled) } ?? inlineSongs.map {
             LibraryCatalogAudiobookshelfScanRow(
                 id: $0.id,
                 filePath: $0.filePath,
@@ -329,12 +334,55 @@ private final class TVEnrichmentSongSpool {
 }
 
 extension TVSourceScanner {
+    /// 服务器曲库的一批歌对上库里此刻的行。`hasAlbumDetails`:走完以后带着专辑补充信息再交来的那一次。
+    nonisolated static func reconciledServerSong(
+        existing: Song?, candidate: Song, hasAlbumDetails: Bool, rereadMetadata: Bool
+    ) -> Song {
+        if rereadMetadata { return rereadServerSong(existing: existing, incoming: candidate) }
+        return hasAlbumDetails
+            ? TVScanPipelinePolicy.applyingAlbumDetails(from: candidate, to: existing)
+            : TVScanPipelinePolicy.reconciledSkeleton(existing: existing, candidate: candidate)
+    }
+
+    nonisolated static func rereadServerSong(existing: Song?, incoming: Song) -> Song {
+        var song = incoming
+        if let existing {
+            if !ServerSongCatalogMergePolicy.contentChanged(existing: existing, incoming: incoming) {
+                song.coverArtFileName = song.coverArtFileName ?? ServerChapterFilePolicy.coverToKeep(from: existing, listed: incoming)
+                song.artistArtworkFileName = song.artistArtworkFileName ?? existing.artistArtworkFileName
+                song.lyricsFileName = song.lyricsFileName ?? existing.lyricsFileName
+                song.lyricsText = song.lyricsText ?? existing.lyricsText
+                song.mvPath = song.referencedMusicVideoPath ?? existing.referencedMusicVideoPath
+                song.bitRate = song.bitRate ?? existing.bitRate
+                song.sampleRate = song.sampleRate ?? existing.sampleRate
+                song.bitDepth = song.bitDepth ?? existing.bitDepth
+                song.contentMetadata = SongContentMetadata.merging(previous: existing.contentMetadata, incoming: incoming.contentMetadata)
+                song.audioCodec = song.audioCodec ?? existing.audioCodec
+                song.replayGainTrackGain = song.replayGainTrackGain ?? existing.replayGainTrackGain
+                song.replayGainTrackPeak = song.replayGainTrackPeak ?? existing.replayGainTrackPeak
+                song.replayGainAlbumGain = song.replayGainAlbumGain ?? existing.replayGainAlbumGain
+                song.replayGainAlbumPeak = song.replayGainAlbumPeak ?? existing.replayGainAlbumPeak
+                if song.duration <= 0 { song.duration = existing.duration }
+            }
+            song = SongUserMetadataPolicy.preservingUserEdits(from: existing, in: song)
+            song = ServerSongCatalogMergePolicy.mergingAddedDates(
+                existing: existing, incoming: incoming, into: song
+            )
+        }
+        MusicLibrary.fillDerivedIDs(&song)
+        return song
+    }
+
     /// Streams a connector catalog directly into `onSong` without accumulating a
     /// full-source `[Song]` array in RAM. Connectors requiring post-walk
     /// `ServerCatalogEnrichingConnector` reconciliation spool only album-tagged
     /// tracks to a temporary file and stream them back one-by-one.
+    ///
+    /// `onAlbumDetails` 收走完以后带着专辑补充信息再交来一次的同一首歌(见 `TVScanPipelinePolicy.applyingAlbumDetails`);
+    /// 不给就和其他歌一样交给 `onSong`。
     func collectCatalogStreaming(
         from connector: any SongScanningConnector,
+        onAlbumDetails: ((Song) async throws -> Void)? = nil,
         onSong: (Song) async throws -> Void
     ) async throws {
         try await connector.connect()
@@ -362,7 +410,7 @@ extension TVSourceScanner {
                 try Task.checkCancellation()
                 let enriched = enrichment.applying(to: song)
                 if enriched != song {
-                    try await onSong(enriched)
+                    if let onAlbumDetails { try await onAlbumDetails(enriched) } else { try await onSong(enriched) }
                 }
             }
         }

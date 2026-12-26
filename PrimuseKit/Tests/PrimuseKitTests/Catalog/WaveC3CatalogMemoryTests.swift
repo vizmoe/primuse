@@ -55,36 +55,6 @@ struct WaveC3CatalogMemoryTests {
         }
     }
 
-    @Test("TV-29: boundedQueueWindowAround caps queue size and centers or leads selected track")
-    func boundedQueueWindowAround() throws {
-        let temporary = try TemporaryCatalog()
-        let catalog = temporary.catalog
-        let total = 1_500
-        let songs = (0..<total).map { idx in
-            Song(id: String(format: "q-%04d", idx), title: "Song \(idx)", albumTitle: "Album",
-                 artistName: "Artist", trackNumber: idx + 1, duration: 180, fileFormat: .mp3,
-                 filePath: "/Music/\(idx).mp3", sourceID: "src-q")
-        }
-        try catalog.apply(upserts: songs)
-
-        let seqWindow = try #require(
-            try catalog.boundedQueueWindowAround(songID: "q-0750", shuffled: false, limit: 200)
-        )
-        #expect(seqWindow.songIDs.count == 200)
-        #expect(seqWindow.songIDs[seqWindow.selectedIndex] == "q-0750")
-
-        let shufWindow = try #require(
-            try catalog.boundedQueueWindowAround(songID: "q-0750", shuffled: true, limit: 200)
-        )
-        #expect(shufWindow.songIDs.count == 200)
-        #expect(shufWindow.selectedIndex == 0)
-        #expect(shufWindow.songIDs.first == "q-0750")
-        #expect(Set(shufWindow.songIDs).count == 200)
-
-        let missing = try catalog.boundedQueueWindowAround(songID: "does-not-exist", shuffled: false, limit: 200)
-        #expect(missing == nil)
-    }
-
     @Test("TV-36: forEachFolderMarkRow streams past 5,000 rows without truncation")
     func folderMarkRowsUntruncated() throws {
         let temporary = try TemporaryCatalog()
@@ -112,7 +82,38 @@ struct WaveC3CatalogMemoryTests {
         #expect(seenAlbums.contains("album-\((count - 1) / 10)"))
     }
 
-    @Test("TV-30: scan lookup helpers resolve batches, CUE tracks, system folders, and delta rows")
+    @Test("the same file under two ids is found, CUE tracks and other sources are left alone")
+    func repeatedFileRows() throws {
+        let temporary = try TemporaryCatalog()
+        let catalog = temporary.catalog
+        func song(_ id: String, _ path: String, source: String = "drive", cueStart: Double? = nil) -> Song {
+            var song = Song(id: id, title: id, fileFormat: .flac, filePath: path, sourceID: source)
+            if let cueStart {
+                song.cueSheetPath = "/Music/Disc.cue"
+                song.cueStartTime = cueStart
+            }
+            return song
+        }
+        try catalog.apply(upserts: [
+            song("own-1", "/Music/1.flac"), song("own-2", "/Music/2.flac"), song("own-3", "/Music/3.flac"),
+            song("cue-1", "/Music/Disc.flac", cueStart: 0), song("cue-2", "/Music/Disc.flac", cueStart: 200),
+            song("nas-1", "/Music/1.flac", source: "nas"),
+        ])
+        #expect(try catalog.repeatedFileRows(sourceID: "drive").isEmpty)
+
+        try catalog.apply(upserts: [
+            song("phone-1", "Music/1.flac"), song("phone-3", "/Music/3.flac"), song("again-3", "/Music/3.flac"),
+            song("phone-cue-2", "/Music/Disc.flac", cueStart: 200),
+        ])
+        #expect(try catalog.repeatedFileRows(sourceID: "drive")
+            == ["phone-1": "own-1", "phone-3": "own-3", "again-3": "own-3", "phone-cue-2": "cue-2"])
+        #expect(try catalog.repeatedFileRows(sourceID: "nas").isEmpty)
+        #expect(throws: CancellationError.self) {
+            _ = try catalog.repeatedFileRows(sourceID: "drive", isCancelled: { true })
+        }
+    }
+
+    @Test("TV-30: scan lookup helpers resolve batches, CUE tracks, and delta rows")
     func scanLookupHelpers() throws {
         let temporary = try TemporaryCatalog()
         let catalog = temporary.catalog
@@ -128,12 +129,7 @@ struct WaveC3CatalogMemoryTests {
             duration: 180, fileFormat: .mp3, filePath: "/Music/A/track.mp3",
             sourceID: "src-scan", revision: "rev-norm"
         )
-        let sys = Song(
-            id: "sys-1", title: "Thumb", albumTitle: "Album A", artistName: "Artist",
-            duration: 180, fileFormat: .mp3, filePath: "/Music/@eaDir/thumb.mp3",
-            sourceID: "src-scan", revision: "rev-sys"
-        )
-        try catalog.apply(upserts: [cue, normal, sys])
+        try catalog.apply(upserts: [cue, normal])
 
         let batch = try catalog.existingScanSongs(
             sourceID: "src-scan", ids: ["norm-1"], filePaths: ["/Music/Disc.flac"]
@@ -143,15 +139,12 @@ struct WaveC3CatalogMemoryTests {
         let cues = try catalog.scanCueSongs(sourceID: "src-scan", filePaths: ["/Music/Disc.flac"])
         #expect(cues["/Music/Disc.flac"]?.map(\.id) == ["cue-1"])
 
-        let sysIDs = try catalog.scanSystemFolderSongIDs(sourceID: "src-scan", folderPath: "/Music/@eaDir")
-        #expect(sysIDs == ["sys-1"])
-
         var revRows: [LibraryCatalogScanIdentityRevision] = []
         try catalog.forEachScanIdentityRevision(sourceID: "src-scan") { row in
             revRows.append(row)
             return true
         }
-        #expect(revRows.count == 3)
+        #expect(revRows.count == 2)
 
         let deltaRows = try catalog.scanAudiobookshelfDeltaRows(sourceID: "src-scan")
         #expect(deltaRows.first(where: { $0.id == "norm-1" })?.albumTitle == "Album A")

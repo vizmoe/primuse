@@ -102,51 +102,28 @@ extension CarPlayFolderLibrary {
         }
     }
 
+    /// 点列表里一首歌时排的队:这一层的歌全排上,从点的那首放起(车机上只列得下几百首,队列不能跟着只剩这些)。
+    /// 列表打开以后这首被挪走了:只放它一首。
+    nonisolated static func levelQueue(_ ids: [String], startingAt songID: String) -> (ids: [String], index: Int) {
+        ids.firstIndex(of: songID).map { (ids, $0) } ?? ([songID], 0)
+    }
+
     /// 取消在途的车机文件夹异步起播请求。
     func cancelPendingFolderPlayback() {
         CarPlayFolderPlaybackCoordinator.shared.cancel()
     }
 
-    /// 播放整个文件夹(连同子树)用的歌 id:在主线程外从曲库目录按紧凑列排序,不物化 `[Song]`。
-    func catalogSongIDs(in id: LibraryFolderNodeID, library: MusicLibrary) async -> [String]? {
+    /// 播放整个文件夹(默认连同子树)用的歌 id:在主线程外从曲库目录按紧凑列排序,不物化 `[Song]`。nil 是此刻答不出或已取消。
+    func catalogSongIDs(
+        in id: LibraryFolderNodeID, scope: LibraryFolderSongScope = .descendants, library: MusicLibrary
+    ) async -> [String]? {
         guard let index, let reader = library.readableCatalogReader else { return nil }
         do {
-            return try await Self.catalogSongIDs(in: id, scope: .descendants, index: index, reader: reader)
+            return try await Self.catalogSongIDs(in: id, scope: scope, index: index, reader: reader)
         } catch is CancellationError {
             return nil
         } catch {
             plog("🚗 CarPlay folder song IDs from the catalog failed: \(error)")
-            return nil
-        }
-    }
-
-    /// 播放整个文件夹(连同子树)用的有界歌列表(带代际令牌与取消防护):新请求或取消到来后旧结果不会触发回调。
-    func songs(in id: LibraryFolderNodeID, then play: @escaping @MainActor ([Song]) -> Void) {
-        let library = AppServices.shared.musicLibrary
-        let coordinator = CarPlayFolderPlaybackCoordinator.shared
-        let generation = coordinator.beginRequest()
-        let task = Task { @MainActor in
-            defer { coordinator.finishIfCurrent(generation) }
-            guard let songs = await catalogSongs(in: id, library: library),
-                  !Task.isCancelled, coordinator.isCurrent(generation) else { return }
-            play(songs)
-        }
-        coordinator.attach(task, generation: generation)
-    }
-
-    /// 同上,有界物化版本:nil 是此刻答不出或已取消。
-    func catalogSongs(
-        in id: LibraryFolderNodeID,
-        library: MusicLibrary,
-        limit: Int = LibraryScale.maxMaterializedRows
-    ) async -> [Song]? {
-        guard let index, let reader = library.readableCatalogReader else { return nil }
-        do {
-            return try await Self.catalogSongs(in: id, scope: .descendants, index: index, reader: reader, limit: limit)
-        } catch is CancellationError {
-            return nil
-        } catch {
-            plog("🚗 CarPlay folder songs from the catalog failed: \(error)")
             return nil
         }
     }

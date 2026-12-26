@@ -77,14 +77,6 @@ struct ScanDirectorySkipPolicyTests {
             == ["/Share/#recycle", "/Share/#recycle/@eaDir"])
         #expect(ScanSystemFolderPolicy.enclosingSystemFolders(ofPath: "/Music/Album/lost+found").isEmpty)
         #expect(ScanSystemFolderPolicy.enclosingSystemFolders(ofPath: "/Music/Album/a.flac").isEmpty)
-
-        let kept = Song(id: "kept", title: "a", fileFormat: .flac, filePath: "/Music/#recycle/a.flac", sourceID: "s")
-        let other = Song(id: "other", title: "b", fileFormat: .flac, filePath: "/Music/Album/b.flac", sourceID: "s")
-        let grouped = ScanSystemFolderPolicy.songsBySystemFolder([kept, other]) {
-            ScanSystemFolderPolicy.enclosingSystemFolders(ofPath: $0)
-        }
-        #expect(grouped.keys.sorted() == ["/Music/#recycle"])
-        #expect(grouped["/Music/#recycle"]?.map(\.id) == ["kept"])
     }
 
     // MARK: Folders that could not be listed for the moment

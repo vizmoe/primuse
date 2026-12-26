@@ -1,6 +1,6 @@
 # file-size 的棘轮基线：文件	行数。超过上限的文件只许变短；由 python3 -I scripts/gate/gate.py --update-baseline 生成。
 Primuse/App/AppServices.swift	3257
-Primuse/App/CarPlaySceneDelegate.swift	2874
+Primuse/App/CarPlaySceneDelegate.swift	2826
 Primuse/App/PlayMediaIntentHandler.swift	1543
 Primuse/App/PrimuseApp.swift	3477
 Primuse/Services/AI/MusicIntelligenceService.swift	4919
@@ -28,13 +28,13 @@ Primuse/Services/Library/MetadataBackfillService.swift	8901
 Primuse/Services/Library/MusicLibrary.swift	15711
 Primuse/Services/Library/ScanService.swift	6705
 Primuse/Services/Library/SpokenWordStore.swift	1273
-Primuse/Services/Library/SpotlightIndexService.swift	1946
+Primuse/Services/Library/SpotlightIndexService.swift	1864
 Primuse/Services/Metadata/BatchTagEditService.swift	1203
 Primuse/Services/Metadata/FileMetadataReader.swift	2870
 Primuse/Services/Metadata/LyricsDocumentCatalog.swift	1182
 Primuse/Services/Metadata/LyricsLoader.swift	1360
 Primuse/Services/Metadata/LyricsWriteback.swift	2863
-Primuse/Services/Metadata/MetadataAssetStore.swift	3261
+Primuse/Services/Metadata/MetadataAssetStore.swift	3243
 Primuse/Services/Metadata/MusicScraperService.swift	3965
 Primuse/Services/Metadata/ScraperManager.swift	1294
 Primuse/Services/Metadata/Scrapers/ConfigurableScraper.swift	1676
@@ -194,11 +194,11 @@ PrimuseKit/Tests/PrimuseKitTests/Streaming/SynologyAudioStationTests.swift	1237
 PrimuseMacTests/MacResourceRegressionTests.swift	1988
 PrimuseTV/Audio/TVAudioEngine.swift	2835
 PrimuseTV/Audio/TVPlaybackCoordinator.swift	3674
-PrimuseTV/Model/TVArtwork.swift	2040
+PrimuseTV/Model/TVArtwork.swift	2029
 PrimuseTV/Model/TVServerFeedbackService.swift	1193
-PrimuseTV/Model/TVStore.swift	10060
+PrimuseTV/Model/TVStore.swift	9841
 PrimuseTV/Services/Protocol/TVMetadataEnricher.swift	1057
-PrimuseTV/Services/Protocol/TVSourceScanner.swift	3347
+PrimuseTV/Services/Protocol/TVSourceScanner.swift	3160
 PrimuseTV/Services/TVMetadataScrapeService.swift	1035
 PrimuseTV/Services/TVPlayMediaIntentHandler.swift	1188
 PrimuseTV/Views/TVAISettingsView.swift	1238
@@ -211,7 +211,7 @@ PrimuseTV/Views/TVRoot.swift	1089
 PrimuseTV/Views/TVSourceFormView.swift	2127
 PrimuseTV/Views/TVSourcesView.swift	1673
 PrimuseTVTests/TVLibraryStateTests.swift	2476
-PrimuseTVTests/TVMetadataParityTests.swift	1342
+PrimuseTVTests/TVMetadataParityTests.swift	1322
 PrimuseTVTests/TVPlaybackInteractionPolicyTests.swift	2718
 PrimuseTests/ArtistNameLibraryTests.swift	2204
 PrimuseTests/CarPlayEditorRenderingTests.swift	1038

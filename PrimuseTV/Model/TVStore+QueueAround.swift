@@ -2,6 +2,7 @@
 import Foundation
 import PrimuseKit
 
+/// 点了一首歌、「整个曲库接着放」的先后还在主线程外列的时候,记着是第几次、哪个任务在列。
 @MainActor
 private enum TVQueueAroundCoordinator {
     private struct Slot {
@@ -35,6 +36,11 @@ private enum TVQueueAroundCoordinator {
         slots[ObjectIdentifier(store)]?.generation == generation
     }
 
+    static func pending(for store: TVStore) -> (task: Task<Void, Never>, generation: UInt64)? {
+        guard let slot = slots[ObjectIdentifier(store)], let task = slot.task else { return nil }
+        return (task, slot.generation)
+    }
+
     static func cancel(for store: TVStore) {
         let key = ObjectIdentifier(store)
         guard var slot = slots[key] else { return }
@@ -52,139 +58,86 @@ private enum TVQueueAroundCoordinator {
     }
 }
 
+extension TVQueueInstallation {
+    /// 队列里只有这一首。
+    static func single(_ songID: String) -> TVQueueInstallation {
+        TVQueueInstallation(queue: [songID], canonicalQueue: [songID], queueCanonicalIndices: [0], queueIndex: 0)
+    }
+}
+
 extension TVStore {
     func cancelQueueAround() {
         TVQueueAroundCoordinator.cancel(for: self)
     }
 
-    /// Resolves a bounded visible-music queue window (`<= QueueWindowPolicy.windowLimit`) around `song`
-    /// off `@MainActor` using compact SQLite rowids, then upgrades the active single-track queue
-    /// only if playback is still on that exact request and the user has not edited the queue.
-    func scheduleQueueAround(_ song: TVSong) {
-        let generation = TVQueueAroundCoordinator.begin(for: self)
-        let targetSongID = song.id
-        let requestID = activePlaybackRequestID
-        let shuffled = shuffleEnabled
-        let links = shuffled ? library.shuffleLinkGraph : .empty
-        let reader = readableCatalogReader
+    /// 整个曲库的先后还没列好:这时队列里只有正在放的这一首,不能当成已经放到头了。
+    var isQueueAroundPending: Bool { TVQueueAroundCoordinator.pending(for: self) != nil }
 
+    /// 列好之前要切到下一首(歌放不了、点了「不喜欢」):等列好再切。没有在列时返回 false,照常往下走。
+    func waitsForQueueAround(then action: @escaping @MainActor (TVStore) -> Void) -> Bool {
+        guard let pending = TVQueueAroundCoordinator.pending(for: self) else { return false }
+        Task { [weak self] in
+            await pending.task.value
+            guard let self, TVQueueAroundCoordinator.isCurrent(pending.generation, for: self) else { return }
+            action(self)
+        }
+        return true
+    }
+
+    /// 点一首歌先只装这一首、马上开播;整个可见曲库的先后(开着随机时是打乱后的)在主线程外列好,队列没被动过才换上。
+    /// 队列里只装一千首上下的窗口,其余的由 `QueueContinuation` 接着放:整库的 id 存在映射文件里,不常驻内存,
+    /// 也不会放完一个窗口就停下。
+    func scheduleQueueAround(_ songID: String) {
+        let generation = TVQueueAroundCoordinator.begin(for: self)
         let task = Task { [weak self] in
-            let installation: TVQueueInstallation?
-            if let reader {
-                installation = try? await reader.readCancellable(qos: .userInitiated) { catalog, cancellation in
-                    try cancellation.check()
-                    guard let window = try catalog.boundedQueueWindowAround(
-                        songID: targetSongID,
-                        shuffled: shuffled,
-                        limit: QueueWindowPolicy.windowLimit
-                    ) else {
-                        return nil
-                    }
-                    try cancellation.check()
-                    let plan = TVPlaybackQueuePolicy.plan(
-                        count: window.songIDs.count,
-                        selectedIndex: window.selectedIndex,
-                        shuffled: shuffled,
-                        weights: nil,
-                        links: links,
-                        songIDs: window.songIDs
-                    )
-                    return TVQueueInstallation.make(songIDs: window.songIDs, plan: plan)
-                }
-            } else {
-                installation = await self?.fallbackBoundedQueueAround(
-                    targetSongID: targetSongID,
-                    shuffled: shuffled,
-                    links: links
-                )
-            }
-            guard let self else { return }
-            self.finishQueueAround(
-                installation: installation,
-                generation: generation,
-                requestID: requestID,
-                targetSongID: targetSongID,
-                shuffled: shuffled
+            // 开播那一步会把环境音借走的随机还回来,所以到这里才看随机开着没有。
+            guard let library = self?.library, let shuffled = self?.shuffleEnabled else { return }
+            let installation = await Self.wholeLibraryQueue(
+                around: songID, library: library, shuffled: shuffled,
+                links: shuffled ? library.shuffleLinkGraph : .empty
             )
+            self?.finishQueueAround(installation, songID: songID, shuffled: shuffled, generation: generation)
         }
         TVQueueAroundCoordinator.attach(task, generation: generation, for: self)
     }
 
-    private func fallbackBoundedQueueAround(
-        targetSongID: String,
-        shuffled: Bool,
-        links: ShuffleLinkGraph
-    ) -> TVQueueInstallation? {
-        let cap = QueueWindowPolicy.windowLimit
-        let visible = library.catalogScopedSongs(.visibleMusic)
-        guard let selectedPos = visible.firstIndex(where: { $0.id == targetSongID }) else { return nil }
-        let ids: [String]
-        let selectedIndex: Int
-        if !shuffled {
-            if visible.count > cap {
-                let lead = min(QueueWindowPolicy.leadingHistory, max(0, cap - 1))
-                let lower = max(0, min(selectedPos - lead, visible.count - cap))
-                ids = visible[lower..<(lower + cap)].map(\.id)
-                selectedIndex = selectedPos - lower
-            } else {
-                ids = visible.map(\.id)
-                selectedIndex = selectedPos
+    /// 可见曲库里没有这一首(刚接收、只在目录里显示)时给 nil。目录一时答不了就隔一会儿再问,次数和间隔同 `TVTapRead`。
+    private static func wholeLibraryQueue(
+        around songID: String, library: MusicLibrary, shuffled: Bool, links: ShuffleLinkGraph
+    ) async -> TVQueueInstallation? {
+        for attempt in 1...8 {
+            if let ids = await library.visibleMusicIDsOffTheMain() {
+                return await Task.detached(priority: .userInitiated) { () -> TVQueueInstallation? in
+                    guard let selected = ids.firstIndex(of: songID) else { return nil }
+                    let plan = TVPlaybackQueuePolicy.plan(
+                        count: ids.count, selectedIndex: selected, shuffled: shuffled, links: links, songIDs: ids
+                    )
+                    return TVQueueInstallation.make(songIDs: ids, plan: plan)
+                }.value
             }
-        } else {
-            var pool = visible.map(\.id)
-            pool.swapAt(0, selectedPos)
-            let count = min(pool.count, cap)
-            if count > 1 {
-                var rng = SystemRandomNumberGenerator()
-                for index in 1..<count {
-                    let pick = Int.random(in: index..<pool.count, using: &rng)
-                    if pick != index { pool.swapAt(index, pick) }
-                }
-            }
-            ids = Array(pool.prefix(count))
-            selectedIndex = 0
+            guard attempt < 8, (try? await Task.sleep(for: TVTapRead.pace(attempt))) != nil else { break }
         }
-        let plan = TVPlaybackQueuePolicy.plan(
-            count: ids.count,
-            selectedIndex: selectedIndex,
-            shuffled: shuffled,
-            weights: nil,
-            links: links,
-            songIDs: ids
-        )
-        return TVQueueInstallation.make(songIDs: ids, plan: plan)
+        return nil
     }
 
     private func finishQueueAround(
-        installation: TVQueueInstallation?,
-        generation: UInt64,
-        requestID: UUID?,
-        targetSongID: String,
-        shuffled: Bool
+        _ installation: TVQueueInstallation?, songID: String, shuffled: Bool, generation: UInt64
     ) {
-        defer { TVQueueAroundCoordinator.finish(generation: generation, for: self) }
-        guard !Task.isCancelled,
-              TVQueueAroundCoordinator.isCurrent(generation, for: self),
-              let installation,
-              installation.queue.count > 1,
-              activePlaybackRequestID == requestID,
-              !isLiveRadio,
-              !isMedleyActive,
-              currentPodcastEpisodeID == nil,
-              queue == [targetSongID],
-              queueIndex == 0,
-              queueUpNextIDs.isEmpty else { return }
-
+        guard !Task.isCancelled, TVQueueAroundCoordinator.isCurrent(generation, for: self) else { return }
+        TVQueueAroundCoordinator.finish(generation: generation, for: self)
+        guard !isLiveRadio, !isMedleyActive, currentPodcastEpisodeID == nil,
+              queue == [songID], queueIndex == 0 else { return }
+        // 列的这一会儿开关过随机:照现在的重新列。
+        guard shuffled == shuffleEnabled else { return scheduleQueueAround(songID) }
+        guard let installation, installation.queue.count > 1 else { return scheduleAutoContinuationIfNeeded() }
         canonicalQueue = installation.canonicalQueue
         queueCanonicalIndices = installation.queueCanonicalIndices
         queue = installation.queue
         queueIndex = installation.queueIndex
         setQueueContinuation(installation.continuation)
-        syncTrackNavigationCommands()
-        if shuffled {
-            scheduleTVSmartShuffleArrangement(preservingLeadingCount: 1)
-        }
-        scheduleUpcomingPrefetch()
+        if shuffled { scheduleTVSmartShuffleArrangement(preservingLeadingCount: 1) }
+        // 「接下来」要跟着换,已经在放的话后面几首的预取也重新排。
+        refreshUpNext()
         persistPlaybackSession()
     }
 }

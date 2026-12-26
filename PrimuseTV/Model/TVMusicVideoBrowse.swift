@@ -45,31 +45,6 @@ extension TVStore {
         return [revisions.songs, revisions.membership, revisions.everything]
     }
 
-    /// 在主线程外读取 MV 列表(按添加时间降序)并写入缓存,不在主线程同步扫目录。
-    @discardableResult
-    func prepareMusicVideoSongIDs() async -> [String] {
-        let revision = library.musicVideoContentRevision &+ (library.catalogHost?.revisions.songs ?? 0)
-        if let cache = musicVideoBrowse.songIDsCache, cache.revision == revision {
-            return cache.ids
-        }
-        guard let reader = library.readableCatalogReader else {
-            return musicVideoSongIDs
-        }
-        do {
-            let ids = try await reader.musicVideoSongIDsByDateAdded()
-            guard !Task.isCancelled else { return musicVideoBrowse.songIDsCache?.ids ?? [] }
-            let currentRevision = library.musicVideoContentRevision &+ (library.catalogHost?.revisions.songs ?? 0)
-            if currentRevision == revision {
-                musicVideoBrowse.songIDsCache = (revision, ids)
-                libraryContentRevision &+= 1
-            }
-            return ids
-        } catch {
-            plog("TV music videos: id load failed (\(error))")
-            return musicVideoBrowse.songIDsCache?.ids ?? []
-        }
-    }
-
     /// 在主线程外把 MV 归类并同步补齐 MV 排序 ID 列表。目录没变过就用上次那一份。
     func classifyMusicVideos() async {
         guard let key = musicVideoClassificationKey, key != musicVideoBrowse.classifiedKey,

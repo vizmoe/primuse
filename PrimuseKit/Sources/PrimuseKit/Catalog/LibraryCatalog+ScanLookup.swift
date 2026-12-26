@@ -122,20 +122,43 @@ extension LibraryCatalog {
         return grouped
     }
 
-    /// Streams song IDs located inside skipped system folders (e.g. `@eaDir`, `#recycle`) for `sourceID`.
-    public func scanSystemFolderSongIDs(
-        sourceID: String,
-        folderPath: String
-    ) throws -> [String] {
-        let prefix = folderPath.hasSuffix("/") ? folderPath : folderPath + "/"
-        var ids: [String] = []
-        try forEachSongIdentity(.source(sourceID)) { _, id, filePath in
-            if filePath == folderPath || filePath.hasPrefix(prefix) {
-                ids.append(id)
-            }
+    /// 同一个源里同一个文件占了不止一行的(以前同步到一半中断留下的):后来那行的 id → 先来那行的 id。
+    /// 是不是同一个文件按 `TVSnapshotSongIDMatcher.fileIdentity` 认。先只读路径、按哈希排一遍(一首 16 字节)找出可能重的,
+    /// 再把这些行分批取出来逐项比;平常一行也不用取。
+    public func repeatedFileRows(sourceID: String, isCancelled: () -> Bool = { false }) throws -> [String: String] {
+        var rows: [(hash: Int64, rowid: Int32)] = []
+        try forEachSongIdentityInPages(.source(sourceID)) { rowid, _, filePath in
+            if isCancelled() { return false }
+            // 开头的斜杠不算,与文件身份一致:S3 在手机上没有,在电视上有。
+            rows.append((LibraryCatalogDerivedFields.stableHash(String(filePath.drop { $0 == "/" })), rowid))
             return true
         }
-        return ids
+        if isCancelled() { throw CancellationError() }
+        rows.sort { $0.hash != $1.hash ? $0.hash < $1.hash : $0.rowid < $1.rowid }
+        let suspects = rows.indices.filter { index in
+            (index > 0 && rows[index - 1].hash == rows[index].hash)
+                || (index + 1 < rows.count && rows[index + 1].hash == rows[index].hash)
+        }.map { rows[$0] }
+        rows = []
+        var replacements: [String: String] = [:]
+        // 哈希相同的行挨在一起,认过的文件身份只留到这一组结束。
+        var group: Int64?
+        var firstIDByFile: [String: String] = [:]
+        for start in stride(from: 0, to: suspects.count, by: LibraryScale.importBatchSize) {
+            if isCancelled() { throw CancellationError() }
+            let page = suspects[start..<min(suspects.count, start + LibraryScale.importBatchSize)]
+            let songs = try songsByRowid(page.map(\.rowid))
+            for row in page {
+                if group != row.hash {
+                    group = row.hash
+                    firstIDByFile = [:]
+                }
+                guard let song = songs[row.rowid] else { continue }
+                let file = TVSnapshotSongIDMatcher.fileIdentity(of: song)
+                if let kept = firstIDByFile[file] { replacements[song.id] = kept } else { firstIDByFile[file] = song.id }
+            }
+        }
+        return replacements
     }
 
     /// Lightweight `(id, filePath)` scan for Subsonic/Navidrome server song ID carry-over

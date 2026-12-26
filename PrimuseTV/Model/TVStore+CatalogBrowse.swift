@@ -46,7 +46,7 @@ extension TVStore {
         }
         if catalogLookups.isReadable {
             if let count = catalogLookups.musicVideoCount(mvRevision: mvRevision) { return count }
-            return catalogLookups.lastAnswer(.musicVideoCount) ?? 0
+            return catalogLookups.lastAnswer(.musicVideoCount) ?? musicVideoBrowse.songIDsCache?.ids.count ?? 0
         }
         return library.catalogMusicVideoSongs().count
     }
@@ -132,7 +132,8 @@ extension TVStore {
                 musicVideoBrowse.songIDsCache = (revision, ids)
                 return ids
             }
-            return catalogLookups.lastAnswer(.musicVideoSongIDs) ?? []
+            // 目录刚变(扫描在写),新的一份还在读:先列着原来那几支。空一下的话,遥控器的焦点和滚到的位置都会丢。
+            return musicVideoBrowse.songIDsCache?.ids ?? catalogLookups.lastAnswer(.musicVideoSongIDs) ?? []
         }
         let ids = library.catalogMusicVideoSongs().sorted { $0.dateAdded > $1.dateAdded }.map(\.id)
         musicVideoBrowse.songIDsCache = (revision, ids)
@@ -194,7 +195,7 @@ extension TVStore {
     }
 
     #if DEBUG
-    /// 按需从目录读取可见音乐 ID 列表(仅供测试断言,生产代码走 `boundedQueueWindowAround` 或行号分页)。
+    /// 按需从目录读取可见音乐 ID 列表(仅供测试断言;界面上放歌要整库的 id 时走主线程外的 `visibleMusicIDsOffTheMain`)。
     var songIDs: [String] {
         _ = libraryContentRevision
         _ = library.catalogHost?.revisions.songs

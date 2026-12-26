@@ -7,7 +7,7 @@ import UIKit
 import XCTest
 @testable import PrimuseTV
 
-/// 装手机或 iCloud 快照前读电视本机扫过的歌:要么读到整份,要么这次不装。以前读到一半出错就把前半截当整份,
+/// 装手机或 iCloud 快照前抄电视本机扫过的歌:要么抄全,要么这次不装。以前读到一半出错就把前半截当整份,
 /// 漏掉的歌随整库替换从目录删掉,歌单成员、喜欢、最近播放跟着清掉。
 @MainActor
 final class TVSnapshotInstallReadTests: XCTestCase {
@@ -33,25 +33,25 @@ final class TVSnapshotInstallReadTests: XCTestCase {
         let store = TVStore(sourcesStore: sources, library: library, defaults: defaults,
                             sessionStore: PlaybackSessionStore(url: directory.appendingPathComponent("session.json")))
 
-        let whole = await store.locallyScannedSongs(settle: .seconds(5))
-        XCTAssertEqual(whole.map { Set($0.map(\.id)) }, ["tv-a", "tv-b", "tv-b-bad"])
+        let whole = try await TVSnapshotCopy.songIDs(store, sources: sources, directory: directory, settle: .seconds(5))
+        XCTAssertEqual(whole, ["tv-a", "tv-b", "tv-b-bad"])
 
         // 目录落不定(路上的写等不到确认、冻着读者):不答,也不拿半份。
         MusicLibrary.serverSyncReadsCannotAnswerForTesting = true
-        let unsettled = await store.locallyScannedSongs(settle: .zero)
+        let unsettled = try await TVSnapshotCopy.songIDs(store, sources: sources, directory: directory, settle: .zero)
         MusicLibrary.serverSyncReadsCannotAnswerForTesting = false
         XCTAssertNil(unsettled)
 
         // 目录读不了。
         library.catalogHost?.mirror.holdUnreadableForTesting(true)
-        let unreadable = await store.locallyScannedSongs(settle: .milliseconds(300))
+        let unreadable = try await TVSnapshotCopy.songIDs(store, sources: sources, directory: directory, settle: .milliseconds(300))
         library.catalogHost?.mirror.holdUnreadableForTesting(false)
         XCTAssertNil(unreadable)
 
         // 第二个源读到一半解码出错:以前收下第一个源的歌就当整份,`tv-b` 随后被整库替换删掉。
         let path = try XCTUnwrap(library.catalogHost?.mirror.caughtUpCatalog?.path)
         try execute("UPDATE song SET fileFormat = 'not-a-format' WHERE id = 'tv-b-bad'", at: path)
-        let partial = await store.locallyScannedSongs(settle: .seconds(5))
+        let partial = try await TVSnapshotCopy.songIDs(store, sources: sources, directory: directory, settle: .seconds(5))
         XCTAssertNil(partial)
     }
 

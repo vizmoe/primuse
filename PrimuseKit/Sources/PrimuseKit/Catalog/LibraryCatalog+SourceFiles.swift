@@ -65,6 +65,7 @@ extension LibraryCatalog {
         let isRoot = path == "/" || path.isEmpty
         var members: [(path: String, rowid: Int32)] = []
         var overflow = false
+        // crash-pattern: allow whole-source-walk-for-one-folder 点一下「播放这个文件夹」走一遍,不在循环里
         try forEachSongIdentity(LibrarySongScope(sourceID: sourceID, includesExcluded: includesExcluded)) { rowid, _, filePath in
             guard isRoot || filePath.hasPrefix(prefix) else { return true }
             members.append((filePath, rowid))

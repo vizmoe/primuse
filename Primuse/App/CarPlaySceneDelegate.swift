@@ -269,6 +269,9 @@ extension CarPlaySceneDelegate: CPInterfaceControllerDelegate {
             guard aTemplate === CPNowPlayingTemplate.shared else { return }
             let remainsInStack = self.interfaceController?.templates.contains { $0 === CPNowPlayingTemplate.shared } ?? false
             guard !remainsInStack else { return }
+            // A real pop means the user chose to leave full screen. Invalidate
+            // any delayed row-selection waiter so it cannot immediately re-push
+            // the shared singleton and visually undo the Back action.
             self.nowPlayingPresentationTask?.cancel()
             self.nowPlayingPresentationTask = nil
             self.nowPlayingPresentationRequestID = nil
@@ -1375,12 +1378,7 @@ extension CarPlaySceneDelegate {
                 return template.updateSections(sections + CarPlayArtistLists.preparingSections)
             }
             let items = songs.prefix(remaining).enumerated().map { index, song in
-                songItem(
-                    song,
-                    ordinal: index + 1,
-                    queueProvider: { (songs, index) },
-                    loadsArtwork: CarPlayArtworkLoadPolicy.shouldLoad(index: index)
-                )
+                folderSongItem(song, ordinal: index + 1, nodeID: nodeID, loadsArtwork: CarPlayArtworkLoadPolicy.shouldLoad(index: index))
             }
             if !items.isEmpty { sections.append(CPListSection(items: items)) }
         }

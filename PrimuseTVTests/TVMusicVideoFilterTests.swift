@@ -31,11 +31,12 @@ final class TVMusicVideoFilterTests: XCTestCase {
             return song
         }
         let rap = "/MV/陈试声 - 试听歌.mkv", cantonese = "/MV/林小测-某首歌-粤语.mkv", unknown = "/MV/clip 01.mp4"
-        library.addSongs([
+        let songs = [
             Song(id: "song", title: "试听歌", albumTitle: "某张专辑", artistName: "陈试声", duration: 200, fileFormat: .flac,
                  filePath: "/Music/song.flac", sourceID: source.id, genre: "华语说唱"),
             video(rap, added: 100), video(cantonese, genre: "Cantopop", added: 300), video(unknown, genre: "Music", added: 200),
-        ], affectedSourceIDs: [source.id])
+        ]
+        library.addSongs(songs, affectedSourceIDs: [source.id])
         await library.waitForPendingIndex()
         await library.waitForCatalogMirror()
 
@@ -43,7 +44,7 @@ final class TVMusicVideoFilterTests: XCTestCase {
             sourcesStore: sources, library: library, defaults: defaults,
             sessionStore: PlaybackSessionStore(url: directory.appendingPathComponent("session.json"))
         )
-        _ = await store.prepareMusicVideoSongIDs()
+        for _ in 0..<300 where store.musicVideoSongIDs.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(store.shownMusicVideoSongIDs, [cantonese, unknown, rap], "newest first")
         XCTAssertNil(store.musicVideoFilterOptions, "no menus before the videos are classified")
         await store.classifyMusicVideos()
@@ -58,6 +59,14 @@ final class TVMusicVideoFilterTests: XCTestCase {
         store.musicVideoBrowse.filter = MusicVideoFilter(style: .unclassified)
         XCTAssertEqual(store.shownMusicVideoSongIDs, [unknown])
         XCTAssertEqual(store.musicVideoSongIDs.count, 3, "the full list is untouched")
+
+        // 扫描又写进一支:新的一份读到之前还列着原来那几支,不先空一下(焦点和滚到的位置会丢)。
+        library.addSongs(songs + [video("/MV/clip 02.mp4", added: 400)], affectedSourceIDs: [source.id])
+        await library.waitForPendingIndex()
+        await library.waitForCatalogMirror()
+        XCTAssertEqual(store.musicVideoSongIDs, [cantonese, unknown, rap])
+        for _ in 0..<300 where store.musicVideoSongIDs.count == 3 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(store.musicVideoSongIDs.first, "/MV/clip 02.mp4")
         await library.stopCatalogMirror()
     }
 }

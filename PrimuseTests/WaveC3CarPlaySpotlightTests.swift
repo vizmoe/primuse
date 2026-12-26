@@ -46,6 +46,33 @@ final class WaveC3CarPlaySpotlightTests: LibraryReleasedTwinTestCase {
         XCTAssertEqual(bounded.map(\.id), Array(allIDs.prefix(7)))
     }
 
+    /// 车机上只列得下一部分歌;点其中一首,这一层的歌要全排进队列,子文件夹里的不算。
+    func testTappingAFolderSongQueuesTheWholeLevelNotJustTheRowsShown() async throws {
+        func song(_ id: String, track: Int, folder: String) -> Song {
+            Song(id: id, title: "Track \(track)", albumTitle: "Quiet Harbour", artistName: "Nora Sample", trackNumber: track,
+                 discNumber: 1, duration: 180, fileFormat: .flac, filePath: "\(folder)/\(id).flac", sourceID: Self.sourceA)
+        }
+        let level = (1...25).map { song(String(format: "level-%02d", $0), track: $0, folder: "/Music/Harbour") }
+        let below = (1...3).map { song("below-\($0)", track: $0, folder: "/Music/Harbour/Live") }
+        let (library, _) = try makeTwin("cp02", songs: level + below)
+        await library.waitForPendingIndex()
+        await library.waitForCatalogMirror()
+        let reader = try XCTUnwrap(library.readableCatalogReader)
+        let index = try await LibraryHubPinsReleasedTests.catalogFolderIndex(library)
+        let folder = try XCTUnwrap(index.nodeID(containingSongID: "level-01"))
+
+        let rows = try await CarPlayFolderLibrary.catalogSongs(in: folder, scope: .direct, index: index, reader: reader, limit: 7)
+        XCTAssertEqual(rows.map(\.id), level.prefix(7).map(\.id), "only what the car can list is read as songs")
+        let ids = try await CarPlayFolderLibrary.catalogSongIDs(in: folder, scope: .direct, index: index, reader: reader)
+        let queue = CarPlayFolderLibrary.levelQueue(ids, startingAt: rows[3].id)
+        XCTAssertEqual(queue.ids, level.map(\.id))
+        XCTAssertEqual(queue.index, 3)
+
+        let moved = CarPlayFolderLibrary.levelQueue(ids, startingAt: "moved-away")
+        XCTAssertEqual(moved.ids, ["moved-away"])
+        XCTAssertEqual(moved.index, 0)
+    }
+
     func testCarPlayFolderPlaybackCoordinatorCancelsSupersededRequest() async {
         let coordinator = CarPlayFolderPlaybackCoordinator()
         let firstGen = coordinator.beginRequest()

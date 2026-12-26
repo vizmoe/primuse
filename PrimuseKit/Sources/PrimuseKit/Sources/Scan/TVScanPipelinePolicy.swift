@@ -246,6 +246,27 @@ public enum TVScanPipelinePolicy {
         return result
     }
 
+    /// 服务器曲库走到末尾，专辑的补充信息（专辑艺人、发行类型、版本、加入时间、所在库）才齐，同一首会带着它们再交来一次。
+    /// 库里那一行是这一轮刚对过的，内容当然没变，只照 `reconciledSkeleton` 会沿用旧行、把这几项丢掉，所以再补上这几项；
+    /// 手动改过的资料照旧留着。库里还是换内容之前的旧行（新行在排队写入）时，整行照新的来。
+    public static func applyingAlbumDetails(from candidate: Song, to stored: Song?) -> Song {
+        var result = reconciledSkeleton(existing: stored, candidate: candidate)
+        guard let stored, !contentChanged(existing: stored, candidate: candidate) else { return result }
+        if let albumArtist = candidate.albumArtistName {
+            result.albumArtistName = albumArtist
+            result.sourceAlbumArtistNames = candidate.sourceAlbumArtistNames
+        }
+        if let releaseType = candidate.contentMetadata?.releaseType {
+            var content = result.contentMetadata ?? SongContentMetadata()
+            content.releaseType = releaseType
+            result.contentMetadata = content
+        }
+        if let version = candidate.albumVersion { result.albumVersion = version }
+        if let added = candidate.serverAlbumDateAdded { result.serverAlbumDateAdded = added }
+        if let library = candidate.serverLibraryID { result.serverLibraryID = library }
+        return SongUserMetadataPolicy.preservingUserEdits(from: stored, in: result)
+    }
+
     /// A strong unchanged-content signal plus a useful prior duration lets a
     /// resumed/incremental scan avoid reopening the remote file. Skeleton-only
     /// rows have duration zero and are retried on the next scan.

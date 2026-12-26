@@ -105,8 +105,10 @@ extension TVStore {
             ratingPlaylistContentRevision = contentRevision
             return nil
         }
+        // 星多的在前,同样几星的最近打的在前。
         candidates.sort { $0.rating != $1.rating ? $0.rating > $1.rating : $0.version > $1.version }
 
+        // 满星那张就是「5 星」,其余写「4 星以上」,别让人以为只有正好四星的歌。
         let fiveStarFormat = String(localized: "library_review_star_format")
         let atLeastFormat = String(localized: "library_review_star_at_least_format")
         let thresholds = Self.ratingPlaylistRatings

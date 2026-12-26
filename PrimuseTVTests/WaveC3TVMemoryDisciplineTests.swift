@@ -2,9 +2,72 @@
 import Foundation
 import ImageIO
 import PrimuseKit
+import SQLite3
 import UIKit
 import XCTest
 @testable import PrimuseTV
+
+/// 假的整库型服务器:曲目逐首给出,专辑的补充信息走完才有(Navidrome、Subsonic 就是这样)。偶数的歌有专辑。
+private actor SpoolTestConnector: SongScanningConnector, ServerCatalogEnrichingConnector {
+    let sourceID: String
+    let count: Int
+    private var activeScanID: UUID?
+    init(sourceID: String = "subsonic-spool-src", count: Int) {
+        self.sourceID = sourceID
+        self.count = count
+    }
+    func connect() async throws {}
+    func disconnect() async {}
+    func listFiles(at path: String) async throws -> [RemoteFileItem] { [] }
+    func localURL(for path: String) async throws -> URL { throw SourceError.fileNotFound(path) }
+    func streamData(for path: String) async throws -> AsyncThrowingStream<Data, Error> { .init { $0.finish() } }
+    func scanAudioFiles(from path: String) async throws -> AsyncThrowingStream<RemoteFileItem, Error> { .init { $0.finish() } }
+    func scanSongs(from path: String) async throws -> AsyncThrowingStream<ConnectorScannedSong, Error> {
+        let sourceID = self.sourceID
+        let count = self.count
+        return .init { continuation in
+            for idx in 0..<count {
+                let ref: ServerCatalogAlbumReference? = idx.isMultiple(of: 2)
+                    ? .init(id: "alb-enriched", taggedArtist: nil)
+                    : nil
+                let song = Song(
+                    id: "sp-\(idx)",
+                    title: "Track \(idx)",
+                    artistName: "Soloist",
+                    fileFormat: .flac,
+                    filePath: "/music/\(idx).flac",
+                    sourceID: sourceID,
+                    serverCatalogAlbum: ref
+                )
+                continuation.yield(.init(song: song, displayName: song.title, titleMetadataInspected: true))
+            }
+            continuation.finish()
+        }
+    }
+    func beginCatalogEnrichment(scanID: UUID, revision: String?) async throws { activeScanID = scanID }
+    func finishCatalogEnrichment(
+        scanID: UUID,
+        progress: (@Sendable (Int) async -> Void)?
+    ) async throws -> ServerCatalogEnrichment? {
+        guard activeScanID == scanID else { return nil }
+        return .init(albums: [
+            "alb-enriched": .init(
+                id: "alb-enriched",
+                artist: "Various Artists",
+                created: Date(timeIntervalSince1970: 500),
+                libraryID: "lib-1"
+            )
+        ])
+    }
+    func endCatalogEnrichment(scanID: UUID) async {
+        if activeScanID == scanID { activeScanID = nil }
+    }
+}
+
+private struct StaticLister: TVDirectoryLister {
+    let entries: [String: [TVDirEntry]]
+    func list(_ path: String) async throws -> [TVDirEntry] { entries[path] ?? [] }
+}
 
 @MainActor
 final class WaveC3TVMemoryDisciplineTests: XCTestCase {
@@ -40,8 +103,8 @@ final class WaveC3TVMemoryDisciplineTests: XCTestCase {
         if !songs.isEmpty {
             library.addSongs(songs, affectedSourceIDs: Set(list.map(\.id)))
             await library.waitForPendingIndex()
-            await library.waitForCatalogMirror()
         }
+        await library.waitForCatalogMirror()
         let store = TVStore(
             sourcesStore: sources,
             library: library,
@@ -51,13 +114,14 @@ final class WaveC3TVMemoryDisciplineTests: XCTestCase {
         return (sources, library, store)
     }
 
-    // MARK: - TV-29: Bounded off-main queue-around on TVStore.play(_:)
+    // MARK: - TV-29: Off-main queue-around on TVStore.play(_:)
 
-    func testPlaySongInstallsSingleTrackImmediatelyThenExpandsToBoundedWindow() async throws {
-        let count = QueueWindowPolicy.windowLimit + 120
+    private static func queueID(_ index: Int) -> String { String(format: "tv29-%04d", index) }
+
+    private func makeQueueFixture(count: Int) async throws -> (library: MusicLibrary, store: TVStore) {
         let songs = (0..<count).map { idx in
             Song(
-                id: String(format: "tv29-%04d", idx),
+                id: Self.queueID(idx),
                 title: "Song \(idx)",
                 albumTitle: "Big Album",
                 artistName: "Big Artist",
@@ -69,17 +133,70 @@ final class WaveC3TVMemoryDisciplineTests: XCTestCase {
             )
         }
         let (_, library, store) = try await makeFixture(songs: songs)
-        defer { Task { await library.stopCatalogMirror() } }
-        let chosen = try XCTUnwrap(store.song("tv29-0500"))
-        store.play(chosen)
-        // Synchronous immediate installation is O(1) single-track without scanning SQLite on @MainActor.
-        XCTAssertEqual(store.queue, ["tv29-0500"])
-        for _ in 0..<200 where store.queue.count <= 1 {
+        return (library, store)
+    }
+
+    private func waitForLibraryQueue(_ store: TVStore) async throws {
+        for _ in 0..<500 where store.isQueueAroundPending {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertGreaterThan(store.queue.count, 1)
-        XCTAssertLessThanOrEqual(store.queue.count, QueueWindowPolicy.windowLimit)
-        XCTAssertEqual(store.queue[store.queueIndex], "tv29-0500")
+        XCTAssertFalse(store.isQueueAroundPending)
+    }
+
+    /// 点一首歌马上开播,队列随后换成整个曲库:先装一千首的窗口,窗口之后的歌接着放,一首不漏。
+    func testPlaySongStartsAtOnceThenTheRestOfTheLibraryFollows() async throws {
+        let count = QueueWindowPolicy.windowLimit + 620
+        let (library, store) = try await makeQueueFixture(count: count)
+        defer { Task { await library.stopCatalogMirror() } }
+        store.play(try XCTUnwrap(store.song(Self.queueID(500))))
+        XCTAssertEqual(store.queue, [Self.queueID(500)], "开播不等整库的先后列好")
+
+        try await waitForLibraryQueue(store)
+        XCTAssertEqual(store.queue.count, QueueWindowPolicy.windowLimit)
+        XCTAssertEqual(store.queue[store.queueIndex], Self.queueID(500))
+        XCTAssertEqual(store.queueUpNextIDs.first, Self.queueID(501), "「接下来」要跟着换")
+        XCTAssertTrue(store.autoContinuationSongIDs.isEmpty, "曲库的先后还没列好时不找相似歌曲")
+
+        // 放到窗口末尾,后面的歌接上来,直到曲库的最后一首。
+        XCTAssertTrue(store.playQueueEntry(at: store.queue.count - 1))
+        XCTAssertEqual(store.queue.last, Self.queueID(count - 1))
+        XCTAssertEqual(store.queue[store.queueIndex + 1], Self.queueID(1_450))
+    }
+
+    func testPlaySongWithShuffleReachesEverySongOnce() async throws {
+        let count = QueueWindowPolicy.windowLimit + 620
+        let (library, store) = try await makeQueueFixture(count: count)
+        defer { Task { await library.stopCatalogMirror() } }
+        store.toggleShuffle()
+        XCTAssertTrue(store.shuffleEnabled)
+        store.play(try XCTUnwrap(store.song(Self.queueID(500))))
+        try await waitForLibraryQueue(store)
+        XCTAssertEqual(store.queue.first, Self.queueID(500))
+        XCTAssertEqual(store.queue.count, QueueWindowPolicy.windowLimit)
+        for _ in 0..<4 where store.queue.count < count {
+            XCTAssertTrue(store.playQueueEntry(at: store.queue.count - 1))
+        }
+        XCTAssertEqual(store.queue.count, count)
+        XCTAssertEqual(Set(store.queue), Set((0..<count).map(Self.queueID)))
+    }
+
+    /// 还在加载时按了暂停、曲库还没列好就要切歌:队列照样换成整个曲库,不留在只有一首的样子。
+    func testPauseAndNextBeforeTheLibraryIsListedStillGetTheWholeQueue() async throws {
+        let (library, store) = try await makeQueueFixture(count: 40)
+        defer { Task { await library.stopCatalogMirror() } }
+        store.play(try XCTUnwrap(store.song(Self.queueID(10))))
+        store.pausePlayback()
+        try await waitForLibraryQueue(store)
+        XCTAssertEqual(store.queue.count, 40)
+        XCTAssertEqual(store.queue[store.queueIndex], Self.queueID(10))
+
+        store.play(try XCTUnwrap(store.song(Self.queueID(20))))
+        store.next()
+        try await waitForLibraryQueue(store)
+        for _ in 0..<200 where store.currentSongID != Self.queueID(21) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.currentSongID, Self.queueID(21))
     }
 
     // MARK: - TV-30: Streaming scanner avoids retaining whole-source [Song]
@@ -100,14 +217,10 @@ final class WaveC3TVMemoryDisciplineTests: XCTestCase {
         defer { Task { await library.stopCatalogMirror() } }
         let catalog = try XCTUnwrap(store.caughtUpCatalog)
 
-        struct StaticLister: TVDirectoryLister {
-            let entries: [TVDirEntry]
-            func list(_ path: String) async throws -> [TVDirEntry] { entries }
-        }
-        let lister = StaticLister(entries: [
+        let lister = StaticLister(entries: ["/Folder": [
             TVDirEntry(name: "Track1.flac", isDir: false, size: 4096, path: "/Folder/Track1.flac"),
             TVDirEntry(name: "Track2.flac", isDir: false, size: 4096, path: "/Folder/Track2.flac"),
-        ])
+        ]])
         var deliveredIDs: [String] = []
         let result = await store.scanner.scan(
             source: MusicSource(id: "tv-c3-src", name: "Local", type: .local),
@@ -128,59 +241,6 @@ final class WaveC3TVMemoryDisciplineTests: XCTestCase {
     }
 
     func testStreamingCatalogEnrichmentUsesDiskSpoolAndCleansUpTempFiles() async throws {
-        actor SpoolTestConnector: SongScanningConnector, ServerCatalogEnrichingConnector {
-            let sourceID = "subsonic-spool-src"
-            let count: Int
-            private var activeScanID: UUID?
-            init(count: Int) { self.count = count }
-            func connect() async throws {}
-            func disconnect() async {}
-            func listFiles(at path: String) async throws -> [RemoteFileItem] { [] }
-            func localURL(for path: String) async throws -> URL { throw SourceError.fileNotFound(path) }
-            func streamData(for path: String) async throws -> AsyncThrowingStream<Data, Error> { .init { $0.finish() } }
-            func scanAudioFiles(from path: String) async throws -> AsyncThrowingStream<RemoteFileItem, Error> { .init { $0.finish() } }
-            func scanSongs(from path: String) async throws -> AsyncThrowingStream<ConnectorScannedSong, Error> {
-                let sourceID = self.sourceID
-                let count = self.count
-                return .init { continuation in
-                    for idx in 0..<count {
-                        let ref: ServerCatalogAlbumReference? = idx.isMultiple(of: 2)
-                            ? .init(id: "alb-enriched", taggedArtist: nil)
-                            : nil
-                        let song = Song(
-                            id: "sp-\(idx)",
-                            title: "Track \(idx)",
-                            artistName: "Soloist",
-                            fileFormat: .flac,
-                            filePath: "/music/\(idx).flac",
-                            sourceID: sourceID,
-                            serverCatalogAlbum: ref
-                        )
-                        continuation.yield(.init(song: song, displayName: song.title, titleMetadataInspected: true))
-                    }
-                    continuation.finish()
-                }
-            }
-            func beginCatalogEnrichment(scanID: UUID, revision: String?) async throws { activeScanID = scanID }
-            func finishCatalogEnrichment(
-                scanID: UUID,
-                progress: (@Sendable (Int) async -> Void)?
-            ) async throws -> ServerCatalogEnrichment? {
-                guard activeScanID == scanID else { return nil }
-                return .init(albums: [
-                    "alb-enriched": .init(
-                        id: "alb-enriched",
-                        artist: "Various Artists",
-                        created: Date(timeIntervalSince1970: 500),
-                        libraryID: "lib-1"
-                    )
-                ])
-            }
-            func endCatalogEnrichment(scanID: UUID) async {
-                if activeScanID == scanID { activeScanID = nil }
-            }
-        }
-
         let beforeSpools = Set(
             (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path))?
                 .filter { $0.hasPrefix("tv-enrichment-spool-") } ?? []
@@ -209,6 +269,142 @@ final class WaveC3TVMemoryDisciplineTests: XCTestCase {
         XCTAssertEqual(afterSpools.subtracting(beforeSpools), [], "Temporary enrichment spool file must be removed after scan")
     }
 
+    // MARK: - 整趟扫描:读库、写库与最后那行 SQL 都是真的
+
+    /// 曲目多于一批时前几批早就写进曲库了,专辑的补充信息(专辑艺人、添加日期、服务端的库)走完才有:第一次扫描就要写进去,
+    /// 不能等下一次;重扫一遍没有变化,也不能把它冲掉。
+    func testFirstServerScanKeepsTheAlbumDetailsThatArriveLast() async throws {
+        let server = MusicSource(id: "tv-c3-server", name: "Server", type: .navidrome, host: "music.invalid")
+        let count = TVScanPipelinePolicy.publicationBatchSize * 2 + 30
+        defaults.set(false, forKey: CloudSyncChannel.masterDefaultsKey)
+        let (_, library, store) = try await makeFixture(songs: [], sources: [server])
+        defer { Task { await library.stopCatalogMirror() } }
+        store.scanner.makeServerCatalogConnector = { source, _ in SpoolTestConnector(sourceID: source.id, count: count) }
+
+        for pass in ["first scan", "scanned again"] {
+            let started = await store.runScan(source: server, lister: StaticLister(entries: [:]), dirs: ["/"])
+            XCTAssertTrue(started, pass)
+            XCTAssertEqual(store.scanner.phase, .done, pass)
+            await library.waitForCatalogMirror()
+            let catalog = try XCTUnwrap(store.caughtUpCatalog)
+            XCTAssertEqual(try catalog.songCount(.source(server.id)), count, pass)
+            let rows = try catalog.songs(ids: ["sp-0", "sp-\(count - 2)", "sp-1"])
+            XCTAssertEqual(rows.map(\.albumArtistName), ["Various Artists", "Various Artists", nil], pass)
+            XCTAssertEqual(rows.map(\.serverLibraryID), ["lib-1", "lib-1", nil], pass)
+            XCTAssertEqual(rows.first?.serverAlbumDateAdded, Date(timeIntervalSince1970: 500), pass)
+        }
+    }
+
+    /// 扫描要对照的行读不出来:停在这里,不当成库里没有这首歌 —— 否则手动改过的资料会被新扫的一行冲掉。
+    func testScanStopsWhenAStoredRowCannotBeRead() async throws {
+        let files = MusicSource(id: "tv-c3-files", name: "Files", type: .webdav)
+        let path = "/Music/Track.mp3"
+        var stored = Song(id: TVScanPipelinePolicy.songID(sourceID: files.id, path: path), title: "Named by hand",
+                          fileFormat: .mp3, filePath: path, sourceID: files.id, fileSize: 4096)
+        stored.userMetadataEditedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        let (_, library, store) = try await makeFixture(songs: [stored], sources: [files])
+        defer { Task { await library.stopCatalogMirror() } }
+        let catalog = try XCTUnwrap(store.caughtUpCatalog)
+        try execute("UPDATE song SET fileFormat = 'not-a-format'", at: catalog.path)
+
+        let lister = StaticLister(entries: ["/Music": [TVDirEntry(name: "Track.mp3", isDir: false, size: 8192, path: path)]])
+        var delivered: [Song] = []
+        let result = await store.scanner.scan(
+            source: files, lister: lister, dirs: ["/Music"], credential: nil, existingSongs: [], existingCatalog: catalog,
+            retainsResultSongs: false, defersMetadata: true, onSkeletonBatch: { delivered += $0 }, onMetadataBatch: { _ in }
+        )
+        XCTAssertFalse(result.canCommit)
+        XCTAssertFalse(result.canPrune)
+        XCTAssertTrue(delivered.isEmpty)
+    }
+
+    /// 以前扫进来、落在系统文件夹里的歌还留着(那一层不再走),NFS 编过码的路径也认得。
+    func testSongsInsideSystemFoldersStayListed() async throws {
+        for type in [MusicSourceType.webdav, .nfs] {
+            let source = MusicSource(id: "tv-c3-system-\(type.rawValue)", name: "NAS", type: type)
+            func path(_ relative: String) -> String {
+                type == .nfs ? TVNFSPathPolicy.selectionPath(export: "/volume1", relative: relative) : relative
+            }
+            func song(_ id: String, _ relative: String) -> Song {
+                Song(id: id, title: id, fileFormat: .mp3, filePath: path(relative), sourceID: source.id, fileSize: 4096)
+            }
+            let (_, library, store) = try await makeFixture(
+                songs: [song("in-system-folder", "/Music/@eaDir/old.mp3"), song("deleted-on-server", "/Music/gone.mp3")],
+                sources: [source]
+            )
+            defer { Task { await library.stopCatalogMirror() } }
+            let result = await store.scanner.scan(
+                source: source,
+                lister: StaticLister(entries: [path("/Music"): [
+                    TVDirEntry(name: "@eaDir", isDir: true, size: 0, path: path("/Music/@eaDir")),
+                    TVDirEntry(name: "Track.mp3", isDir: false, size: 4096, path: path("/Music/Track.mp3")),
+                ]]),
+                dirs: [path("/Music")], credential: nil, existingSongs: [], existingCatalog: try XCTUnwrap(store.caughtUpCatalog),
+                retainsResultSongs: false, defersMetadata: true, onSkeletonBatch: { _ in }, onMetadataBatch: { _ in }
+            )
+            XCTAssertTrue(result.canPrune, "\(type)")
+            XCTAssertTrue(result.listedIdentities.contains("in-system-folder"), "\(type)")
+            XCTAssertFalse(result.listedIdentities.contains("deleted-on-server"), "\(type)")
+            XCTAssertEqual(result.listedIdentities.count, 2, "\(type)")
+        }
+    }
+
+    /// 服务器曲库扫到一半取消:已经收到、还没交进曲库的那一批照样交出去,不白扫。
+    func testRowsAlreadyReceivedAreDeliveredWhenTheServerScanIsCancelled() async throws {
+        let batchSize = TVScanPipelinePolicy.publicationBatchSize
+        let server = MusicSource(id: "tv-c3-server", name: "Server", type: .navidrome, host: "music.invalid")
+        let scanner = TVSourceScanner()
+        scanner.makeServerCatalogConnector = { source, _ in SpoolTestConnector(sourceID: source.id, count: batchSize * 3) }
+        var attempts = 0
+        var delivered = Set<String>()
+        let result = await scanner.scan(
+            source: server, lister: StaticLister(entries: [:]), dirs: ["/"], credential: nil, existingSongs: [],
+            retainsResultSongs: false,
+            onSkeletonBatch: { batch in
+                attempts += 1
+                if attempts == 2 { throw CancellationError() }
+                delivered.formUnion(batch.map(\.id))
+            },
+            onMetadataBatch: { _ in }
+        )
+        XCTAssertEqual(result.completion, .cancelled)
+        XCTAssertEqual(delivered, Set((0..<batchSize * 2).map { "sp-\($0)" }))
+    }
+
+    /// 改了服务器地址:旧服务器的歌、断点和检查记录清掉,「服务端删掉的歌立即移除」是用户给这个源的选择,留着。
+    func testChangingTheServerKeepsTheRemovalChoice() async throws {
+        var files = MusicSource(id: "tv-c3-files", name: "Files", type: .webdav, host: "old.invalid", authType: .none)
+        defaults.set(false, forKey: CloudSyncChannel.masterDefaultsKey)
+        defaults.set([files.id], forKey: TVStore.immediateCatalogRemovalKey)
+        let (sources, library, store) = try await makeFixture(
+            songs: [Song(id: "old", title: "Old", fileFormat: .mp3, filePath: "/old.mp3", sourceID: files.id)], sources: [files]
+        )
+        defer { Task { await library.stopCatalogMirror() } }
+        let checkpoints = tempRoot.appendingPathComponent("scan-checkpoints", isDirectory: true)
+        try FileManager.default.createDirectory(at: checkpoints, withIntermediateDirectories: true)
+        let checkpoint = checkpoints.appendingPathComponent(TVScanPipelinePolicy.hash32(files.id) + ".json")
+        try Data("{}".utf8).write(to: checkpoint)
+        XCTAssertEqual(store.immediateCatalogRemovalSourceIDs, [files.id])
+
+        files.host = "new.invalid"
+        XCTAssertTrue(store.updateSource(files, password: nil))
+        await library.waitForPendingIndex()
+        for _ in 0..<300 where FileManager.default.fileExists(atPath: checkpoint.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: checkpoint.path), "the old server's checkpoint is gone")
+        XCTAssertEqual(store.immediateCatalogRemovalSourceIDs, [files.id])
+        XCTAssertEqual(sources.source(id: files.id)?.host, "new.invalid")
+    }
+
+    private func execute(_ sql: String, at path: String) throws {
+        var database: OpaquePointer?
+        defer { sqlite3_close(database) }
+        guard sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { throw CocoaError(.fileReadUnknown) }
+        sqlite3_busy_timeout(database, 5_000)
+        XCTAssertEqual(sqlite3_exec(database, sql, nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(database)))
+    }
+
     // MARK: - TV-31: Off-main SQLite cloud folder topology migration & pruning
 
     func testCloudFolderTopologyStoreMigratesLegacyJSONAndPrunesDeletedSources() async throws {
@@ -223,7 +419,11 @@ final class WaveC3TVMemoryDisciplineTests: XCTestCase {
         try JSONEncoder().encode(legacyNames).write(to: nameURL)
 
         let topologyStore = TVCloudFolderTopologyStore(directoryURL: tempRoot)
-        let hydrated = await topologyStore.hydrate(liveSourceIDs: ["cloud-1"], rootNames: [:])
+        // 源列表没读全(nil)时谁的目录也不清。
+        let everything = try await topologyStore.hydrate(liveSourceIDs: nil, rootNames: [:])
+        XCTAssertEqual(everything.map { Set($0.spokenWordTopologies.keys) }, ["cloud-1", "dead-src"])
+        let read = try await topologyStore.hydrate(liveSourceIDs: ["cloud-1"], rootNames: [:])
+        let hydrated = try XCTUnwrap(read)
         XCTAssertTrue(hydrated.hasEntries)
         XCTAssertEqual(hydrated.spokenWordTopologies["cloud-1"]?.fileParents, ["f1": "d1"])
         XCTAssertNil(hydrated.spokenWordTopologies["dead-src"])
@@ -231,7 +431,8 @@ final class WaveC3TVMemoryDisciplineTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dirURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: nameURL.path))
 
-        let afterRemoval = await topologyStore.removeSources(["cloud-1"], rootNames: [:])
+        let removal = try await topologyStore.removeSources(["cloud-1"], rootNames: [:])
+        let afterRemoval = try XCTUnwrap(removal)
         XCTAssertFalse(afterRemoval.hasEntries)
         XCTAssertTrue(afterRemoval.spokenWordTopologies.isEmpty)
 
@@ -261,6 +462,30 @@ final class WaveC3TVMemoryDisciplineTests: XCTestCase {
         XCTAssertEqual(pruneLibrary.receivedAlbumArtistFolders?.parentsBySource["pruned-cloud"], ["f9": "d9"])
         await pruneStore.hydrateCloudFolderTopologies()
         XCTAssertEqual(pruneLibrary.receivedAlbumArtistFolders, .empty)
+    }
+
+    /// 记着目录的库坏了、读不出:不能当成「没有目录」交出去(专辑艺人会按没有目录整个重分一遍),手上的那份照用。
+    /// 坏文件删掉,下次扫完重新记。
+    func testDamagedFolderNamesAreNotPublishedAsEmpty() async throws {
+        let database = tempRoot.appendingPathComponent("tv-folder-topology.sqlite")
+        try Data(repeating: 0x41, count: 4_096).write(to: database)
+        let topologyStore = TVCloudFolderTopologyStore(directoryURL: tempRoot)
+        do {
+            _ = try await topologyStore.hydrate(liveSourceIDs: ["cloud-1"], rootNames: [:])
+            XCTFail("a damaged file is not an empty list of folders")
+        } catch {
+            XCTAssertEqual((error as? TVFolderTopologyUnreadable)?.isDamaged, true)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: database.path))
+        let nothingRecorded = try await topologyStore.hydrate(liveSourceIDs: ["cloud-1"], rootNames: [:])
+        XCTAssertNil(nothingRecorded)
+
+        let (_, library, store) = try await makeFixture(songs: [])
+        defer { Task { await library.stopCatalogMirror() } }
+        library.updateAlbumArtistFolders(AlbumArtistFolderIndex(parentsBySource: ["cloud-1": ["f1": "d1"]]))
+        try Data(repeating: 0x41, count: 4_096).write(to: database)
+        await store.hydrateCloudFolderTopologies()
+        XCTAssertEqual(library.receivedAlbumArtistFolders?.parentsBySource["cloud-1"], ["f1": "d1"])
     }
 
     // MARK: - TV-37: Palette scope parity between read (hasCachedPalette) and write (accept)

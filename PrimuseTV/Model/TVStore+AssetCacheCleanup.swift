@@ -42,8 +42,8 @@ extension TVStore {
         }
         TVArtworkMissMemo.invalidateAll()
         let cutoff = Date()
-        let reader = readableCatalogReader
-        Task(priority: .utility) {
+        Task(priority: .utility) { [weak self] in
+            guard let reader = await self?.readerAfterQueuedWrites() else { return }
             await MetadataAssetStore.shared.invalidateRemovedSongCaches(
                 songs: songs,
                 songIDs: songIDs,
@@ -51,6 +51,13 @@ extension TVStore {
                 lastWrittenBefore: cutoff
             )
         }
+    }
+
+    /// 清封面、歌词缓存之前用:删歌这一刻,删掉的行和换上来的新行多半还排着队没写进目录,这时读会以为删掉的歌还在、
+    /// 新的歌没有。nil(等不到、读不了)时不清:多留的缓存以后还能清,删错的回不来。
+    private func readerAfterQueuedWrites() async -> LibraryCatalogReader? {
+        guard let host = library.catalogHost, await host.catchUpWithQueuedWrites() else { return nil }
+        return readableCatalogReader
     }
 
     /// Cleans up source-scoped sessions, backdrop listings, scan checkpoints, deletion holds,
@@ -82,15 +89,16 @@ extension TVStore {
         TVPlayerBackdropResolver.shared.invalidateForSources(sourceIDs)
         TVArtworkMissMemo.invalidateAll()
 
-        let reader = readableCatalogReader
         let cutoff = Date()
         let checkpointsDir = sessionStore.url.deletingLastPathComponent()
             .appendingPathComponent("scan-checkpoints", isDirectory: true)
 
         if removesPersistedArtifacts {
-            let hadImmediate = !immediateCatalogRemovalSourceIDs.isDisjoint(with: sourceIDs)
-            if hadImmediate {
-                immediateCatalogRemovalSourceIDs.subtract(sourceIDs)
+            // 「立即移除」是用户给这个源选的,源彻底没了才跟着清:换服务器、放进回收站都还要用它。
+            let purged = immediateCatalogRemovalSourceIDs.intersection(sourceIDs)
+                .filter { sourcesStore.hasCompleteSnapshot && sourcesStore.source(id: $0) == nil }
+            if !purged.isEmpty {
+                immediateCatalogRemovalSourceIDs.subtract(purged)
                 defaults.set(Array(immediateCatalogRemovalSourceIDs), forKey: Self.immediateCatalogRemovalKey)
             }
             let hadScanned = !locallyScannedSourceIDs.isDisjoint(with: sourceIDs)
@@ -100,25 +108,29 @@ extension TVStore {
             }
         }
 
+        // 换了连接多半接着就重扫。清理排着队的这一会儿又扫起来的源不动:它的续扫进度、目录名、读标签记录已经是新的了。
+        let generations = maintenanceGenerations.filter { sourceIDs.contains($0.key) }
         Task(priority: .utility) { [weak self] in
             await TVSourceAssetReader.shared.invalidate(sourceIDs: sourceIDs)
-            if removesPersistedArtifacts {
-                await TVMetadataInspectionStore.shared.removeEntries(forSourceIDs: sourceIDs)
-                await TVAlbumBackdropCache.shared.clearCollections(forSourceIDs: sourceIDs)
-                await self?.removeCloudFolderTopologies(forSourceIDs: sourceIDs)
-                let fm = FileManager.default
-                for id in sourceIDs {
+            guard removesPersistedArtifacts, let self else { return }
+            let idle = sourceIDs.filter { self.maintenanceGenerations[$0] == generations[$0] }
+            if !idle.isEmpty {
+                for id in idle {
                     let hash = TVScanPipelinePolicy.hash32(id)
                     for suffix in [".json", "-incremental.json", "-missing.json"] {
-                        try? fm.removeItem(at: checkpointsDir.appendingPathComponent(hash + suffix))
+                        try? FileManager.default.removeItem(at: checkpointsDir.appendingPathComponent(hash + suffix))
                     }
                 }
-                await MetadataAssetStore.shared.invalidateSourceArtworkCaches(
-                    forSourceIDs: sourceIDs,
-                    reader: reader,
-                    lastWrittenBefore: cutoff
-                )
+                await self.removeCloudFolderTopologies(forSourceIDs: idle)
+                await TVMetadataInspectionStore.shared.removeEntries(forSourceIDs: idle)
             }
+            await TVAlbumBackdropCache.shared.clearCollections(forSourceIDs: sourceIDs)
+            guard let reader = await self.readerAfterQueuedWrites() else { return }
+            await MetadataAssetStore.shared.invalidateSourceArtworkCaches(
+                forSourceIDs: sourceIDs,
+                reader: reader,
+                lastWrittenBefore: cutoff
+            )
         }
     }
 }

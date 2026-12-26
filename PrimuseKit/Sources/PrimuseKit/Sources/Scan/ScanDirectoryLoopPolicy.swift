@@ -55,25 +55,4 @@ public enum ScanSystemFolderPolicy {
         }
         return folders
     }
-
-    /// 以前扫进曲库、落在系统文件夹里的歌，按那一层系统文件夹的路径分好（多半一首也没有）。
-    /// `folders` 给出一首歌经过的系统文件夹，写法要和列目录时那个文件夹的路径一致。
-    public static func songsBySystemFolder(_ songs: [Song], folders: (String) -> [String]) -> [String: [Song]] {
-        var grouped: [String: [Song]] = [:]
-        for song in songs {
-            for folder in folders(song.filePath) { grouped[folder, default: []].append(song) }
-        }
-        return grouped
-    }
-
-    /// 跳过一个系统文件夹时照旧留着的歌：`songs` 里这一轮还没见过的，id 按 `canonicalID` 写好、记进 `seen`。
-    public static func songsToKeep(
-        _ songs: [Song], seen: inout Set<String>, canonicalID: (String) -> String = { $0 }
-    ) -> [Song] {
-        songs.compactMap { song in
-            var kept = song
-            kept.id = canonicalID(song.id)
-            return seen.insert(kept.id).inserted ? kept : nil
-        }
-    }
 }

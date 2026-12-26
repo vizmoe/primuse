@@ -1078,7 +1078,7 @@ final class TVStore {
     @ObservationIgnored private lazy var postScanMaintenance = SourceMaintenanceQueue(
         defaults: defaults, persistenceKey: "tv.scan.postMaintenance.pending"
     )
-    @ObservationIgnored private var maintenanceGenerations: [String: UUID] = [:]
+    @ObservationIgnored var maintenanceGenerations: [String: UUID] = [:]
 
     // crash-pattern: allow library-array-property 扫描中途提交缓冲(每满 200 首或 15 秒立即提交并清空，扫描结束置空)
     @ObservationIgnored private var pendingScanSongs: [Song] = []
@@ -1087,6 +1087,8 @@ final class TVStore {
     @ObservationIgnored private(set) var scanUnchangedSkippedCount = 0
     // crash-pattern: allow song-id-collection-property 仅在单源扫描进行期间记录已接收的变更 ID，扫描结束立即清空
     @ObservationIgnored private var scanAcceptedSongIDs: Set<String> = []
+    /// 这趟扫描对照用的曲库:正在写的那一份。整库重建分组时给界面看的冻结视图看不到这趟扫描写进去的行,拿着它预写日志也收不回去。
+    @ObservationIgnored private var scanCatalog: LibraryCatalog?
     /// 正在后台提交的那一批扫描行。读标签的调度循环要等提交回调返回才补读取位,
     /// 所以中途提交不在回调里等:交给这条串行任务,下一次提交(或收尾)前再等它。
     @ObservationIgnored private var scanCommitTask: Task<Void, Error>?
@@ -3154,7 +3156,7 @@ extension TVStore {
         var holdsSnapshotWrite = true
         defer { if holdsSnapshotWrite { library.endExternalSnapshotWrite() } }
         guard let localSources = try? sourcesStore.validatedSourcesForSnapshot() else { return false }
-        guard let preserved = await settledLocallyScannedCatalogForSnapshot() else { return false }
+        guard let preserved = await settledLocallyScannedCatalogForSnapshot() else { return false } // 落不定不装,见那里的说明
         let previousCredentialReference = try? Data(contentsOf: TVCredentialStore.pairedBundleReferenceURL)
         let incomingCredentials: CredentialBundle? = {
             guard let incoming = payload.credentials else { return nil }
@@ -3174,10 +3176,7 @@ extension TVStore {
         let reference = staged?.reference
         let installSignpost = PrimuseSignposts.hitch.beginInterval("tv.installPayload")
         let prepared = await preparedSnapshotFiles(
-            payload, credentialReference: reference, fromCloud: fromCloud,
-            preservingCatalogURL: preserved.catalogURL,
-            preservingSourceIDs: preserved.sourceIDs,
-            preservingToken: preserved.token,
+            payload, credentialReference: reference, fromCloud: fromCloud, preserving: preserved,
             localSources: localSources, excluding: clearedSourceIDsExcludedFromSnapshots, generation: generation
         )
         let didInstall: Bool
@@ -3235,22 +3234,21 @@ extension TVStore {
     }
 
     private func preparedSnapshotFiles(
-        _ payload: LANSyncPayload, credentialReference: Data?, fromCloud: Bool,
-        preservingCatalogURL: URL?, preservingSourceIDs: Set<String>, preservingToken: MusicLibrary.ServerSyncReadToken?,
+        _ payload: LANSyncPayload, credentialReference: Data?, fromCloud: Bool, preserving preserved: SettledSnapshotPreservation,
         localSources: [MusicSource], excluding excludedSourceIDs: Set<String>, generation: Int
     ) async -> LibrarySnapshotSync.TVPayloadInstallPlan? {
         let sync = LibrarySnapshotSync.shared
         for attempt in 0..<2 {
+            // 基线的读取也放进这个任务: `library-cache.json` 可以有几十 MB,
+            // 在主 actor 上读它 (而且负载无效时白读一次、重算时再读一次) 正是
+            // 这次改动要去掉的开销。身份仍然先于字节抓取, 落盘前再回主 actor 复核。
             let prepared = await Task.detached(priority: .userInitiated) { () -> PreparedSnapshotInstall? in
                 guard let baseline = sync.readTVPayloadInstallBaseline(localSources: localSources) else {
                     return nil
                 }
                 guard let plan = sync.prepareTVPayloadInstall(
                     payload, credentialReference: credentialReference, fromCloud: fromCloud, excludedSourceIDs: excludedSourceIDs,
-                    preservingSongs: [],
-                    preservingCatalogURL: preservingCatalogURL,
-                    preservingSourceIDs: preservingSourceIDs,
-                    localSources: localSources,
+                    preservingCatalogURL: preserved.catalogURL, preservingSourceIDs: preserved.sourceIDs, localSources: localSources,
                     existingLibraryData: baseline.existingLibraryData,
                     existingSourcesData: baseline.existingSourcesData,
                     hasExistingRadioStations: baseline.hasExistingRadioStations
@@ -3261,10 +3259,12 @@ extension TVStore {
             }.value
             guard generation == installGeneration, isApplyingSnapshot else { return nil }
             guard let prepared else { return nil }
-            if let preservingToken, library.serverSyncReadToken() != preservingToken {
+            guard isStillSettled(preserved) else {
                 plog("⚠️ TVStore: catalog changed while streaming TV-scanned songs; snapshot install skipped")
                 return nil
             }
+            // 事务会重写 library-cache.json 和 sources.json 两个文件, 两份基线
+            // 都要还没被改过才能落盘。
             if SnapshotBaselineGate.isStillValid(captured: prepared.libraryIdentity,
                                                  current: sync.currentTVLibraryIdentity()),
                SnapshotBaselineGate.isStillValid(captured: prepared.sourcesIdentity,
@@ -3328,26 +3328,8 @@ extension TVStore {
         return succeeded
     }
 
-    /// Streaming reload path used by `installSnapshot`: preserved locally-scanned songs were already
-    /// streamed into the installed snapshot by `prepareTVPayloadInstall(preservingCatalogURL:preservingSourceIDs:)`.
+    /// 装好手机快照后重载。电视本机扫过的歌已经由 `prepareTVPayloadInstall` 抄进这份快照,不用再合并一遍。
     func reloadMerging(installed plan: LibrarySnapshotSync.TVPayloadInstallPlan) async {
-        scanner.invalidateFnMusicClients()
-        await library.reloadFromDiskInBackground()
-        sourcesStore.reloadFromDisk()
-        applySongIDReplacements(plan.replacedSongIDs, remapLibrary: false, lyrics: plan.replacedLyricsSongIDs)
-        plog("TVStore: snapshot named \(plan.replacedSongIDs.count) songs by another id; written once under this TV's own")
-        _ = await canonicalizeLegacySongIDs()
-        installRadioStations(from: plan)
-        refreshVisibility()
-        publishTopShelf()
-        flushPendingDeepLink()
-        pruneCredentialBundlesToActiveSources()
-        await metadataScraper.replayOverrides()
-    }
-
-    /// 应用手机快照后重载,并把「TV 本机扫的、手机快照里没有的源」的歌合并回来,
-    /// 避免整库覆盖冲掉 TV 扫描结果(song id 确定性派生,addSongs 自动去重)。
-    func reloadMerging(before: [Song], installed plan: LibrarySnapshotSync.TVPayloadInstallPlan) async {
         scanner.invalidateFnMusicClients()
         await library.reloadFromDiskInBackground()
         sourcesStore.reloadFromDisk()
@@ -3356,15 +3338,7 @@ extension TVStore {
         plog("TVStore: snapshot named \(plan.replacedSongIDs.count) songs by another id; written once under this TV's own")
         // 以前同步到一半留下的重复行收一次;平常两步都只读不写。
         _ = await canonicalizeLegacySongIDs()
-        await adoptTVSongIDsForLocallyScannedFiles(before: before)
-        // 按批问哪些不在了,不在主线程上逐首点读;答不了就照旧整份补回(按 id 合并,已在的原样再写一次)。
-        let absent = await library.absentSongIDsOutsideTheModel(among: before.lazy.map(\.id))
-        let tvOnly = before.filter { locallyScannedSourceIDs.contains($0.sourceID) && absent?.contains($0.id) != false }
-        if !tvOnly.isEmpty {
-            library.addSongs(tvOnly, affectedSourceIDs: nil, notifyRemovals: false, pruneMissingSongs: false)
-            library.persistNow()
-            plog("TVStore: merged \(tvOnly.count) TV-scanned songs back after sync")
-        }
+        await adoptTVSongIDsForLocallyScannedFiles()
         installRadioStations(from: plan)
         refreshVisibility()
         publishTopShelf()
@@ -4909,25 +4883,19 @@ extension TVStore {
     ) async throws {
         var addMs = 0, persistMs = 0
         if !batch.isEmpty {
-            if let lookup = library.rangeLookupOutsideTheModel {
-                let batchPaths = batch.map(\.filePath)
-                let existingByPath = await Task.detached(priority: .utility) {
-                    (try? lookup.catalog.existingScanSongs(sourceID: sourceID, ids: [], filePaths: batchPaths)) ?? []
-                }.value
-                var existingIDByFile: [String: String] = [:]
-                for row in existingByPath {
-                    let key = Self.scanFileIdentity(row)
-                    if existingIDByFile[key] == nil { existingIDByFile[key] = row.id }
+            // 同一个文件换了 id 时,歌单、「我喜欢」和播放记录要先跟到新 id 上;读不出库里的旧 id 就停在这里,
+            // 接着往下写会让收尾的清理把旧 id 当成服务器上没有的歌删掉。
+            guard let scanCatalog else { throw TVScanStoredSongsUnreadable() }
+            let stored = TVScanExistingSongCatalog(sourceID: sourceID, catalog: scanCatalog, inlineSongs: [])
+            let paths = batch.map(\.filePath)
+            let storedIDs = try await Task.detached(priority: .utility) { try stored.storedIDsByFile(filePaths: paths) }.value
+            var replacements: [String: String] = [:]
+            for song in batch {
+                if let old = storedIDs[Self.scanFileIdentity(song)], old != song.id, library.song(id: old) != nil {
+                    replacements[old] = song.id
                 }
-                var replacements: [String: String] = [:]
-                for song in batch {
-                    let key = Self.scanFileIdentity(song)
-                    if let old = existingIDByFile[key], old != song.id, library.song(id: old) != nil {
-                        replacements[old] = song.id
-                    }
-                }
-                applySongIDReplacements(replacements)
             }
+            applySongIDReplacements(replacements)
             // 逐首的派生字段先在后台算好, 主线程上只做合并; addMs 只算合并这一段。
             let prepared = await library.prepareIncomingSongsOffMain(batch)
             let addStartedAt = ProcessInfo.processInfo.systemUptime
@@ -5034,11 +5002,13 @@ extension TVStore {
         defer {
             pendingScanSongs = []
             scanAcceptedSongIDs = []
+            scanCatalog = nil
         }
-        guard await library.settledServerSyncRead() != nil, let existingCatalog = caughtUpCatalog else {
+        guard await library.settledServerSyncRead() != nil, let existingCatalog = library.catalogHost?.mirror.liveCatalog else {
             if !Task.isCancelled { scanner.phase = .failed(PMString("ext.tv.persistence.failed")) }
             return false
         }
+        scanCatalog = existingCatalog
         guard isCurrentScan(source: source, generation: generation) else { return false }
         let retainedEntries = library.locallyRemovedEntries(forSourceID: source.id)
         let retainedFileSegments = retainedEntries.map(\.song).filter(SourceFileDeletionPolicy.isFileSegment)
@@ -5422,9 +5392,11 @@ extension TVStore {
             guard stored[key] != signature else { continue }
             do {
                 let files = try await lister.list(folder).filter { !$0.isDir }
+                // 区分大小写的存储上可能同时有 Album.nfo 和 album.nfo:先认原样的那个,和手机、Mac 写的是同一个。
                 let entry = files.first(where: { $0.name == fileName })
                     ?? files.first(where: { $0.name.caseInsensitiveCompare(fileName) == .orderedSame })
                 if let entry, entry.size > 0, entry.size <= Int64(LibraryInsightNFO.maximumReadBytes) {
+                    // 一个文件夹一个读取池,读完就关:几百张专辑不会同时占着几百条连接。
                     let pool = TVMetadataReaderPool(source: source, credential: credential)
                     var data: Data
                     do {
@@ -5436,6 +5408,7 @@ extension TVStore {
                     await pool.closeAll()
                     if data.starts(with: [0xEF, 0xBB, 0xBF]) { data = data.dropFirst(3) }
                     readFiles += 1
+                    // 读的这一会儿扫描被取消了:不合并,也不记签名,下次再读。
                     guard fence() else { completedTraversal = false; break }
                     if let text = String(data: data, encoding: .utf8),
                        let marks = LibraryFolderMarksNFO.read(text) {
@@ -5446,6 +5419,7 @@ extension TVStore {
                 }
                 updates[key] = signature
             } catch {
+                // 读不了(网络断了、文件太大):签名不记,下次扫描再读。
                 continue
             }
         }
@@ -6909,15 +6883,10 @@ extension TVStore {
             return
         }
         endMedley()
-        install(TVQueueInstallation(
-            queue: [song.id],
-            canonicalQueue: [song.id],
-            queueCanonicalIndices: [0],
-            queueIndex: 0,
-            continuation: nil
-        ))
+        install(.single(song.id))
+        // 先登记再开播:曲库的先后还没列好时,开播那一步不能当成「队列只有这一首」去找相似歌曲。
+        scheduleQueueAround(song.id)
         startPlaying(song)
-        scheduleQueueAround(song)
     }
 
     /// 播放媒体服务器实时搜索到的未入库曲目：直接流式起播，并把本次结果作为临时播放队列。
@@ -7065,6 +7034,7 @@ extension TVStore {
             skipQuotaExhaustedSource()
             return
         }
+        if waitsForQueueAround(then: { $0.next(isManualSkip: isManualSkip) }) { return }
         let skippedInfo: (id: String, listened: Double, duration: Double)? =
             (isManualSkip && shuffleEnabled && queue.indices.contains(queueIndex))
             ? (queue[queueIndex], PlayHistoryStore.shared.activeListenedSeconds(for: queue[queueIndex]) ?? currentTime, duration)
@@ -7171,13 +7141,13 @@ extension TVStore {
             isMedley: isMedleyActive,
             isLiveRadio: isLiveRadio,
             hasUpcomingSongs: hasNextQueueSong,
-            hasPendingRequestSongs: queueContinuation != nil,
+            hasPendingRequestSongs: queueContinuation != nil || isQueueAroundPending,
             shuffleExtendsFromLibrary: false
         )
     }
 
     /// 队列只剩正在播的这首时, 在后台按最后几首找相似歌曲接到队尾。
-    private func scheduleAutoContinuationIfNeeded() {
+    func scheduleAutoContinuationIfNeeded() {
         guard autoContinuationTask == nil,
               let lastID = queue.last,
               autoContinuationDeadEndSongID != lastID,
@@ -7823,7 +7793,7 @@ extension TVStore {
         queueIndex = installation.queueIndex
         setQueueContinuation(installation.continuation)
         if let continuation = installation.continuation {
-            plog("🎬 TV large queue request \(continuation.requestedIDs.count) installed as window of \(queue.count)")
+            plog("🎬 TV large queue request \(continuation.requestedCount) installed as window of \(queue.count)")
         }
     }
 

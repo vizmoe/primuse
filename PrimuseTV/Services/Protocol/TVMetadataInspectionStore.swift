@@ -72,19 +72,22 @@ private final class TVMetadataInspectionSQLiteIndex {
         return String(cString: ptr)
     }
 
+    /// 几行一起写成才算:写不成就还是旧的指纹,下次启动照 JSON 重建。只写进指纹的话,旧的条数会被当真。
     func setMeta(_ pairs: [(String, String)]) {
-        guard let db, !pairs.isEmpty else { return }
+        guard let db, !pairs.isEmpty, sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { return }
         var stmt: OpaquePointer?
-        defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO tvInspectionMeta (key, value) VALUES (?, ?)", -1, &stmt, nil) == SQLITE_OK else {
-            return
-        }
-        for (key, value) in pairs {
+        var isWritten = sqlite3_prepare_v2(
+            db, "INSERT OR REPLACE INTO tvInspectionMeta (key, value) VALUES (?, ?)", -1, &stmt, nil) == SQLITE_OK
+        for (key, value) in pairs where isWritten {
             sqlite3_reset(stmt)
             sqlite3_clear_bindings(stmt)
             sqlite3_bind_text(stmt, 1, key, -1, inspectionSQLiteTransient)
             sqlite3_bind_text(stmt, 2, value, -1, inspectionSQLiteTransient)
-            _ = sqlite3_step(stmt)
+            isWritten = sqlite3_step(stmt) == SQLITE_DONE
+        }
+        sqlite3_finalize(stmt)
+        if !isWritten || sqlite3_exec(db, "COMMIT", nil, nil, nil) != SQLITE_OK {
+            sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
         }
     }
 
@@ -211,7 +214,11 @@ private final class TVMetadataInspectionSQLiteIndex {
             }
             let encoder = JSONEncoder()
             var isFirst = true
-            while sqlite3_step(stmt) == SQLITE_ROW {
+            while true {
+                let step = sqlite3_step(stmt)
+                if step == SQLITE_DONE { break }
+                // 读到一半出错:写出去的只有半份,不能拿它换掉原来的整份。
+                guard step == SQLITE_ROW else { throw CocoaError(.fileReadUnknown) }
                 autoreleasepool {
                     guard let keyPtr = sqlite3_column_text(stmt, 0) else { return }
                     let key = String(cString: keyPtr)

@@ -9,7 +9,10 @@ extension CarPlaySceneDelegate {
     /// array. Uses a generation/cancellation token + `queueRequestToken` + connection guard so a
     /// slow folder load can never hijack playback after the user selects another track, leaves
     /// the folder, or disconnects CarPlay.
-    func playFolder(nodeID: LibraryFolderNodeID, title: String, shuffled: Bool = false) {
+    ///
+    /// `song`:从列表里点的这一首放起,只排它所在的这一层(列表上列的就是这一层);不给就是「播放全部」,连同子文件夹。
+    func playFolder(nodeID: LibraryFolderNodeID, title: String, shuffled: Bool = false, startingAt song: Song? = nil) {
+        guard song?.isPlayable != false else { return presentPlayFailureAlert(songTitle: title) }
         let library = AppServices.shared.musicLibrary
         let player = AppServices.shared.playerService
         let coordinator = CarPlayFolderPlaybackCoordinator.shared
@@ -20,9 +23,9 @@ extension CarPlaySceneDelegate {
 
         let task = Task { @MainActor [weak self] in
             defer { coordinator.finishIfCurrent(requestGeneration) }
-            guard let ids = await CarPlayFolderLibrary.shared.catalogSongIDs(in: nodeID, library: library) else {
-                return
-            }
+            let ids = await CarPlayFolderLibrary.shared.catalogSongIDs(
+                in: nodeID, scope: song == nil ? .descendants : .direct, library: library
+            )
             guard let self,
                   !Task.isCancelled,
                   coordinator.isCurrent(requestGeneration),
@@ -31,8 +34,15 @@ extension CarPlaySceneDelegate {
                   player.queueRequestToken == expectedQueueToken else {
                 return
             }
-            guard !ids.isEmpty else {
+            guard let ids, !ids.isEmpty else {
                 self.presentPlayFailureAlert(songTitle: title)
+                return
+            }
+            if let song {
+                let queue = CarPlayFolderLibrary.levelQueue(ids, startingAt: song.id)
+                self.presentPlayback(failureTitle: title) { player in
+                    await player.play(queueIDs: queue.ids, startingAt: queue.index, startsAtChosenSong: true, caller: "CarPlay")
+                }
                 return
             }
             let spokenWordIDs = library.spokenWordSongIDs
@@ -50,6 +60,18 @@ extension CarPlaySceneDelegate {
             }
         }
         coordinator.attach(task, generation: requestGeneration)
+    }
+
+    /// 文件夹列表里的一首歌,点了从它放起,整层文件夹排队(`levelQueue`)。
+    func folderSongItem(_ song: Song, ordinal: Int, nodeID: LibraryFolderNodeID, loadsArtwork: Bool) -> CPListItem {
+        let item = songItem(song, ordinal: ordinal, queueProvider: { ([song], 0) }, loadsArtwork: loadsArtwork)
+        item.handler = { [weak self] _, completion in
+            Task { @MainActor in
+                self?.playFolder(nodeID: nodeID, title: song.title, startingAt: song)
+                completion()
+            }
+        }
+        return item
     }
 
     /// Cancels an in-flight folder playback load when the user pops out of a folder browser template.

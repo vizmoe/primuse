@@ -44,7 +44,7 @@ extension TVSourceScanner {
         let libraries = try await client.libraries().filter { $0.mediaType != .other && !excluded.contains($0.id) }
         let hints = audiobookEventHints[source.id] ?? []
         let unread = AudiobookshelfUnreadBooks(sourceID: source.id)
-        let existingCount = existing.songCount()
+        let existingCount = try await Task.detached(priority: .utility) { try existing.songCount() }.value
         if !reread, existingCount > 0 {
             let deltaRows = try await Task.detached(priority: .utility) {
                 try existing.audiobookshelfDeltaRows(isCancelled: { Task.isCancelled })
@@ -89,8 +89,8 @@ extension TVSourceScanner {
                     }.value
                     if retainsResultSongs || !upgradedByID.isEmpty {
                         let idsToFetch = retainsResultSongs ? keptIDs : Array(upgradedByID.keys)
-                        let fetched = await Task.detached(priority: .utility) {
-                            existing.songs(ids: idsToFetch)
+                        let fetched = try await Task.detached(priority: .utility) {
+                            try existing.songs(ids: idsToFetch)
                         }.value
                         let fetchedByID = Dictionary(fetched.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                         for id in keptIDs {

@@ -307,7 +307,7 @@ extension TVCatalogLookups {
 private extension TVCatalogLookups.Key {
     var keepsPreviousAnswer: Bool {
         switch self {
-        case .likedAlbums, .likedArtists, .likedAlbumArtists, .albumArtistCount, .musicVideoSongIDs, .musicVideoCount:
+        case .totalMusicDuration, .likedAlbums, .likedArtists, .likedAlbumArtists, .albumArtistCount, .musicVideoSongIDs, .musicVideoCount:
             true
         default:
             false

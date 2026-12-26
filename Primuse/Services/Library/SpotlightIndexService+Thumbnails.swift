@@ -31,6 +31,8 @@ extension SpotlightIndexService {
             return .attached
         }
         guard pass == .generating else { return .deferred }
+        // A cover that cannot be decoded stays without a thumbnail until it
+        // changes; retrying it every run would only repeat the failure.
         if let data = makeThumbnail(for: cover, at: url) {
             attrs.thumbnailData = data
         }
