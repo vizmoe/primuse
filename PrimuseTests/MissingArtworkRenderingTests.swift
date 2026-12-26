@@ -625,7 +625,7 @@ final class MissingArtworkRenderingTests: XCTestCase {
             }
         }
         #if !os(tvOS)
-        for name in ["HomeFilterPaper", "MascotJump", "MascotListen", "AppIconPreview", "AppIconMascotPreview"] {
+        for name in ["HomeFilterPaper", "MascotJump", "MascotListen"] {
             #if os(macOS)
             XCTAssertNotNil(NSImage(named: name), "Missing macOS image asset \(name)")
             #else
@@ -633,5 +633,27 @@ final class MissingArtworkRenderingTests: XCTestCase {
             #endif
         }
         #endif
+        let iconPreviews = [
+            "AppIconPreview",
+            "AppIconMascotPreview",
+            "AppIcon12Preview",
+            "AppIcon15Preview",
+            "AppIcon19Preview",
+            "AppIcon20Preview",
+            "AppIcon22Preview",
+            "AppIcon23Preview",
+            "AppIconGroovePreview",
+        ]
+        for name in iconPreviews {
+            #if os(macOS)
+            let image = try XCTUnwrap(NSImage(named: name), "Missing macOS image asset \(name)")
+            let cg = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil), "Failed to decode \(name)")
+            #else
+            let image = try XCTUnwrap(UIImage(named: name), "Missing image asset \(name)")
+            let cg = try XCTUnwrap(image.cgImage, "Failed to decode \(name)")
+            #endif
+            XCTAssertEqual(cg.width, 512, "\(name) must stay 512px wide for full-screen default covers")
+            XCTAssertEqual(cg.height, 512, "\(name) must stay 512px tall for full-screen default covers")
+        }
     }
 }

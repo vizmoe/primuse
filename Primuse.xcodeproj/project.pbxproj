@@ -21376,7 +21376,6 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_ENTITLEMENTS = Config/Primuse.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				DEPLOYMENT_POSTPROCESSING = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"Frameworks/FFmpeg\"",
@@ -21388,7 +21387,6 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.welape.yuanyin;
 				SDKROOT = iphoneos;
-				STRIP_INSTALLED_PRODUCT = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_OBJC_BRIDGING_HEADER = "Primuse/Primuse-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -21428,7 +21426,6 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
 				CODE_SIGN_ENTITLEMENTS = Config/PrimuseTV.entitlements;
-				DEPLOYMENT_POSTPROCESSING = YES;
 				"EXCLUDED_ARCHS[sdk=appletvsimulator*]" = x86_64;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
@@ -21441,7 +21438,6 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.welape.yuanyin;
 				SDKROOT = appletvos;
-				STRIP_INSTALLED_PRODUCT = YES;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_OBJC_BRIDGING_HEADER = "PrimuseTV/PrimuseTV-Bridging-Header.h";
@@ -21454,7 +21450,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Config/PrimuseTopShelf.entitlements;
-				DEPLOYMENT_POSTPROCESSING = YES;
 				INFOPLIST_FILE = "Config/PrimuseTopShelf-Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -21464,7 +21459,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.welape.yuanyin.topshelf;
 				SDKROOT = appletvos;
 				SKIP_INSTALL = YES;
-				STRIP_INSTALLED_PRODUCT = YES;
 				TARGETED_DEVICE_FAMILY = 3;
 				TVOS_DEPLOYMENT_TARGET = 17.0;
 			};
@@ -21475,7 +21469,6 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Config/PrimuseWatchWidgets.entitlements;
-				DEPLOYMENT_POSTPROCESSING = YES;
 				INFOPLIST_FILE = PrimuseWatchWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -21485,7 +21478,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.welape.yuanyin.watchkitapp.widgets;
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
-				STRIP_INSTALLED_PRODUCT = YES;
 				TARGETED_DEVICE_FAMILY = 4;
 			};
 			name = Release;
@@ -21531,7 +21523,6 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Config/PrimuseWidgetExtension.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "Config/PrimuseWidgetExtension-macOS.entitlements";
-				DEPLOYMENT_POSTPROCESSING = YES;
 				INFOPLIST_FILE = PrimuseWidgetExtension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -21542,7 +21533,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.welape.yuanyin.widget;
 				SDKROOT = auto;
 				SKIP_INSTALL = YES;
-				STRIP_INSTALLED_PRODUCT = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
@@ -21575,7 +21565,6 @@
 				CODE_SIGN_IDENTITY = "";
 				CURRENT_PROJECT_VERSION = "$(inherited)";
 				DEFINES_MODULE = YES;
-				DEPLOYMENT_POSTPROCESSING = YES;
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
 				DYLIB_INSTALL_NAME_BASE = "@rpath";
@@ -21590,12 +21579,11 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.welape.yuanyin.kit;
 				SDKROOT = auto;
 				SKIP_INSTALL = YES;
-				STRIP_INSTALLED_PRODUCT = YES;
-				STRIP_STYLE = "non-global";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator appletvos appletvsimulator macosx";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				TARGETED_DEVICE_FAMILY = "1,2,3";
 				VERSIONING_SYSTEM = "apple-generic";
 			};
@@ -21609,7 +21597,6 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Config/PrimuseMac.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
-				DEPLOYMENT_POSTPROCESSING = YES;
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"\"Frameworks/FFmpeg\"",
@@ -21622,7 +21609,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.welape.yuanyin;
 				PRODUCT_NAME = Primuse;
 				SDKROOT = macosx;
-				STRIP_INSTALLED_PRODUCT = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_OBJC_BRIDGING_HEADER = "Primuse/Primuse-Bridging-Header.h";
 			};
@@ -21724,7 +21710,6 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Config/PrimuseKaraokeModelDownloader.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "Config/PrimuseKaraokeModelDownloader-macOS.entitlements";
-				DEPLOYMENT_POSTPROCESSING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				"GENERATE_INFOPLIST_FILE[sdk=macosx*]" = NO;
 				INFOPLIST_FILE = PrimuseKaraokeModelDownloader/Info.plist;
@@ -21739,7 +21724,6 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.welape.yuanyin.karaokemodel;
 				SDKROOT = auto;
 				SKIP_INSTALL = YES;
-				STRIP_INSTALLED_PRODUCT = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator appletvos appletvsimulator macosx";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
@@ -21958,6 +21942,7 @@
 				STRINGS_FILE_OUTPUT_ENCODING = "UTF-8";
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-Osize";
+				"SWIFT_OPTIMIZATION_LEVEL[sdk=appletv*]" = "-O";
 				SWIFT_VERSION = 6.0;
 				TVOS_DEPLOYMENT_TARGET = 17.0;
 				WATCHOS_DEPLOYMENT_TARGET = 10.0;
@@ -22046,13 +22031,11 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Config/PrimuseWatchApp.entitlements;
-				DEPLOYMENT_POSTPROCESSING = YES;
 				"EXCLUDED_SOURCE_FILE_NAMES[sdk=watchsimulator*]" = "*.xcassets";
 				INFOPLIST_FILE = PrimuseWatch/Info.plist;
 				PRODUCT_BUNDLE_IDENTIFIER = com.welape.yuanyin.watchkitapp;
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
-				STRIP_INSTALLED_PRODUCT = YES;
 				SUPPORTS_MACCATALYST = NO;
 				TARGETED_DEVICE_FAMILY = 4;
 			};

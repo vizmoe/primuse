@@ -77,10 +77,8 @@ EXACT_ICONS = [
 
 CATALOG_ORDER = [icon[1] for icon in EXACT_ICONS]
 
-# In-app alternate previews render at 60–100 pt (256 px is >2x crisp even at @3x);
-# primary AppIconPreview stays 512 px because macOS .icns export draws from it.
-PRIMARY_PREVIEW_SIDE = 512
-ALTERNATE_PREVIEW_SIDE = 256
+# In-app previews render at 60–100 pt (and 512 pt@2x for the macOS Dock icon).
+PREVIEW_SIDE = 512
 
 
 def save_direct_ios_assets(
@@ -114,8 +112,7 @@ def save_direct_ios_assets(
     tinted_icon.save(iconset / f"{icon_name}-tinted.png", optimize=True)
 
     preview = IOS_ASSETS / f"{preview_name}.imageset"
-    side = PRIMARY_PREVIEW_SIDE if preview_name == "AppIconPreview" else ALTERNATE_PREVIEW_SIDE
-    preview_size = (side, side)
+    preview_size = (PREVIEW_SIDE, PREVIEW_SIDE)
     any_icon.resize(preview_size, Image.Resampling.LANCZOS).save(preview / f"{preview_name}.png", optimize=True)
     dark_icon.resize(preview_size, Image.Resampling.LANCZOS).save(preview / f"{preview_name}-dark.png", optimize=True)
     return any_icon, dark_icon
