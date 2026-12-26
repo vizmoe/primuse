@@ -448,7 +448,7 @@ struct MacHomeView: View {
         HomeLoadingSkeletonPolicy.sections(
             in: MacHomeSectionLayout.decodeOrder(sectionOrderRawValue),
             isShown: showsInSkeleton,
-            estimatedHeight: { Double(Self.skeletonHeight(for: $0)) },
+            estimatedHeight: { Double(Self.skeletonHeight(for: $0, artistStyle: artistStyle)) },
             spacing: Double(PMSpace.xxl),
             availableHeight: Self.skeletonBudget
         )
@@ -481,7 +481,7 @@ struct MacHomeView: View {
     private static let skeletonHeaderHeight: CGFloat = 18 + PMSpace.m
 
     /// 各块骨架的高度,和下面画出来的一致,也用来估一屏画到第几块。
-    private static func skeletonHeight(for section: MacHomeSection) -> CGFloat {
+    private static func skeletonHeight(for section: MacHomeSection, artistStyle: HomeArtistStyle = .default) -> CGFloat {
         switch section {
         case .continueSpaces: skeletonHeaderHeight + 72
         case .overview: 188
@@ -492,7 +492,7 @@ struct MacHomeView: View {
         case .recentlyPlayed: skeletonHeaderHeight + 52 * 2 + PMSpace.m
         case .radio: skeletonHeaderHeight + 126
         case .books, .podcasts: skeletonHeaderHeight + 186
-        case .topArtists: skeletonHeaderHeight + 132
+        case .topArtists: skeletonHeaderHeight + (artistStyle == .portraitCard ? 186 : 132)
         }
     }
 
@@ -634,7 +634,8 @@ struct MacHomeView: View {
                     .frame(height: 126, alignment: .top)
                 }
             }
-        case .books, .podcasts:
+        case .books, .podcasts,
+             .topArtists where artistStyle == .portraitCard:
             skeletonSectionBody {
                 skeletonRow(spacing: PMSpace.m16) {
                     VStack(alignment: .leading, spacing: PMSpace.s8) {
@@ -1021,14 +1022,14 @@ struct MacHomeView: View {
             PMScrollingButton {
                 toggleRadio(station)
             } label: {
-                Image(systemName: isActive ? "pause.fill" : "play.fill")
+                Image(systemName: PlaybackGlyph.button(isPlaying: isActive, isLive: true))
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 34, height: 34)
                     .background(PMColor.brand, in: Circle())
             }
-            .pmScrollingHelp(Text(isActive ? "pause" : "play"))
-            .accessibilityLabel(Text(isActive ? "pause" : "play"))
+            .pmScrollingHelp(Text(isActive ? "radio_stop" : "play"))
+            .accessibilityLabel(Text(isActive ? "radio_stop" : "play"))
         }
         .padding(PMSpace.m14)
         .pmCard(cornerRadius: PMRadius.l14, overOpaqueBackground: true)
@@ -1456,42 +1457,13 @@ struct MacHomeView: View {
                           subtitle: "home_artists_subtitle",
                           destination: .artists)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: PMSpace.l) {
-                    ForEach(model.snapshot.artists.prefix(14)) { @Sendable artist in LazyItemCell {
-                        MacHomeDetailLink(artist: artist) {
-                            artistChip(artist)
-                        }
-                    } }
-                }
-                .padding(.horizontal, 2)
-            }
-            // 系统"总是显示滚动条"设置下 showsIndicators 不生效, 直接在底层
-            // NSScrollView 上强制隐藏横向滚动条。
-            .pmForceHideScrollers()
-            // 鼠标按住可拖动滚动 — SwiftUI 横向 ScrollView 默认只响应触控板/滚轮,
-            // 这个 modifier 在底层 NSScrollView 上加 pan gesture, 鼠标拖也能滚。
-            .pmEnableHorizontalDragScroll()
+            MacHomeArtistsRow(artists: model.snapshot.artists.prefix(MacHomeDashboardSnapshot.shownArtists), style: artistStyle)
         }
     }
 
-    private func artistChip(_ artist: Artist) -> some View {
-        VStack(spacing: 8) {
-            ArtistArtworkView(
-                artist: artist,
-                size: 92,
-                cornerRadius: 46
-            )
-            .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
-            Text(artist.name)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(PMColor.text)
-                .lineLimit(1)
-            Text("\(artist.songCount)")
-                .font(.system(size: 10.5))
-                .foregroundStyle(PMColor.textFaint)
-        }
-        .frame(width: 100)
+    /// 艺术家画成圆形头像还是人像卡片,和 iPhone、iPad 的首页同一个选项。
+    private var artistStyle: HomeArtistStyle {
+        HomeConfigurationDecodeCache.sectionLayout(homeSectionLayoutRawValue).artistStyle
     }
 
     // MARK: - Section header
@@ -1926,7 +1898,7 @@ private struct MacHomePipelineSection: View {
                  isActive: hasContent || scraperService.isScraping)
             connector(isActive: player.currentSong != nil)
             node("play.fill", "home_pipeline_listen",
-                 statusText: player.currentSong?.title ?? Lz("Not Playing"),
+                 statusText: player.currentSong.map { _ in player.nowPlayingItemText.title } ?? Lz("Not Playing"),
                  isActive: player.currentSong != nil)
         }
         .padding(.horizontal, 22)
@@ -2107,11 +2079,11 @@ private struct MacHomeBooksStrip: View {
                         .strokeBorder(isPlaying ? tint : .clear, lineWidth: 1.5)
                 }
                 MacBookProgressBar(fraction: book.fractionComplete, tint: tint)
-                Text(verbatim: book.title)
+                Text(verbatim: SpokenWordBookSupport.title(of: book))
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(PMColor.text)
                     .lineLimit(1)
-                Text(verbatim: MacHomeBookText.detail(book))
+                Text(verbatim: MacHomeBookText.detail(book, library: player.library, player: player))
                     .font(.system(size: 11))
                     .foregroundStyle(PMColor.textFaint)
                     .lineLimit(1)
@@ -2143,12 +2115,12 @@ struct MacBookProgressBar: View {
     }
 }
 
-enum MacHomeBookText {
+@MainActor enum MacHomeBookText {
     /// 书的第二行: 在听的那一章 (多章时) + 还剩多久。
-    static func detail(_ book: SpokenWordBook) -> String {
+    static func detail(_ book: SpokenWordBook, library: MusicLibrary?, player: AudioPlayerService? = nil) -> String {
         var parts: [String] = []
         if book.chapterCount > 1, let item = book.resumeItem {
-            parts.append(item.title)
+            parts.append(SpokenWordBookSupport.chapterTitle(of: item, in: book, library: library, player: player))
         }
         if let remaining = book.remainingDuration, remaining > 0 {
             parts.append(String(
@@ -2156,7 +2128,7 @@ enum MacHomeBookText {
                 ChapterTimeFormatter.string(from: remaining)
             ))
         }
-        if parts.isEmpty, let author = book.author {
+        if parts.isEmpty, let author = SpokenWordBookSupport.names(of: book).author {
             parts.append(author)
         }
         return parts.joined(separator: " · ")

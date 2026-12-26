@@ -104,7 +104,7 @@ final class WatchPlayerStore: NSObject, WCSessionDelegate {
     /// 上次写给 Complication 的曲目与播放状态 ── 表盘跟歌词无关, 进度圈自己走。
     /// 缓存它, 仅当其中任一字段变化时才 write + reload timeline, 避免播放有歌词的歌
     /// 时每隔几秒的歌词行推送都触发一次 reload, 耗尽 watchOS 每日刷新预算。
-    @ObservationIgnored private var lastComplicationKey: ComplicationKey?
+    @ObservationIgnored private var lastComplicationKey: WatchComplicationRefreshPolicy.Key?
     /// 上次写给表盘的「这首从哪一刻开始放」(播放中) 或「停在第几秒」(暂停)。
     /// 表盘的进度圈自己走, 只有拖了进度、偏差超过几秒才需要重写。
     @ObservationIgnored private var lastComplicationPosition: TimeInterval?
@@ -518,7 +518,7 @@ extension WatchPlayerStore {
             "offersPlaybackModes": true, "playbackMode": offlinePlayer.mode.rawValue,
             "allowsShuffle": offlinePlayer.queue.count > 1,
             "outputName": output?.portName ?? "Apple Watch",
-            "outputKind": output?.portType == .builtInSpeaker ? "watch" : "bluetooth",
+            "outputKind": WatchOfflineOutputRoute.kind(portType: output?.portType),
             "accentR": 0.078, "accentG": 0.490, "accentB": 0.541,
         ])
         let currentCoverIdentity = offlinePlayer.cover.map(ObjectIdentifier.init)
@@ -652,7 +652,10 @@ extension WatchPlayerStore {
             defer { self.stateDelivery.finish() }
             if !checked, !self.updatesPlaybackInterface, !self.isOfflinePlayback, let session = self.session,
                snap.currentTimeAnchor > (self.latestPhoneState?.snapshot.currentTimeAnchor ?? SharedNowPlayingState.lastPhoneAnchor),
-               self.delayedPlayback.replaceIfStale(snap, session: session, receive: { [weak self] in
+               self.delayedPlayback.replaceIfStale(snap, session: session, beginDeliveryHold: { [stateDelivery] in
+                   stateDelivery.begin(holdingProcess: true, timeout: .seconds(5))
+                   return { stateDelivery.finish() }
+               }, receive: { [weak self] in
                    self?.receivePhoneState($0, checked: true)
                }) { return }
             self.applyContext(snap, cover: cover)
@@ -827,7 +830,7 @@ extension WatchPlayerStore {
     }
 
     private func publishComplicationIfNeeded(_ snap: ContextSnapshot, isOffline: Bool, isPlaying: Bool, currentTime: TimeInterval) {
-        let complicationKey = ComplicationKey(
+        let complicationKey = WatchComplicationRefreshPolicy.Key(
             songID: snap.songID, title: snap.title, artist: snap.artist,
             isPlaying: isPlaying, isLiveStream: snap.isLiveStream,
             durationSeconds: Int(exactly: snap.duration.rounded()) ?? 0,
@@ -835,11 +838,15 @@ extension WatchPlayerStore {
         )
         let now = Date().timeIntervalSince1970
         let elapsed = isOffline ? currentTime : snap.elapsed(at: now, playing: isPlaying, position: currentTime)
-        let position = isPlaying ? now - elapsed / snap.playbackRate : elapsed
-        let positionJumped = lastComplicationPosition.map { abs($0 - position) > 3 } ?? true
-        guard complicationKey != lastComplicationKey || positionJumped || pendingComplicationCover != nil else { return }
+        let decision = WatchComplicationRefreshPolicy.evaluate(
+            key: complicationKey, lastKey: lastComplicationKey, lastPosition: lastComplicationPosition,
+            hasPendingCover: pendingComplicationCover != nil, isLiveStream: snap.isLiveStream,
+            isLoading: snap.isLoading, isPlaying: isPlaying, duration: snap.duration,
+            elapsed: elapsed, playbackRate: snap.playbackRate, now: now
+        )
+        guard decision.shouldPublish else { return }
         lastComplicationKey = complicationKey
-        lastComplicationPosition = position
+        lastComplicationPosition = decision.nextPosition
         let coverToWrite = pendingComplicationCover
         pendingComplicationCover = nil
         let previous = complicationTask
@@ -867,25 +874,13 @@ extension WatchPlayerStore {
         }
     }
 
-    /// Complication 关心的字段 ── 用来去重重复推送, 只有它变了才刷新表盘。
-    private struct ComplicationKey: Equatable {
-        let songID: String
-        let title: String
-        let artist: String
-        let isPlaying: Bool
-        let isLiveStream: Bool
-        let durationSeconds: Int
-        let rateThousandths: Int
-    }
-
     /// 相对亮度超过 0.6 就算浅色 (sRGB 近似, 够用来挑图标颜色)。
-    static func isLight(r: Double, g: Double, b: Double) -> Bool {
-        0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6
-    }
+    static func isLight(r: Double, g: Double, b: Double) -> Bool { 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.6 }
 
     /// 声音输出到哪的图标。AirPods 一类按系统给的设备名再细分。
     var outputSymbol: String {
         let name = outputName.lowercased()
+        let isSpeaker = ["speaker", "soundbar", "soundlink", "音箱", "音响", "音響", "喇叭", "回音壁"].contains(where: name.contains)
         switch outputKind {
         case "iphone": return "iphone"
         case "watch": return "applewatch"
@@ -895,8 +890,10 @@ extension WatchPlayerStore {
             if name.contains("airpods pro") { return "airpodspro" }
             if name.contains("airpods") { return "airpods" }
             if name.contains("beats") { return "beats.headphones" }
-            return "headphones"
-        case "airplay": return name.contains("homepod") ? "homepod.fill" : "airplayaudio"
+            return isSpeaker ? "hifispeaker.fill" : "headphones"
+        case "airplay":
+            if name.contains("homepod") { return "homepod.fill" }
+            return (name.contains("apple tv") || name.contains("appletv")) ? "appletv.fill" : (isSpeaker ? "hifispeaker.fill" : "airplayaudio")
         case "car": return "car.fill"
         case "display": return "tv"
         case "cast": return "tv.and.hifispeaker.fill"
@@ -905,10 +902,7 @@ extension WatchPlayerStore {
     }
 
     /// iPhone 自己的扬声器显示成「iPhone」, 其余用系统给的设备名。
-    var outputDisplayName: String {
-        if outputKind == "iphone" || outputName.isEmpty { return "iPhone" }
-        return outputName
-    }
+    var outputDisplayName: String { (outputKind == "iphone" || outputName.isEmpty) ? "iPhone" : outputName }
 }
 
 #if DEBUG

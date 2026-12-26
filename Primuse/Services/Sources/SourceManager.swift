@@ -3721,6 +3721,7 @@ final class SourceManager {
     /// 曲库目录此刻可读时的读接口(P2d);nil 时照旧用 `songsProvider` 的整库数组。
     /// 由 `AppServices` 接上 `MusicLibrary.catalogHost`。
     @ObservationIgnored var catalogReaderProvider: @MainActor () -> LibraryCatalogReader? = { nil }
+    @ObservationIgnored var catalogCatchUp: @MainActor () async -> Void = {}
     /// `songsProvider` 此刻给的是不是整座曲库(歌曲模型在内存里)。不是的时候它是空的,不能拿它当
     /// 「还有哪些歌在用这些文件」的依据。由 `AppServices` 接上 `MusicLibrary.isReady`。
     @ObservationIgnored var librarySongsAreLoaded: @MainActor () -> Bool = { true }
@@ -3783,6 +3784,8 @@ final class SourceManager {
     /// 这个源此刻有扫描在跑(应用层接上)。自适应线路重探不碰它: 重探会换掉扫描正在用的连接, 在途请求跟着被取消。
     @ObservationIgnored var catalogScanIsActive: ((String) -> Bool)?
     @ObservationIgnored var drimeParentLookup: DrimeSource.ParentLookup?
+    /// 服务器替哪首歌找相似歌曲,正在问的那几份(见 `SourceManager+SimilarSongs`)。
+    @ObservationIgnored var similarSongRequests = ServerSimilarSongsRequest.board()
     // crash-pattern: allow library-array-property bounded by user-pinned offline playlist songs
     @ObservationIgnored private var automaticPlaylistPinnedSongsByID: [String: Song] = [:]
     private var backgroundAudioCacheTasks: [String: BackgroundAudioCacheTaskRecord] = [:]
@@ -5090,7 +5093,7 @@ extension SourceManager {
                 checks.append(diagnosticCheck(
                     for: error,
                     source: source,
-                    title: source.type.displayName
+                    title: source.type.displayName, isFolderListing: true
                 ))
                 if OperationCancellationPolicy.isCancellation(error) {
                     return SourceDiagnosticReport(
@@ -5132,7 +5135,7 @@ extension SourceManager {
                 ))
             } catch {
                 retireDiagnosticConnector(connector, sourceID: source.id, disconnect: false)
-                checks.append(diagnosticCheck(for: error, source: source, title: String(localized: "source_diag_directory_title")))
+                checks.append(diagnosticCheck(for: error, source: source, title: String(localized: "source_diag_directory_title"), isFolderListing: true))
                 return SourceDiagnosticReport(
                     source: source,
                     startedAt: startedAt,
@@ -5421,11 +5424,11 @@ extension SourceManager {
     }
 
     private func diagnosticCheck(
-        for error: Error, source: MusicSource, title: String, routeKind: SourceConnectionCandidateKind? = nil
+        for error: Error, source: MusicSource, title: String, routeKind: SourceConnectionCandidateKind? = nil, isFolderListing: Bool = false
     ) -> SourceDiagnosticCheck {
         let advice = Self.palveniConnectDiagnosticAdvice(for: error, source: source, routeKind: routeKind)
             ?? Self.advice(for: error, source: source)
-        return SourceDiagnosticCheck(status: .failed, title: title, message: advice.message, suggestion: advice.suggestion)
+        return SourceDiagnosticCheck(status: .failed, title: title, message: advice.message, suggestion: advice.suggestion, error: error, isFolderListing: isFolderListing)
     }
 
     static func advice(for error: Error, source: MusicSource) -> SourceDiagnosticAdvice {
@@ -7194,11 +7197,9 @@ extension SourceManager {
             scheduleValidation: scheduleConnectorValidation
         )
         for sourceID in sourceIDs {
-            NotificationCenter.default.post(
-                name: .primuseSourceSecurityScopeWillChange,
-                object: nil,
-                userInfo: ["sourceID": sourceID]
-            )
+            SourceLoginSessionStore.removePersistedSessions(forSourceID: sourceID)
+            Task { await SourceLoginSessionStore.shared.forgetSource(sourceID) }
+            NotificationCenter.default.post(name: .primuseSourceSecurityScopeWillChange, object: nil, userInfo: ["sourceID": sourceID])
             let nextGeneration = (audioCacheScopeGenerationBySourceID[sourceID] ?? 0) &+ 1
             audioCacheScopeGenerationBySourceID[sourceID] = nextGeneration
             validatedAudioCacheSourceIDs.remove(sourceID)
@@ -8610,7 +8611,7 @@ extension SourceManager {
     func offlinePlayableAlbumIDs(in library: MusicLibrary, localSourceIDs: Set<String>) async -> Set<String>? {
         guard let reader = PlaybackCatalogAccess.reader(for: library) else { return nil }
         do {
-            let rowids = try await reader.rowList(kinds: Set(LibraryCatalogContentKind.allCases), visibility: .visible).rowids
+            let rowids = try await reader.rowList(kinds: LibraryCatalogContentKind.libraryKinds, visibility: .visible).rowids
             var albumIDs = Set<String>()
             var start = 0
             while start < rowids.count {
@@ -9035,8 +9036,8 @@ extension SourceManager {
         }
     }
 
-    /// 同一个源再点一次「整源缓存」按替换处理: UI (`SourcesView.startCaching`)
-    /// 直接丢掉上一轮的 run, 记账也必须跟上。`KeyedRunRegistry.register`
+    /// 同一个源已经在下时再调一次按替换处理。界面不走这条: `SourceOfflineDownloadFlow.start`
+    /// 遇到这个源在下就不开第二轮, 替换留给别的调用方。`KeyedRunRegistry.register`
     /// 只换登记、不取消旧 run, 所以这里显式取消并等旧那一轮退出 ——
     /// 否则旧 run 脱离 `sourceAvailabilityDidChange` 的取消范围, 关掉源之后
     /// 还在继续下载。等待放在新 run 的 task 里做, 新登记先落下去, 这样
@@ -10595,7 +10596,7 @@ extension SourceManager {
         guard !Task.isCancelled else { return CompanionAssetOutcome() }
         switch item {
         case .cover(let songs):
-            return CompanionAssetOutcome(savedCover: await downloadCompanionCover(songs))
+            return CompanionAssetOutcome(savedCover: await MissingCoverRequest.$isExplicit.withValue(true) { await downloadCompanionCover(songs) })
         case .collection(let artwork):
             return CompanionAssetOutcome(savedCover: await downloadCompanionCollectionArtwork(artwork))
         case .lyrics(let song):
@@ -12452,33 +12453,28 @@ extension SourceManager {
         let observedIDs = Set(previousSongs.map(\.id)).intersection(offlineAudioObservedSongs.keys)
         for songID in observedIDs { stopObservingOfflineAudioSong(songID) }
         for song in currentSongs where observedIDs.contains(song.id) { observeOfflineAudioSong(song) }
+        let currentByID = Dictionary(currentSongs.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        enqueuePathKeyedCacheReconciliation { _ in
+            previousSongs.compactMap { previous in currentByID[previous.id].map { (previous, $0) } }
+        }
+    }
+
+    func enqueuePathKeyedCacheReconciliation(_ moves: @escaping @MainActor (SourceManager) async -> [SongFileMove]) {
         let pending = pathKeyedReconcileTask
         pathKeyedReconcileTask = Task { @MainActor [weak self] in
             await pending?.value
             guard let self else { return }
-            await self.reconcilePathKeyedCaches(
-                previousSongs: previousSongs,
-                currentSongs: currentSongs
-            )
+            await self.reconcilePathKeyedCaches(await moves(self))
         }
     }
 
-    private func reconcilePathKeyedCaches(
-        previousSongs: [Song],
-        currentSongs: [Song]
-    ) async {
-        let currentByID = Dictionary(
-            currentSongs.map { ($0.id, $0) },
-            uniquingKeysWith: { _, latest in latest }
-        )
+    private func reconcilePathKeyedCaches(_ moves: [SongFileMove]) async {
         let cachesRoot = FileManager.default.primuseDirectoryURL(for: .cachesDirectory)
         let activeSessionPaths = CloudPlaybackSource.activeSessionPaths()
         var work: [PathKeyedCacheReconciliation] = []
 
-        for previous in previousSongs {
-            guard let current = currentByID[previous.id],
-                  current.sourceID == previous.sourceID,
-                  current.filePath != previous.filePath else { continue }
+        for (previous, current) in moves {
+            guard current.sourceID == previous.sourceID, current.filePath != previous.filePath else { continue }
 
             // 改了位置的源, 旧文件名比对结果不再可信。
             resolvedLegacyAudioCacheNames[previous.sourceID] = nil
@@ -12495,7 +12491,9 @@ extension SourceManager {
             backgroundAudioCacheTasks[previous.id]?.task.cancel()
             backgroundAudioCacheTasks[previous.id] = nil
 
-            let decision = SourceStableCacheTransitionPolicy.decision(
+            // FTP 一类不给版本号，文件名、大小和修改时间都没变就是同一份。
+            let isSameFile = OfflineFileCarryOverPolicy.isSameFile(.init(previous), .init(current))
+            let decision = isSameFile ? .migrate : SourceStableCacheTransitionPolicy.decision(
                 previousPath: previous.filePath,
                 currentPath: current.filePath,
                 previousRevision: previous.revision,
@@ -12573,16 +12571,16 @@ extension SourceManager {
             case .skip:
                 continue
             case .migrate:
-                guard let migratedAudioBytes = outcome.migratedAudioBytes else { continue }
+                // 缓存目录可能已经被系统清掉,下载的那份还在:照样换登记。
+                guard outcome.migratedAudioBytes != nil
+                    || AudioCacheManager.shared.downloadStore.manages(outcome.previousRelativePath) else { continue }
                 await AudioCacheManager.shared.migrateEntry(
-                    from: outcome.previousRelativePath,
-                    to: outcome.currentRelativePath,
-                    byteCount: migratedAudioBytes
-                )
+                    from: outcome.previousRelativePath, to: outcome.currentRelativePath, byteCount: outcome.migratedAudioBytes)
             case .invalidate:
                 await AudioCacheManager.shared.removeEntry(path: outcome.previousRelativePath)
             }
         }
+        for (previous, current) in moves where previous.id != current.id { await refreshOfflineAudioSnapshot(for: current) }
     }
 
     /// 等到迁移批次放开这个目标路径为止。等待上限是这条串行链本身, 中途
@@ -12916,6 +12914,7 @@ extension SourceManager {
     ) {
         guard !sourceIDs.isEmpty else { return }
         removeOfflineAudioSnapshots(forSongIDs: songIDs)
+        carryOfflineFiles(ofRemoved: songs)
         musicVideoCacheDownloads.cancelAll { sourceIDs.contains(Self.sourceID(in: $0, separator: ":")) }
 
         CachedArtworkView.clearMemoryCache()
@@ -15456,58 +15455,6 @@ extension SourceManager {
         releaseAudioCacheLeaseForPlayback(songID: song.id)
     }
 
-    /// 音乐源原生相似歌曲推荐（如 Navidrome / Subsonic `getSimilarSongs2`、Jellyfin / Emby `InstantMix`）。
-    /// 源处于主动离线或已知不可达时直接返回空，不发任何网络请求。
-    func fetchServerSimilarSongs(
-        for seed: Song,
-        in library: MusicLibrary,
-        limit: Int = 48
-    ) async -> [Song] {
-        guard limit > 0, !isSourceOfflineOrUnreachable(seed.sourceID) else { return [] }
-        guard let sources = try? await sourcesProvider(),
-              let source = sources.first(where: { $0.id == seed.sourceID && !$0.isDeleted && $0.isEnabled }),
-              let similarConnector = connector(for: source) as? any ServerSimilarSongsConnector else {
-            return []
-        }
-        guard let remoteIDs = try? await similarConnector.fetchSimilarSongIDs(for: seed.filePath, limit: limit),
-              !remoteIDs.isEmpty, !Task.isCancelled else {
-            return []
-        }
-        let excluded = library.dislikedSongIDs
-        // 在曲库目录里按库内顺序看这个源的可见歌曲,只留服务端给的那几首(找齐就停),不取整源的歌。
-        // 目录还读不了(首次迁移)时没有相似歌曲可给。
-        guard let reader = PlaybackCatalogAccess.reader(for: library) else { return [] }
-        let wanted = Set(remoteIDs)
-        let seedID = seed.id
-        let byServerID: [String: Song]
-        do {
-            byServerID = try await reader.read { catalog in
-                var found: [String: Song] = [:]
-                try catalog.forEachSong(.source(seed.sourceID, includesDisabled: false)) { _, song in
-                    guard song.isPlayable, song.id != seedID, !excluded.contains(song.id),
-                          let key = similarConnector.serverSongID(for: song.filePath),
-                          wanted.contains(key), found[key] == nil else { return true }
-                    found[key] = song
-                    return found.count < wanted.count
-                }
-                return found
-            }
-        } catch {
-            plog("📻 Similar songs catalog read failed: \(error)")
-            return []
-        }
-        var seenSongIDs: Set<String> = [seed.id]
-        var matched: [Song] = []
-        matched.reserveCapacity(min(remoteIDs.count, limit))
-        for remoteID in remoteIDs {
-            if let song = byServerID[remoteID], seenSongIDs.insert(song.id).inserted {
-                matched.append(song)
-                if matched.count >= limit { break }
-            }
-        }
-        return matched
-    }
-
     func isSourceKnownUnavailableForPlayback(_ sourceID: String) -> Bool {
         if isSourceManuallyOffline(sourceID) { return true }
         return playbackSourceStanding(sourceID).skipsUncachedSongs
@@ -17723,9 +17670,9 @@ extension SourceManager {
         purpose: ArtworkFetchPurpose = .thumbnail,
         priority: ArtworkRequestCoordinator.Priority = .background
     ) async -> Data? {
-        // Apple Music 资料库没有能取封面的连接器(只会落到「未实现」的占位连接器上);
-        // 它的封面走 MusicKit 或 `AppleMusicLibraryService.importedArtworkData`(#77)。
-        guard maximumBytes > 0,
+        // 封面库自己起的文件名不去问:源里没有这个文件。Apple Music 资料库没有能取封面的连接器(只会落到「未实现」的
+        // 占位连接器上),它的封面走 MusicKit 或 `AppleMusicLibraryService.importedArtworkData`(#77)。
+        guard maximumBytes > 0, SourceArtworkPolicy.canAskSource(for: reference),
               sourceID != AppleMusicLibraryIdentity.sourceID,
               let sources = try? await sourcesProvider(),
               let source = sources.first(where: { $0.id == sourceID }) else {

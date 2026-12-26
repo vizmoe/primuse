@@ -477,7 +477,7 @@ enum CarPlayHomeContent {
         let player = AppServices.shared.playerService
         guard player.currentSong != nil || player.currentRadioStation != nil else { return nil }
         return CarPlayHomeItem(id: "nowPlaying", title: String(localized: "carplay_now_playing"),
-            subtitle: player.currentSong?.title ?? player.currentRadioStation?.name,
+            subtitle: player.spokenWordNames?.itemTitle ?? player.currentSong?.title ?? player.currentRadioStation?.name,
             symbol: "play.circle", artwork: player.currentSong.map(CarPlayContentArtwork.song), target: .nowPlaying)
     }
 
@@ -497,7 +497,8 @@ enum CarPlayHomeContent {
         case .nowPlaying:
             let player = AppServices.shared.playerService
             resolved = CarPlayHomeItem(id: item.id, title: String(localized: "carplay_now_playing"),
-                                       subtitle: player.currentSong?.title ?? player.currentRadioStation?.name,
+                                       subtitle: player.spokenWordNames?.itemTitle ?? player.currentSong?.title
+                                           ?? player.currentRadioStation?.name,
                                        symbol: "play.circle", artwork: player.currentSong.map(CarPlayContentArtwork.song),
                                        target: .nowPlaying)
         case .playlist:
@@ -580,13 +581,13 @@ enum CarPlayHomeContent {
 
     static func resolveVisibleSong(id: String, in library: MusicLibrary) async -> Song? {
         let lookup = library.authoritativeCatalogLookup ?? library.lookupOutsideTheModel
-        let disabled = library.disabledSourceIDs
+        let visibility = library.songVisibility
         if let host = library.catalogHost, host.revisions.isReadable {
             return try? await host.reader.read { catalog -> Song? in
                 if let lookup {
                     do {
                         guard let song = try lookup.song(id: id) else { return nil }
-                        return disabled.contains(song.sourceID) ? nil : song
+                        return visibility.shows(song) ? song : nil
                     } catch {}
                 }
                 return try catalog.songs(ids: [id], scope: LibrarySongScope(includesDisabledSources: false)).first
@@ -596,7 +597,7 @@ enum CarPlayHomeContent {
             let outcome: Result<Song?, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
                     guard let song = try lookup.song(id: id) else { return nil }
-                    return disabled.contains(song.sourceID) ? nil : song
+                    return visibility.shows(song) ? song : nil
                 }
             }.value
             if case .success(let song) = outcome { return song }
@@ -612,12 +613,12 @@ enum CarPlayHomeContent {
             return await resolveVisibleSong(id: songID, in: library)
         }
         if let lookup = library.authoritativeCatalogLookup ?? library.lookupOutsideTheModel {
-            let disabled = library.disabledSourceIDs
+            let visibility = library.songVisibility
             let outcome: Result<Song?, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
                     guard let songID = try lookup.catalog.preferredArtworkSongID(albumID: albumID),
                           let song = try lookup.song(id: songID) else { return nil }
-                    return disabled.contains(song.sourceID) ? nil : song
+                    return visibility.shows(song) ? song : nil
                 }
             }.value
             if case .success(let song) = outcome { return song }

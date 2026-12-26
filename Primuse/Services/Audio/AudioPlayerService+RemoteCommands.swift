@@ -225,34 +225,6 @@ extension AudioPlayerService {
         }
     }
 
-    /// 系统转来的遥控指令不带来源, 只能靠当时的现场推断是谁发的:
-    /// App 在前台且走扬声器 → 多半是手表「正在播放」或 Siri;
-    /// 后台 → 锁屏 / 控制中心 / 灵动岛; 蓝牙或车机线路 → 耳机、方向盘按键。
-    func remoteCommandLogFields(detail: String? = nil) -> [String] {
-        var fields = [
-            "position=\(String(format: "%.1f", currentTime))/\(String(format: "%.1f", duration))",
-            "playing=\(isPlaying)",
-            "song=\(currentSong?.id.prefix(8) ?? "nil")",
-        ]
-        #if os(iOS)
-        let appState = switch UIApplication.shared.applicationState {
-        case .active: "active"
-        case .inactive: "inactive"
-        case .background: "background"
-        @unknown default: "unknown"
-        }
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
-            .map { $0.portType.rawValue }
-            .joined(separator: ",")
-        fields.append("app=\(appState)")
-        fields.append("outputs=[\(outputs)]")
-        #elseif os(macOS)
-        fields.append(contentsOf: audioEngine.macRemoteCommandRouteFields)
-        #endif
-        if let detail { fields.append(detail) }
-        return fields
-    }
-
     private func logRemoteCommand(_ name: String, detail: String? = nil) {
         plog("🎛️ MediaRemote \(name) fired \(remoteCommandLogFields(detail: detail).joined(separator: " "))")
     }
@@ -407,10 +379,20 @@ extension AudioPlayerService {
     /// 「不喜欢」正在放的这首: 记下来, 并像按下一首一样切走。已经不喜欢时再点只撤销记录,
     /// 不切歌。
     func toggleDislikeForCurrentSong() {
-        guard canDislikeCurrentSong, let songID = currentSong?.id, let library else { return }
-        let dislikes = !library.isDisliked(songID: songID)
-        library.setDisliked(songID: songID, isDisliked: dislikes)
-        guard dislikes else { return }
+        guard let song = currentSong else { return }
+        toggleDislike(for: song)
+    }
+
+    /// 针对打开菜单时快照的歌曲切换「不喜欢」；仅当它仍是当前播放曲目时才切走，避免自然切歌后误跳过下一首。
+    func toggleDislike(for song: Song) {
+        guard !isRadioPlaybackSong(song),
+              !PodcastPlaybackSong.isEpisode(song),
+              !SpokenWordStore.shared.isSpokenWord(song),
+              let library,
+              library.song(id: song.id) != nil else { return }
+        let dislikes = !library.isDisliked(songID: song.id)
+        library.setDisliked(songID: song.id, isDisliked: dislikes)
+        guard dislikes, currentSong?.id == song.id else { return }
         Task { [weak self] in await self?.next() }
     }
 
@@ -610,19 +592,19 @@ extension AudioPlayerService {
                 SleepTimerShakeExtender.shared.stop()
                 return
             }
-            let restoreVolume = self.audioEngine.userVolume
+            var fade = SleepVolumeFade(self)
             while true {
                 let remaining = endDate.timeIntervalSinceNow
                 if remaining <= 0 { break }
                 let level = SleepFadePolicy.volume(remaining: remaining)
-                self.setPlaybackVolume(restoreVolume * level, persist: false)
+                fade.apply(level)
                 // 环境音混音跟着同一条曲线渐弱。
                 self.announceSleepTimerFade(level)
                 do {
                     try await Task.sleep(for: .milliseconds(250))
                 } catch {
                     // Cancelled mid-fade: give the listener their level back.
-                    self.setPlaybackVolume(restoreVolume, persist: false)
+                    fade.restore()
                     self.announceSleepTimerFade(1)
                     return
                 }
@@ -632,7 +614,7 @@ extension AudioPlayerService {
             }
             self.pause()
             self.announceSleepTimerRanOut()
-            self.setPlaybackVolume(restoreVolume, persist: false)
+            fade.restoreOncePaused()
             self.sleepTimerEndDate = nil
             self.sleepTimerStartDate = nil
             SleepTimerShakeExtender.shared.stop()

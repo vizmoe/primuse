@@ -21,6 +21,7 @@ extension EnvironmentValues {
 @MainActor
 final class HomeRefreshCoordinator {
     weak var tabSections: HomeFaceStagingSession?
+    let foldPlace = HomeFoldPlaceKeeper()
     var scrollY: CGFloat = 0
     var scrollOffsets: [String: CGFloat] = [:]
     private var presentation = 0
@@ -195,8 +196,8 @@ private struct HomeLoadingSkeletonBlock {
         case row(card: CGSize, artwork: CGFloat?, circular: Bool, rows: Int, spacing: CGFloat, inset: CGFloat)
         /// 纵向网格,封面按列宽铺成正方形(艺人是圆)。
         case grid(columns: Int, rows: Int, circular: Bool)
-        /// 收藏的三列小图标,放在一块圆角底板里。
-        case iconGrid(rows: Int)
+        /// 收藏的小图标(手机上三列),放在一块圆角底板里。
+        case iconGrid(columns: Int, rows: Int)
         /// 纵向列表,每行左边一张封面加两行字;`filled` 时每行有自己的底色。
         case list(rows: Int, rowHeight: CGFloat, artwork: CGFloat, spacing: CGFloat, filled: Bool)
         /// 整宽的一张卡片。
@@ -232,7 +233,7 @@ private struct HomeLoadingSkeletonBlock {
                 ? 80
                 : (contentWidth - CGFloat(columns - 1) * Self.gridSpacing) / CGFloat(max(columns, 1))
             content = CGFloat(rows) * (cell + Self.captionHeight) + CGFloat(max(rows - 1, 0)) * Self.gridRowSpacing
-        case .iconGrid(let rows):
+        case .iconGrid(_, let rows):
             content = CGFloat(rows) * 76 + CGFloat(max(rows - 1, 0)) * 14 + 28
         case .list(let rows, let rowHeight, _, let spacing, _):
             content = CGFloat(rows) * rowHeight + CGFloat(max(rows - 1, 0)) * spacing
@@ -300,11 +301,11 @@ private struct HomeLoadingSkeletonSection: View {
                 }
             }
             .padding(.horizontal, 20)
-        case .iconGrid(let rows):
+        case .iconGrid(let columns, let rows):
             VStack(spacing: 14) {
                 ForEach(0..<rows, id: \.self) { _ in
                     HStack(spacing: 10) {
-                        ForEach(0..<3, id: \.self) { _ in
+                        ForEach(0..<columns, id: \.self) { _ in
                             VStack(spacing: 7) {
                                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                                     .fill(Self.lineFill)
@@ -1475,7 +1476,8 @@ struct HomeView: View {
     @Environment(\.pmIsPhoneIdiom) private var isPhoneIdiom
     @AppStorage(HomeWideArrangement.storageKey) private var wideArrangement: HomeWideArrangement = .automatic
     @AppStorage(HomeWideSpanOverrides.storageKey) private var wideSpansRawValue = ""
-    @State private var startListeningPreviewIsHalf = false
+    /// 编辑页里哪几块在首页上只占半栏,框里照半栏宽画(`HomeEditorContentSection`)。
+    @State private var halfPreviewSections: Set<HomeSectionKind> = []
     /// 首页滚动区的尺寸,决定要不要排成两栏。
     @State private var homeCanvasSize: CGSize = .zero
     /// 折叠屏上根视图写入的窗口尺寸(与尺寸等级同一次更新);其它设备为 nil。
@@ -1497,7 +1499,7 @@ struct HomeView: View {
     /// 文件夹的钉选管理原本挂在设置那张列表上，那张列表已被界面编辑取代，
     /// 入口跟着搬到文件夹这一块的操作条里，免得整个功能没了去处。
     @State private var showsFolderManager = false
-    /// 编辑态里「电台」「有声书」两块的挑选页。
+    /// 正开着哪一块的挑选页:编辑态里电台、有声书、歌单三块操作条上的键,首页「我的歌单」说明卡上的「选择歌单」。
     @State private var spotlightManagerSection: HomeSectionKind?
     @State private var showsListeningIntentManager = false
     /// 没有对应胶囊时,卡片上的「全部」「书架」推进来的那一页。
@@ -1596,48 +1598,25 @@ struct HomeView: View {
         }
     }
 
-    /// 是不是该按 iPad 那档取尺寸与条目数。
-    ///
-    /// 大屏手机横屏也是常规宽度,只看宽度会把 iPad 的大卡片、成倍的条目数
-    /// 搬进一个只有四百来点高的视口 —— 同一个 App 在两台手机上长成两副样子。
-    /// 常规宽度还得配上常规高度才算 iPad。
-    ///
-    /// iPhone(iPhone Duo 内屏竖握)还要画布真有内屏那么宽:展开的那一刻尺寸等级已经变成常规,
-    /// 量出来的尺寸可能还是外屏的,这一帧照外屏的样子排,不先闪一下 iPad 的大卡片单栏。
-    /// 还没量到尺寸(刚出现)时照旧按尺寸等级。
-    var usesPadMetrics: Bool {
-        let canvasWidth = homeCanvas.width
-        return sizeClass == .regular && !heightClass.isCompact && !usesTwoColumnHome
-            && (!isPhoneIdiom || canvasWidth <= 0 || canvasWidth >= Self.phonePadMetricsMinimumWidth)
-    }
-
-    /// iPhone 上按 iPad 那档取值的最窄画布:iPhone Duo 内屏竖握(约 626–669)够,外屏(466 以内)不够。
-    private static let phonePadMetricsMinimumWidth: CGFloat = 600
-
     /// 判断栏数用的画布:折叠屏上用根上和尺寸等级同一次更新的窗口尺寸(展开第一帧就按两栏排),
     /// 拿不到时(普通 iPhone、iPad、Mac)用量出来的滚动区尺寸。
     private var homeCanvas: CGSize {
         windowCanvasSize ?? homeCanvasSize
     }
 
-    /// 宽画布(Duo 内屏横握)上区块排成两栏,每栏按手机的尺寸取值 —— 像「音乐」那样,
-    /// 外屏的竖向单栏在内屏变宽时重排,内容与顺序不变。编辑态始终单栏。
-    private var usesTwoColumnHome: Bool {
-        let canvas = homeCanvas
-        return !editorMode && WideCanvasColumnsPolicy.usesTwoColumns(
-            isPhone: isPhoneIdiom,
-            isRegularWidth: sizeClass == .regular,
-            isCompactHeight: heightClass.isCompact,
-            width: Double(canvas.width),
-            height: Double(canvas.height)
-        )
+    /// 尺寸档位、排法与网格列数都从这里取,编辑态也一样,预览才和真首页一个样。
+    private var canvasTraits: HomeCanvasTraits {
+        HomeCanvasTraits(isPhone: isPhoneIdiom, isRegularWidth: sizeClass == .regular, isCompactHeight: heightClass.isCompact,
+                         width: Double(homeCanvas.width), height: Double(homeCanvas.height))
     }
 
+    /// 是不是该按 iPad 那档取尺寸与条目数,见 `HomeCanvasTraits.usesPadMetrics`。
+    var usesPadMetrics: Bool { canvasTraits.usesPadMetrics }
+
     /// 宽画布(iPad 横屏、Duo 内屏横握)按 `HomeWideBandsLayout` 排:横排占整行,列表、网格两两并排(可在「自定义」里改)。
-    private var isWideHomeCanvas: Bool {
-        HomeWideArrangementPolicy.usesWideArrangement(isRegularWidth: sizeClass == .regular,
-            isCompactHeight: heightClass.isCompact, width: Double(homeCanvas.width), height: Double(homeCanvas.height))
-    }
+    private var isWideHomeCanvas: Bool { canvasTraits.isWide }
+
+    private var homeScrollPage: HomeScrollPage { .init(face: activeHomeFilter?.rawValue ?? "overview", scheme: activeFreeformScheme?.id) }
 
     private var homeScrollContent: some View {
         ScrollViewReader { _ in
@@ -1702,6 +1681,8 @@ struct HomeView: View {
                 .modifier(HomeScrollContentSpace(bottomPadding: bottomChromeClearance))
                 .pmAnimation(.contentAppear, value: model.isPrepared)
             }
+            // 换一套排版就换一个滚动视图,从顶上开始。沿用旧的会停在老位置,上面的区块要当场全部建出来。
+            .id(homeScrollPage.scheme)
             // 下拉就去问一遍各服务器源有没有新歌,有就在后台同步;编辑版面时不接这个手势。
             .serverCatalogPullToRefresh(isEnabled: !editorMode, shouldRefresh: { homeOverviewPull.shouldRefresh() })
             .homePullToOverview(state: homeOverviewPull, isEnabled: !editorMode && activeHomeFilter != nil) {
@@ -1709,19 +1690,14 @@ struct HomeView: View {
             }
             // iPhone Duo 竖栏：文字行和按钮停在竖栏左侧，横滑卡片和封面网格铺到屏幕右缘，系统的玻璃胶囊浮在上面。
             .pmExtendsUnderVerticalBar()
-            .scrollPosition($homeScrollPosition)
+            .modifier(HomeFoldPlaceKeeping(keeper: refreshCoordinator.foldPlace, position: $homeScrollPosition,
+                                           isEnabled: !editorMode && HomeFoldPlaceKeeper.isAvailable))
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 max(0, geometry.contentOffset.y + geometry.contentInsets.top)
             } action: { _, value in
                 refreshCoordinator.scrollY = value
             }
-            .onChange(of: activeHomeFilter) { _, filter in
-                var transaction = Transaction(animation: nil)
-                transaction.disablesAnimations = true
-                withTransaction(transaction) {
-                    homeScrollPosition.scrollTo(y: refreshCoordinator.scrollOffsets[filter?.rawValue ?? "overview"] ?? 0)
-                }
-            }
+            .modifier(HomeScrollRestoration(page: homeScrollPage, coordinator: refreshCoordinator, position: $homeScrollPosition))
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             if abs(size.width - homeCanvasSize.width) > 0.5 || abs(size.height - homeCanvasSize.height) > 0.5 { homeCanvasSize = size }
@@ -1746,12 +1722,13 @@ struct HomeView: View {
                 HomeDiscoveryObserver(model: model.discovery, isSuspended: playerCoversContent)
             }
             HomeNotificationObservers(tintProvider: tintProvider, onRefreshSnapshot: refreshHomeSnapshot)
+            HomeSectionContentPickerHost(section: $spotlightManagerSection)
         }
     }
 
     private var homeSettingsObservedContent: some View {
         homeDataObservedContent
-        .onChange(of: playlistOrder) { _, _ in updateHomeFavorites() }
+        .onChange(of: [playlistOrder.rawValue, playlistSelection]) { _, _ in updateHomeFavorites() }
         .onChange(of: quickAccessRawValue) { _, _ in
             // Quick access is part of the cached home snapshot. Without an
             // explicit refresh, edits made in Library remained invisible
@@ -1836,9 +1813,6 @@ struct HomeView: View {
                 observedHomeContent
                     .sheet(isPresented: $showsFolderManager) {
                         NavigationStack { HomeFolderManagementView() }
-                    }
-                    .sheet(item: $spotlightManagerSection) { section in
-                        NavigationStack { HomeSpotlightManagementView(section: section) }
                     }
                     .sheet(isPresented: $showsListeningIntentManager) {
                         NavigationStack { ListeningIntentsManagementSheet() }
@@ -1959,6 +1933,7 @@ struct HomeView: View {
     @AppStorage(HomeSectionLayoutConfiguration.storageKey) private var homeSectionLayoutRawValue = ""
     @AppStorage(LibraryPinStorage.defaultsKey) private var quickAccessRawValue = ""
     @AppStorage(PlaylistListOrder.storageKey) private var playlistOrder = PlaylistListOrder.custom
+    @AppStorage(HomePlaylistSelection.storageKey) private var playlistSelection = ""
     /// 首页这一层导航栈的 zoom 命名空间:卡片放大成详情页,返回时缩回卡片。
     @Namespace private var homeZoomNamespace
     @State private var needsHomeRefreshWhenActive = false
@@ -2146,6 +2121,7 @@ struct HomeView: View {
                         isCompactHeight: heightClass.isCompact,
                         horizontalInset: 20,
                         allowsWideArrangement: !editorMode && isWideHomeCanvas,
+                        gridCanvas: canvasTraits.grid,
                         cardSurface: homeCardSurface,
                         onOpenSlice: { pushedFreeformRoute = .slice($0) },
                         onOpenBuiltin: { pushedFreeformRoute = .builtin($0) },
@@ -2180,7 +2156,6 @@ struct HomeView: View {
 
     /// 用 AnyLayout 在单栏与宽画布间切换，保留每块的横滑位置和长按菜单宿主。
     private func homeSections(_ books: SpokenWordLibrarySnapshot) -> some View {
-        let twoColumns = usesTwoColumnHome
         let sectionLayout = homeLayout
         let sectionOrder = homeSectionOrder
         let revealsEntrance = !editorMode && HomeColdStartEntrance.isRevealing
@@ -2192,37 +2167,34 @@ struct HomeView: View {
         let layout = !editorMode && wideSpans != nil
             ? AnyLayout(HomeWideBandsLayout(spacing: 24))
             : AnyLayout(HomeSingleColumnSectionsLayout(spacing: editorMode ? 12 : 24))
-        let face = activeHomeFilter?.rawValue ?? "overview"
+        let face = editorMode ? HomeFaceStaging.editorFace : activeHomeFilter?.rawValue ?? "overview"
         func estimate(_ section: HomeSectionKind) -> CGFloat? {
             guard showsSectionInLoadingSkeleton(section) else { return nil }
-            let width = max(120, homeCanvas.width / (span(section) == false ? 2 : 1) - 40)
+            let width: CGFloat = editorMode ? loadingSkeletonContentWidth : max(120, homeCanvas.width / (span(section) == false ? 2 : 1) - 40)
             return loadingSkeletonBlock(for: section, contentWidth: width).estimatedHeight(contentWidth: width)
         }
         let staging = HomeFaceStaging.Context(
             face: face, scrollOffset: refreshCoordinator.scrollOffsets[face] ?? 0, viewportHeight: homeCanvasSize.height,
-            canvasWidth: homeCanvas.width, isEnabled: !editorMode, estimatedHeight: HomeFaceStaging.loadsOnApproach ? estimate : nil,
-            tabOwner: isPhoneIdiom && !editorMode ? refreshCoordinator : nil
+            canvasWidth: homeCanvas.width, isEnabled: true, estimatedHeight: editorMode || HomeFaceStaging.loadsOnApproach ? estimate : nil,
+            tabOwner: isPhoneIdiom && !editorMode ? refreshCoordinator : nil, stagesPreviews: editorMode
         )
         return HomeStagedSections(layout: layout, sections: editorMode ? editableHomeSections : sectionOrder,
-                                  staging: staging, wideSpan: { editorMode ? nil : span($0) }) { section in
-            homeSectionRow(section, books: books, previewSpan: editorMode && showStartListening ? span(section) : nil)
+                                  staging: staging, wideSpan: { editorMode ? nil : span($0) }, stagedRow: { section, session in
+            homeSectionRow(section, books: books, previewSpan: editorMode ? span(section) : nil, staging: session)
                 // 每块的封面大小各调各的:接着听、书、播客、电台、文件夹几块从环境里读边长。
-                .environment(\.homeCoverCardWidth, coverCardWidth(for: section, in: sectionLayout))
+                .modifier(HomeSectionRowContext(section: section, coverCardWidth: coverCardWidth(for: section, in: sectionLayout),
+                                                previewMargin: editorPreviewMargin(for: section, in: sectionLayout)))
                 // 冷启动第一次出来时自上而下错峰入场(顶上的主视觉算第 0 块);编辑版面时不放。
                 .pmEntrance(
                     delay: HomeColdStartEntrance.delay(forStep: (sectionOrder.firstIndex(of: section) ?? 0) + 1),
                     rise: HomeColdStartEntrance.rise,
                     isActive: revealsEntrance
                 )
-        }
+        })
         .onPreferenceChange(HomeEditorContentSection.self) { sections in
-            startListeningPreviewIsHalf = HomeEditorContentSection.startListeningUsesHalfWidth(sections)
+            halfPreviewSections = HomeEditorContentSection.halfWidthSections(sections)
         }
-        .environment(\.horizontalSizeClass, twoColumns ? .compact : sizeClass)
-        // 两栏时左栏的网格不贴着竖栏,铺过去会压到右栏上:两栏都不铺,封面网格停在竖栏左侧。
-        .transformEnvironment(\.pmVerticalBarOverlap) { overlap in
-            if twoColumns { overlap = 0 }
-        }
+        .modifier(HomeSectionsEnvironment(traits: canvasTraits, sizeClass: sizeClass))
         .pmLayoutSwitchAnimation(!editorMode && wideSpans != nil)
     }
 
@@ -2256,14 +2228,14 @@ struct HomeView: View {
         case .albumPick:
             // 音乐的区块: 「全部」与筛到音乐时都在。
             if showAlbumPick {
-                let count = sectionItemCount(.albumPick, HomeSectionLayoutPolicy.defaultItemCount(for: .albumPick))
+                let count = sectionItemCount(.albumPick)
                 HomeDeferredSection { HomeAlbumPickSection(count: count) }
             }
         case .booksInProgress:
             if showBooksInProgress, showsCrossSpace {
                 HomeBooksInProgressStrip(
                     snapshot: books,
-                    limit: sectionItemCount(.booksInProgress, 12),
+                    limit: sectionItemCount(.booksInProgress),
                     openSpace: openSpace
                 )
             }
@@ -2271,7 +2243,7 @@ struct HomeView: View {
             if showAudiobooks, showsCrossSpace, library.hasSpokenWordContent {
                 HomeAudiobooksSection(
                     snapshot: books,
-                    limit: sectionItemCount(.audiobooks, 10),
+                    limit: sectionItemCount(.audiobooks),
                     excludesInProgressWhenAutomatic: showBooksInProgress,
                     snapshotGeneration: spokenWordBooks.snapshotGeneration,
                     openSpace: openSpace
@@ -2284,11 +2256,11 @@ struct HomeView: View {
         case .radio:
             // 「全部」里一条电台横排,没有电台时是一张添加卡片;「全部 ›」筛到电台。
             if showRadioOnHome, showsCrossSpace {
-                HomeRadioSpaceSection(limit: sectionItemCount(.radio, 12), openSpace: openSpace)
+                HomeRadioSpaceSection(limit: sectionItemCount(.radio), openSpace: openSpace)
             }
         case .podcasts:
             if showPodcasts, showsCrossSpace {
-                HomePodcastsSection(limit: sectionItemCount(.podcasts, 10), openSpace: openSpace)
+                HomePodcastsSection(limit: sectionItemCount(.podcasts), openSpace: openSpace)
             }
         case .quickAccess:
             if showQuickAccess, !visibleQuickItems(books).isEmpty {
@@ -2299,8 +2271,8 @@ struct HomeView: View {
                 HomeDeferredSection { forYouSection(style) }
             }
         case .playlists:
-            if showPlaylists, !model.snapshot.playlists.isEmpty {
-                HomeDeferredSection { playlistsSection(style) }
+            if showPlaylists, model.snapshot.playlistSection.isShown {
+                HomeDeferredSection { playlistsSection(style) { spotlightManagerSection = .playlists } }
             }
         case .folders:
             if showFolders { HomeFoldersSection() }
@@ -2308,7 +2280,8 @@ struct HomeView: View {
             if showListeningRanking { HomeListeningRankingSection() }
         case .topArtists:
             if showTopArtists, !model.snapshot.topArtists.isEmpty {
-                HomeDeferredSection { artistsSection(style) }
+                let usesCards = homeLayout.artistStyle == .portraitCard
+                HomeDeferredSection { if usesCards { artistCardsSection(style) } else { artistsSection(style) } }
             }
         case .recentlyAdded:
             if showRecentlyAdded, !model.snapshot.recentlyAddedAlbums.isEmpty || PlaybackSurfaceCountsModel.visibleAlbumCount(in: library) != 0 {
@@ -2326,10 +2299,11 @@ struct HomeView: View {
             if showMusicVideos, library.hasMusicVideoContent {
                 let favoriteArtistIDs = model.snapshot.topArtists.map(\.id)
                 let recentIDs = Set(model.snapshot.recentSongs.map(\.id))
-                let limit = sectionItemCount(.musicVideos, HomeSectionLayoutPolicy.defaultItemCount(for: .musicVideos))
+                let limit = sectionItemCount(.musicVideos)
                 HomeDeferredSection {
                     HomeMusicVideoSection(
                         limit: limit,
+                        chosenCount: chosenItemCount(.musicVideos),
                         style: style,
                         usesPadMetrics: usesPadMetrics,
                         favoriteArtistIDs: favoriteArtistIDs,
@@ -2358,9 +2332,18 @@ struct HomeView: View {
     nonisolated static let playlistPoolLimit = 30
     nonisolated static let topArtistPoolLimit = 20
 
-    /// 用户没设过条目数时,沿用各排布原本按尺寸类给的默认值。
-    func sectionItemCount(_ section: HomeSectionKind, _ fallback: Int) -> Int {
-        homeLayout.itemCount(for: section) ?? fallback
+    /// 这一块摆几项:用户调过的照调的,没调过的按此刻的样式与尺寸档位取默认值。
+    func sectionItemCount(_ section: HomeSectionKind) -> Int {
+        chosenItemCount(section) ?? defaultItemCount(section)
+    }
+
+    /// 用户定下的条目数:歌单只放选中的时是选中几个,别的是界面编辑里调过的;没定过是 nil,网格按默认值补满最后一行(`HomeSectionGrid`)。
+    func chosenItemCount(_ section: HomeSectionKind) -> Int? {
+        chosenPlaylistCount(in: section) ?? homeLayout.itemCount(for: section)
+    }
+
+    func defaultItemCount(_ section: HomeSectionKind) -> Int {
+        HomeSectionLayoutPolicy.defaultItemCount(for: section, style: homeLayout.style(for: section), usesPadMetrics: usesPadMetrics)
     }
 
     // MARK: - 编辑态
@@ -2448,12 +2431,22 @@ struct HomeView: View {
     }
 
     private func adjustSectionCount(_ section: HomeSectionKind, by delta: Int) {
-        guard let range = HomeSectionLayoutPolicy.itemCountRange(for: section) else { return }
-        let current = homeLayout.itemCount(for: section)
-            ?? HomeSectionLayoutPolicy.defaultItemCount(for: section)
         var configuration = homeLayout
-        configuration.setItemCount(min(max(current + delta, range.lowerBound), range.upperBound), for: section)
+        configuration.adjustItemCount(for: section, by: delta, automatic: automaticItemCount(section))
         homeSectionLayoutRawValue = configuration.encoded()
+    }
+
+    /// 没调过条目数时,这一块在首页上此刻摆几项。编辑条上写它,加减也从它起步。
+    private func automaticItemCount(_ section: HomeSectionKind) -> Int {
+        let width = HomeEditorBlockMetrics.gridWidth(for: section, canvasWidth: homeCanvasSize.width, isHalf: isHalfOnHome(section))
+        return HomeGridPolicy.automaticItemCount(for: section, style: homeLayout.style(for: section), on: canvasTraits.grid,
+                                                 gridWidth: Double(width), coverWidth: Double(coverCardWidth(for: section)),
+                                                 artistStyle: homeLayout.artistStyle)
+    }
+
+    /// 编辑页里的这一块在首页上只占半栏。
+    private func isHalfOnHome(_ section: HomeSectionKind) -> Bool {
+        isWideHomeCanvas && halfPreviewSections.contains(section)
     }
 
     /// 编辑态里一块的外框:一层底色加虚线描边,隐藏的块整体压暗。
@@ -2604,16 +2597,21 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private func homeSectionRow(_ section: HomeSectionKind, books: SpokenWordLibrarySnapshot, previewSpan: Bool?) -> some View {
+    private func homeSectionRow(_ section: HomeSectionKind, books: SpokenWordLibrarySnapshot, previewSpan: Bool?, staging: HomeFaceStagingSession) -> some View {
         if editorMode {
             editorBlockFrame(visible: isSectionVisible(section)) {
                 homeSectionEditBar(section)
+                if section == .topArtists, isSectionVisible(section) {
+                    HomeArtistStylePicker().padding(.horizontal, 20).settingsAnchor("home.artistStyle")
+                }
                 if isSectionVisible(section) {
                     // 编辑的是版面，不是内容：区块里的封面和按钮一律不响应，
                     // 免得一边排版一边误触播放或跳转。
-                    homeSectionContent(section, books: books)
-                        .homeEditorContentSection(section, isFull: previewSpan)
-                        .allowsHitTesting(false)
+                    HomeStagedSectionSlot(section: section, session: staging, isPreview: true) {
+                        homeSectionContent(section, books: books)
+                    }
+                    .homeEditorContentSection(section, isFull: previewSpan)
+                    .allowsHitTesting(false)
                 }
             }
             // 长按打开「调整顺序」面板(整块拖着满页跑太难对准,面板里一屏看完整页的先后)。
@@ -2626,9 +2624,8 @@ struct HomeView: View {
     private func homeSectionEditBar(_ section: HomeSectionKind) -> some View {
         let visible = isSectionVisible(section)
         let style = homeLayout.style(for: section)
-        let range = HomeSectionLayoutPolicy.itemCountRange(for: section)
-        let count = homeLayout.itemCount(for: section)
-            ?? HomeSectionLayoutPolicy.defaultItemCount(for: section)
+        let range = chosenPlaylistCount(in: section) == nil ? HomeSectionLayoutPolicy.itemCountRange(for: section) : nil
+        let count = chosenItemCount(section) ?? automaticItemCount(section)
         let showsCoverSize = homeLayout.supportsCoverSize(for: section)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
@@ -2643,7 +2640,7 @@ struct HomeView: View {
 
                 Spacer(minLength: 8)
 
-                if section.spotlightSpace != nil {
+                if section.picksHomeContent {
                     Button { spotlightManagerSection = section } label: {
                         Image(systemName: "slider.horizontal.3")
                             .font(.footnote.weight(.semibold))
@@ -2722,8 +2719,18 @@ struct HomeView: View {
     private var startListeningPreview: StartListeningPreviewMetrics {
         StartListeningPreviewMetrics(
             canvasWidth: homeCanvasSize.width,
-            halfWidth: isWideHomeCanvas && startListeningPreviewIsHalf,
+            halfWidth: isHalfOnHome(.startListening),
             style: homeLayout.style(for: .startListening)
+        )
+    }
+
+    /// 编辑框里的内容和首页上一样宽。「开始听」按上面那份自己排;窄画布上固定列数,照编辑框排就行。
+    private func editorPreviewMargin(for section: HomeSectionKind, in layout: HomeSectionLayoutConfiguration) -> CGFloat {
+        guard editorMode, section != .startListening else { return 0 }
+        return HomeEditorBlockMetrics.previewMargin(
+            canvasWidth: homeCanvasSize.width,
+            isHalf: isHalfOnHome(section),
+            isGrid: canvasTraits.grid.followsWidth && layout.style(for: section) == .grid
         )
     }
 
@@ -2758,7 +2765,7 @@ struct HomeView: View {
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                 }
-                .homeEditCapsule()
+                .homeEditCapsule(showsWholeText: showsLayoutTitle)
                 .accessibilityIdentifier("home.edit.layout.booksInProgress")
             } else if HomeSectionLayoutPolicy.isConfigurable(section) {
                 Button {
@@ -2774,11 +2781,11 @@ struct HomeView: View {
                             .font(.caption.weight(.semibold))
                     }
                 }
-                .homeEditCapsule()
+                .homeEditCapsule(showsWholeText: showsLayoutTitle)
                 .accessibilityIdentifier("home.edit.layout." + section.rawValue)
             }
 
-            if section == .continueListening { HomeRecentlyPlayedFilterButton() }
+            if section == .continueListening { HomeRecentlyPlayedFilterButton(showsWholeText: showsLayoutTitle) }
 
             if HomeSectionLayoutPolicy.rowsRange(for: section, style: style) != nil {
                 Button {
@@ -2793,7 +2800,7 @@ struct HomeView: View {
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
                 }
-                .homeEditCapsule()
+                .homeEditCapsule(showsWholeText: showsLayoutTitle)
                 .accessibilityIdentifier("home.edit.rows." + section.rawValue)
             }
 
@@ -2811,7 +2818,7 @@ struct HomeView: View {
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
                 }
-                .homeEditCapsule()
+                .homeEditCapsule(showsWholeText: showsLayoutTitle)
                 .accessibilityIdentifier("home.edit.columns." + section.rawValue)
             }
 
@@ -2828,14 +2835,14 @@ struct HomeView: View {
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
                 }
-                .homeEditCapsule()
+                .homeEditCapsule(showsWholeText: showsLayoutTitle)
                 .accessibilityLabel(Text("home_cover_size_title"))
                 .accessibilityValue(Text(size.shortLabelKey))
                 .accessibilityIdentifier("home.edit.coverSize." + section.rawValue)
             }
 
             if let range {
-                Spacer(minLength: 4)
+                Spacer(minLength: 4).layoutPriority(-1)  // 空白最后分,不然它占走「条目数」要的地方
                 if showsCountLabel {
                     Text("home_count_label")
                         .font(.caption)
@@ -2850,6 +2857,7 @@ struct HomeView: View {
                     // 「条目数」几个字省掉与否,旁白都把它和数一起念。
                     .accessibilityLabel(Text("home_count_label"))
                     .accessibilityValue(Text(count.formatted()))
+                    .accessibilityIdentifier("home.edit.count." + section.rawValue)
                 Button {
                     pmWithAnimation(.list) { adjustSectionCount(section, by: -1) }
                 } label: {
@@ -3019,7 +3027,7 @@ struct HomeView: View {
         homeFaceSwitchMotion.begin(from: activeHomeFilter, to: space, spaces: homeFilterSpaces, swipeDirection: swipeDirection,
                                    isRightToLeft: layoutDirection == .rightToLeft, reduceMotion: reduceMotion)
         homeFaceSwipeDirection = swipeDirection
-        refreshCoordinator.scrollOffsets[activeHomeFilter?.rawValue ?? "overview"] = refreshCoordinator.scrollY
+        refreshCoordinator.rememberScroll(on: homeScrollPage)
         if reduceMotion {
             homeFilter = space
             homeSwipeMotion.target = nil
@@ -3237,7 +3245,7 @@ struct HomeView: View {
         if model.isPrepared {
             let delay: Duration = model.signature == nil ? .zero : .milliseconds(180)
             guard await refreshCoordinator.waitForRefresh(after: delay), showsMusicHomeSnapshot else { return }
-            if model.snapshot.playlistSection.needsRefresh(library, order: playlistOrder) { updateHomeFavorites() }
+            if model.snapshot.playlistSection.needsRefresh(library, order: playlistOrder, selection: playlistSelection) { updateHomeFavorites() }
         }
         // 6c: 歌曲模型放掉之后(目录读得到)与装着时一样刷新,只是改从曲库目录读;只有第一次发布之前走启动快照。
         let refreshesFully = library.isReady || Self.refreshesFromTheCatalog(library)
@@ -3500,62 +3508,81 @@ struct HomeView: View {
     /// 顶部封面那块自己管呼吸:它的两颗按钮可能是真的(曲库装好前就能点),不能跟着整组
     /// 半透明、也不能被整组挡住点按。
     private var initialLoadingView: some View {
-        let width = loadingSkeletonContentWidth
-        let placeholders = loadingSkeletonSections
+        let spans = loadingSkeletonSpans
+        let placeholders = loadingSkeletonSections(spans)
         let hasResume = showStartListening && ListeningIntentService.shared.resumeSongCount(player: player) != nil
         let hasSavedQueue = showContinueSpaces && (player.hasPlayableRememberedMusicSession || !player.queueBookmarkStore.bookmarks.isEmpty)
         let sections = homeSectionOrder.filter {
             placeholders.contains($0) || ($0 == .startListening && hasResume) || ($0 == .continueSpaces && hasSavedQueue)
         }
-        let layout = usesTwoColumnHome
-            ? AnyLayout(HomeWideBandsLayout(spacing: 24, unmarkedIsFull: false))
-            : AnyLayout(HomeSingleColumnSectionsLayout(spacing: 24))
+        let layout = spans.isEmpty
+            ? AnyLayout(HomeSingleColumnSectionsLayout(spacing: 24))
+            : AnyLayout(HomeWideBandsLayout(spacing: 24))
         return VStack(alignment: .leading, spacing: 24) {
             if showHero {
                 heroLoadingPlaceholder
             }
             layout {
                 ForEach(sections) { section in
-                    if section == .startListening && hasResume {
-                        StartListeningShelf(arrangement: .home(homeLayout, isCompactHeight: heightClass.isCompact))
-                    } else if section == .continueSpaces && hasSavedQueue {
-                        if activeHomeFilter == nil {
-                            HomeContinueSpacesRow(books: [], openSpace: openSpace)
-                        }
-                        QueueBookmarksSection()
-                    } else {
-                        LoadingSkeletonGroup {
-                            HomeLoadingSkeletonSection(
-                                block: loadingSkeletonBlock(for: section, contentWidth: width),
-                                surface: homeCardSurface
-                            )
+                    Group {
+                        if section == .startListening && hasResume {
+                            StartListeningShelf(arrangement: .home(homeLayout, isCompactHeight: heightClass.isCompact))
+                        } else if section == .continueSpaces && hasSavedQueue {
+                            if activeHomeFilter == nil {
+                                HomeContinueSpacesRow(books: [], openSpace: openSpace)
+                            }
+                            QueueBookmarksSection()
+                        } else {
+                            LoadingSkeletonGroup {
+                                HomeLoadingSkeletonSection(
+                                    block: loadingSkeletonBlock(for: section, contentWidth: skeletonWidth(isFull: spans[section])),
+                                    surface: homeCardSurface
+                                )
+                            }
                         }
                     }
+                    .homeWideSpan(isFull: spans[section] ?? true)
                 }
             }
         }
     }
 
-    /// 骨架里一块区块的内容宽度:单栏是整个画布减去两边留白,两栏是半个。
+    /// 骨架里一块整行区块的内容宽度:整个画布减去两边留白。按滚动区真正的宽度算(Duo 的窗口宽度里还包着竖栏那一条),
+    /// 还没量到时按常见手机的宽度估。
     private var loadingSkeletonContentWidth: CGFloat {
-        // 还没量到画布时按常见手机的宽度估。
-        let canvasWidth = homeCanvas.width > 0 ? homeCanvas.width : 393
-        return max((usesTwoColumnHome ? canvasWidth / 2 : canvasWidth) - 40, 120)
+        let measured = homeCanvasSize.width > 0 ? homeCanvasSize.width : homeCanvas.width
+        return max((measured > 0 ? measured : 393) - 40, 120)
     }
 
-    private var loadingSkeletonSections: [HomeSectionKind] {
+    /// 宽画布上占半栏的区块只有半个画布宽。
+    private func skeletonWidth(isFull: Bool?) -> CGFloat {
+        isFull == false ? max((loadingSkeletonContentWidth - 40) / 2, 120) : loadingSkeletonContentWidth
+    }
+
+    /// 宽画布上骨架里各块占整行还是半栏,和真内容的排法一样(单独夹在整行之间的半栏算整行);单栏的画布上是空的。
+    private var loadingSkeletonSpans: [HomeSectionKind: Bool] {
+        guard isWideHomeCanvas else { return [:] }
+        return HomeWideArrangementPolicy.homeSpans(
+            of: homeSectionOrder.filter { showsSectionInLoadingSkeleton($0) }, layout: homeLayout,
+            overrides: .decode(wideSpansRawValue), arrangement: wideArrangement
+        )
+    }
+
+    private func loadingSkeletonSections(_ spans: [HomeSectionKind: Bool]) -> [HomeSectionKind] {
         let viewport = homeCanvas.height > 0
             ? Double(homeCanvas.height)
             : HomeLoadingSkeletonPolicy.unmeasuredViewportHeight
         let heroHeight = showHero ? Double(heroLoadingPlaceholderHeight) + 24 : 0
-        let width = loadingSkeletonContentWidth
         return HomeLoadingSkeletonPolicy.sections(
             in: homeSectionOrder,
             isShown: showsSectionInLoadingSkeleton,
-            estimatedHeight: { Double(loadingSkeletonBlock(for: $0, contentWidth: width).estimatedHeight(contentWidth: width)) },
+            estimatedHeight: { section in
+                let width = skeletonWidth(isFull: spans[section])
+                return Double(loadingSkeletonBlock(for: section, contentWidth: width).estimatedHeight(contentWidth: width))
+            },
             spacing: 24,
-            // 封面占掉大半屏时也至少画下面一块;两栏时两栏各有一屏高。
-            availableHeight: max(viewport - heroHeight, 1) * (usesTwoColumnHome ? 2 : 1)
+            // 封面占掉大半屏时也至少画下面一块;并排的区块各占一半高度,多画一倍。
+            availableHeight: max(viewport - heroHeight, 1) * (spans.isEmpty ? 1 : 2)
         )
     }
 
@@ -3590,13 +3617,15 @@ struct HomeView: View {
             card: CGSize(width: album, height: Self.coverCardHeight(width: album)),
             artwork: album, circular: false, rows: rows, spacing: 14, inset: 20
         )
-        // 网格的列数:按各区块自己的最小列宽在这一栏里排得下几列,手机上通常两列。
-        func columns(minimum: CGFloat, spacing: CGFloat) -> Int {
-            max(2, Int((contentWidth + spacing) / (minimum + spacing)))
+        // 网格的列数和真内容同一套算法(`HomeSectionGrid`),换上来时格子一样大。
+        let tracks = HomeGridPolicy.tracks(for: section, on: canvasTraits.grid, coverWidth: Double(album), artistStyle: homeLayout.artistStyle)
+        func grid(inset: CGFloat = 0) -> (columns: Int, rows: Int) {
+            let columns = max(2, tracks.columnCount(width: Double(contentWidth - inset)))
+            return (columns, min(3, max(1, (sectionItemCount(section) + columns - 1) / columns)))
         }
-        func gridRows(_ section: HomeSectionKind, fallback: Int, columns: Int) -> Int {
-            let count = sectionItemCount(section, fallback)
-            return min(3, max(1, (count + columns - 1) / columns))
+        func coverGrid(circular: Bool = false) -> HomeLoadingSkeletonBlock {
+            let shape = grid()
+            return .init(.grid(columns: shape.columns, rows: shape.rows, circular: circular))
         }
         switch section {
         case .continueSpaces:
@@ -3613,7 +3642,7 @@ struct HomeView: View {
             )
             let lead = ListeningIntentShelfPolicy.leadPlacement(columns: columns, otherTiles: .max)
             let tiles = ListeningIntentShelfPolicy.collapsedGridCount(
-                limit: sectionItemCount(.startListening, HomeSectionLayoutPolicy.defaultItemCount(for: .startListening)),
+                limit: sectionItemCount(.startListening),
                 columns: columns,
                 available: .max,
                 lead: lead
@@ -3623,8 +3652,7 @@ struct HomeView: View {
             return .init(.card(height: 152))
         case .continueListening:
             if style == .list {
-                let count = min(sectionItemCount(.continueListening, usesPadMetrics ? 8 : 5), 8)
-                return .init(.list(rows: count, rowHeight: 60, artwork: 48, spacing: 8, filled: true))
+                return .init(.list(rows: min(sectionItemCount(section), 8), rowHeight: 60, artwork: 48, spacing: 8, filled: true))
             }
             let width: CGFloat = usesPadMetrics ? 300 : 250
             return .init(.row(card: CGSize(width: width, height: 60), artwork: nil, circular: false, rows: rows, spacing: 10, inset: 20))
@@ -3641,7 +3669,7 @@ struct HomeView: View {
             case .featured:
                 return .init(.card(height: album + 220))
             case .list:
-                return .init(.list(rows: min(sectionItemCount(section, 12), 3), rowHeight: 108, artwork: 64, spacing: 12, filled: false))
+                return .init(.list(rows: min(sectionItemCount(section), 3), rowHeight: 108, artwork: 64, spacing: 12, filled: false))
             }
         case .audiobooks:
             return .init(.row(card: CGSize(width: album, height: album + 46), artwork: album, circular: false, rows: 1, spacing: 12, inset: 20))
@@ -3651,28 +3679,24 @@ struct HomeView: View {
             if style == .carousel {
                 return .init(.row(card: CGSize(width: 64, height: 76), artwork: 52, circular: false, rows: rows, spacing: 16, inset: 20))
             }
-            return .init(.iconGrid(rows: gridRows(.quickAccess, fallback: 9, columns: 3)))
+            let shape = grid(inset: 2 * HomeEditorBlockMetrics.quickAccessInset)
+            return .init(.iconGrid(columns: shape.columns, rows: shape.rows))
         case .forYou:
             if style == .list {
-                let count = min(sectionItemCount(.forYou, usesPadMetrics ? 8 : 5), 8)
-                return .init(.list(rows: count, rowHeight: 74, artwork: 54, spacing: 8, filled: true))
+                return .init(.list(rows: min(sectionItemCount(section), 8), rowHeight: 74, artwork: 54, spacing: 8, filled: true))
             }
             let card = usesPadMetrics ? CGSize(width: 372, height: 176) : CGSize(width: 316, height: 164)
             return .init(.row(card: card, artwork: nil, circular: false, rows: 1, spacing: 14, inset: 20))
         case .playlists:
             switch style {
             case .carousel: return .init(albumRow)
-            case .grid:
-                let count = columns(minimum: album, spacing: 16)
-                return .init(.grid(columns: count, rows: gridRows(.playlists, fallback: usesPadMetrics ? 12 : 6, columns: count), circular: false))
-            case .list:
-                let count = min(sectionItemCount(.playlists, usesPadMetrics ? 5 : 4), 8)
-                return .init(.list(rows: count, rowHeight: 68, artwork: 54, spacing: 0, filled: false))
+            case .grid: return coverGrid()
+            case .list: return .init(.list(rows: min(sectionItemCount(section), 8), rowHeight: 68, artwork: 54, spacing: 0, filled: false))
             }
         case .folders:
             switch style {
             case .carousel: return .init(albumRow)
-            case .grid: return .init(.grid(columns: columns(minimum: album, spacing: 16), rows: 2, circular: false))
+            case .grid: return .init(.grid(columns: grid().columns, rows: 2, circular: false))
             case .list: return .init(.list(rows: 3, rowHeight: 54, artwork: 54, spacing: 29, filled: false))
             }
         case .listeningRanking:
@@ -3682,36 +3706,29 @@ struct HomeView: View {
             // 名次榜:分类胶囊、领奖台与第四名以后的卡片。
             return .init(.card(height: 480))
         case .topArtists:
-            if style == .grid {
-                let count = columns(minimum: 92, spacing: 16)
-                return .init(.grid(columns: count, rows: gridRows(.topArtists, fallback: usesPadMetrics ? 16 : 8, columns: count), circular: true))
-            }
+            let usesCards = homeLayout.artistStyle == .portraitCard
+            if style == .grid { return coverGrid(circular: !usesCards) }
+            if usesCards { return .init(albumRow) }
             return .init(.row(card: CGSize(width: 80, height: 102), artwork: 80, circular: true, rows: rows, spacing: 14, inset: 20))
         case .recentlyAdded:
             switch style {
             case .carousel: return .init(albumRow)
-            case .grid:
-                // 同 `recentlyAddedGridColumns`:iPad 最窄 150、手机横屏最窄 120,手机竖屏固定两列。
-                let count = usesPadMetrics
-                    ? columns(minimum: 150, spacing: 16)
-                    : heightClass.isCompact ? columns(minimum: 120, spacing: 16) : 2
-                return .init(.grid(columns: count, rows: gridRows(.recentlyAdded, fallback: usesPadMetrics ? 12 : 6, columns: count), circular: false))
-            case .list:
-                let count = min(sectionItemCount(.recentlyAdded, usesPadMetrics ? 8 : 6), 8)
-                return .init(.list(rows: count, rowHeight: 68, artwork: 54, spacing: 0, filled: false))
+            case .grid: return coverGrid()
+            case .list: return .init(.list(rows: min(sectionItemCount(section), 8), rowHeight: 68, artwork: 54, spacing: 0, filled: false))
             }
         case .stats:
             return .init(.card(height: 66), hasHeader: false)
         case .musicVideos:
-            let count = sectionItemCount(.musicVideos, HomeSectionLayoutPolicy.defaultItemCount(for: .musicVideos))
             switch style {
             case .grid:
-                // 两列 16:9 画面加两行字,估成整宽卡片一行行叠下来。
-                let cardHeight = (contentWidth - 40 - 12) / 2 * 9 / 16 + 46
-                let rows = min(3, max(1, (count + 1) / 2))
-                return .init(.card(height: CGFloat(rows) * cardHeight + CGFloat(rows - 1) * 18))
+                // 几列 16:9 画面加两行字,估成整宽卡片一行行叠下来。
+                let shape = grid()
+                let gutters = CGFloat(shape.columns - 1) * CGFloat(tracks.spacing)
+                let cell = (contentWidth - 40 - gutters) / CGFloat(shape.columns)
+                let cardHeight: CGFloat = cell * 9 / 16 + 46
+                return .init(.card(height: CGFloat(shape.rows) * cardHeight + CGFloat(shape.rows - 1) * 18))
             case .list:
-                return .init(.list(rows: min(count, 6), rowHeight: 88, artwork: 72, spacing: 0, filled: false))
+                return .init(.list(rows: min(sectionItemCount(section), 6), rowHeight: 88, artwork: 72, spacing: 0, filled: false))
             case .carousel:
                 let width = HomeMusicVideoMetrics.cardWidth(usesPadMetrics: usesPadMetrics)
                 return .init(.row(card: CGSize(width: width, height: width * 9 / 16 + 46), artwork: nil, circular: false, rows: 1, spacing: 14, inset: 20))
@@ -3721,15 +3738,8 @@ struct HomeView: View {
             case .carousel:
                 let width: CGFloat = usesPadMetrics ? 300 : 250
                 return .init(.row(card: CGSize(width: width, height: 60), artwork: nil, circular: false, rows: rows, spacing: 10, inset: 20))
-            case .list:
-                let count = min(sectionItemCount(.recentlyAddedSongs, HomeRecentlyAddedSongsMetrics.defaultItemCount(for: .list, usesPadMetrics: usesPadMetrics)), 8)
-                return .init(.list(rows: count, rowHeight: 61, artwork: 48, spacing: 0, filled: false))
-            case .grid:
-                // 同 `HomeRecentlyAddedSongsSection.gridColumns`:手机竖屏固定三列。
-                let count = usesPadMetrics
-                    ? columns(minimum: 130, spacing: 14)
-                    : heightClass.isCompact ? columns(minimum: 110, spacing: 14) : 3
-                return .init(.grid(columns: count, rows: gridRows(.recentlyAddedSongs, fallback: HomeRecentlyAddedSongsMetrics.defaultItemCount(for: .grid, usesPadMetrics: usesPadMetrics), columns: count), circular: false))
+            case .list: return .init(.list(rows: min(sectionItemCount(section), 8), rowHeight: 61, artwork: 48, spacing: 0, filled: false))
+            case .grid: return coverGrid()
             }
         }
     }
@@ -4045,7 +4055,7 @@ struct HomeView: View {
         let recentSongs = makeRecentSongs()
         let allPlaylists = library.playlistsForDisplay
         let likedPlaylist = allPlaylists.first { $0.id == MusicLibrary.likedSongsPlaylistID }
-        let playlistSection = PlaylistSection(allPlaylists, library: library, order: playlistOrder)
+        let playlistSection = PlaylistSection(allPlaylists, library: library, order: playlistOrder, selection: playlistSelection)
         let baseFinishedAt = Date()
 
         let heroFinishedAt = Date()
@@ -4091,7 +4101,7 @@ struct HomeView: View {
 
     private func updateHomeFavorites() {
         let listed = library.playlistsForDisplay
-        model.snapshot.playlistSection = PlaylistSection(listed, library: library, order: playlistOrder)
+        model.snapshot.playlistSection = PlaylistSection(listed, library: library, order: playlistOrder, selection: playlistSelection)
         model.snapshot.likedPlaylist = listed.first { $0.id == MusicLibrary.likedSongsPlaylistID }
         model.snapshot.quickItems = makeHomeQuickItems(allPlaylists: listed)
     }
@@ -4582,9 +4592,6 @@ struct HomeView: View {
 
     @ViewBuilder
     private func quickAccessSection(_ style: HomeSectionLayoutStyle, books: SpokenWordLibrarySnapshot) -> some View {
-        let items = Array(visibleQuickItems(books).prefix(
-            sectionItemCount(.quickAccess, HomeSectionLayoutPolicy.defaultItemCount(for: .quickAccess))
-        ))
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("home_section_quick_access")
@@ -4604,6 +4611,7 @@ struct HomeView: View {
             if style == .carousel {
                 // 横排档去掉整块底卡:一行图标本来就不高,再包一层圆角面板
                 // 会让它看着比内容重。
+                let items = Array(visibleQuickItems(books).prefix(sectionItemCount(.quickAccess)))
                 HomeQuickAccessCarousel(
                     items: items,
                     rowCount: carouselRowCount(.quickAccess, itemCount: items.count)
@@ -4611,18 +4619,13 @@ struct HomeView: View {
                     homeQuickDockItem(item, books: books)
                 }
             } else {
-                LazyVGrid(
-                    columns: Array(
-                        repeating: GridItem(.flexible(), spacing: 10),
-                        count: 3
-                    ),
-                    spacing: 14
-                ) {
-                    ForEach(items) { item in
-                        homeQuickDockItem(item, books: books)
-                    }
+                HomeSectionGrid(
+                    section: .quickAccess, items: visibleQuickItems(books),
+                    chosenCount: chosenItemCount(.quickAccess), baseCount: defaultItemCount(.quickAccess), rowSpacing: 14
+                ) { item, _ in
+                    homeQuickDockItem(item, books: books)
                 }
-                .padding(14)
+                .padding(HomeEditorBlockMetrics.quickAccessInset)
                 .background {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .fill(homeCardSurface)
@@ -4681,7 +4684,7 @@ struct HomeView: View {
                 NavigationLink {
                     SpokenWordBookDetailView(bookID: entry.id).mediaZoomDestination(.spokenWordBook, id: entry.id)
                 } label: {
-                    quickAccessDockLabel(title: entry.book.title) {
+                    quickAccessDockLabel(title: SpokenWordBookSupport.title(of: entry.book)) {
                         FavoriteBookArtwork(song: entry.coverSong, size: 52, cornerRadius: 9)
                             .mediaZoomSource(.spokenWordBook, id: entry.id, shape: .roundedRect(9))
                     }
@@ -4739,7 +4742,7 @@ struct HomeView: View {
         HomeOfflineForYouSection(
             results: displayedForYouResults,
             style: style,
-            listLimit: sectionItemCount(.forYou, usesPadMetrics ? 8 : 5),
+            listLimit: sectionItemCount(.forYou),
             usesPadMetrics: usesPadMetrics,
             editorMode: editorMode,
             cardSurface: homeCardSurface
@@ -4751,7 +4754,7 @@ struct HomeView: View {
     private func continueListeningSection(_ style: HomeSectionLayoutStyle) -> some View {
         RecentPlaybackSection(
             style: style,
-            limit: sectionItemCount(.continueListening, style == .list ? (usesPadMetrics ? 8 : 5) : 12),
+            limit: sectionItemCount(.continueListening),
             rows: carouselRows(.continueListening, height: 60, spacing: 10, itemCount: 12).count,
             startupSongs: model.snapshot.recentSongs
         ) {
@@ -4846,7 +4849,7 @@ struct HomeView: View {
             case .carousel:
                 // 横排一次只占一张卡的高度,这正是 issue #106 想要的:同样的内容
                 // 不再吃掉整屏,后面的「继续听」还留在首屏里。
-                let shownAlbums = albums.prefix(sectionItemCount(.recentlyAdded, usesPadMetrics ? 16 : 12))
+                let shownAlbums = albums.prefix(sectionItemCount(.recentlyAdded))
                 let cardWidth = coverCardWidth(for: .recentlyAdded)
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHGrid(rows: carouselRows(.recentlyAdded, height: Self.coverCardHeight(width: cardWidth), itemCount: shownAlbums.count), spacing: 14) {
@@ -4864,7 +4867,7 @@ struct HomeView: View {
                 .pmStopsAtVerticalBar()
             case .list:
                 VStack(spacing: 0) {
-                    let displayed = Array(albums.prefix(sectionItemCount(.recentlyAdded, usesPadMetrics ? 8 : 6)))
+                    let displayed = Array(albums.prefix(sectionItemCount(.recentlyAdded)))
                     ForEach(Array(displayed.enumerated()), id: \.element.id) { index, tile in
                         NavigationLink(value: HomeLibraryPage.recentAlbum(tile.id)) {
                             albumListRow(tile.album)
@@ -4879,14 +4882,15 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 20)
             case .grid:
-                LazyVGrid(columns: recentlyAddedGridColumns, spacing: 20) {
-                    ForEach(albums.prefix(sectionItemCount(.recentlyAdded, usesPadMetrics ? 12 : 6))) { tile in
-                        NavigationLink(value: HomeLibraryPage.recentAlbum(tile.id)) {
-                            AlbumCardView(album: tile.album, showsSongCount: true, usesCoverZoomSource: true)
-                        }
-                        .buttonStyle(.pmPressable)
-                        .contextMenu { Toggle("home_show_preview_albums", isOn: $showsExternalAlbums) }
+                HomeSectionGrid(
+                    section: .recentlyAdded, items: albums, chosenCount: chosenItemCount(.recentlyAdded),
+                    baseCount: defaultItemCount(.recentlyAdded), rowSpacing: 20
+                ) { tile, _ in
+                    NavigationLink(value: HomeLibraryPage.recentAlbum(tile.id)) {
+                        AlbumCardView(album: tile.album, showsSongCount: true, usesCoverZoomSource: true)
                     }
+                    .buttonStyle(.pmPressable)
+                    .contextMenu { Toggle("home_show_preview_albums", isOn: $showsExternalAlbums) }
                 }
                 .padding(.horizontal, 20)
                 // iPhone Duo 竖栏:最右一列封面伸进竖栏,系统的玻璃胶囊浮在上面。
@@ -4898,14 +4902,13 @@ struct HomeView: View {
     /// 「最近添加的歌曲」:摆出来几首按排布给默认值(列表六首、横排两行十二首、网格三列三行),
     /// 界面编辑里调过就照调的;播放键与点歌排进队列的是整份(最多 30 首)。
     private func recentlyAddedSongsSection(_ style: HomeSectionLayoutStyle) -> some View {
-        let fallback = HomeRecentlyAddedSongsMetrics.defaultItemCount(for: style, usesPadMetrics: usesPadMetrics)
-        return HomeOfflineRecentlyAddedSongs(
+        HomeOfflineRecentlyAddedSongs(
             pool: model.snapshot.recentlyAddedSongs,
-            limit: sectionItemCount(.recentlyAddedSongs, fallback),
+            limit: sectionItemCount(.recentlyAddedSongs),
+            fillsLastRow: chosenItemCount(.recentlyAddedSongs) == nil,
             style: style,
             rows: { carouselRowCount(.recentlyAddedSongs, itemCount: $0) },
             usesPadMetrics: usesPadMetrics,
-            isCompactHeight: heightClass.isCompact,
             isInteractive: !editorMode
         ) {
             homeViewAllLink(.recentlyAddedSongs, id: "home.recentSongs.viewAll")
@@ -4918,24 +4921,6 @@ struct HomeView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
-    }
-
-    /// 「最近添加」网格的列方案。
-    ///
-    /// 手机竖屏照旧钉死两列 —— 换成按最小宽自适应的话，开了显示放大的小屏
-    /// (逻辑宽 320) 会掉成一列。手机横屏反过来:一行只有两列时每列三百多点，
-    /// 一张方形封面就占满整屏，所以按最小宽自适应铺成四五列。
-    private var recentlyAddedGridColumns: [GridItem] {
-        if usesPadMetrics {
-            return [GridItem(.adaptive(minimum: 150), spacing: 16, alignment: .top)]
-        }
-        if heightClass.isCompact {
-            return [GridItem(.adaptive(minimum: 120), spacing: 16, alignment: .top)]
-        }
-        return [
-            GridItem(.flexible(), spacing: 16, alignment: .top),
-            GridItem(.flexible(), spacing: 16, alignment: .top),
-        ]
     }
 
     private func albumListRow(_ album: Album) -> some View {
@@ -4988,20 +4973,18 @@ struct HomeView: View {
                 .padding(.horizontal, 20)
 
             if style == .grid {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 92), spacing: 14, alignment: .top)],
-                    spacing: 16
-                ) {
-                    ForEach(displayed.prefix(sectionItemCount(.topArtists, usesPadMetrics ? 16 : 8))) { artist in
-                        NavigationLink(value: artist) { artistBubble(artist) }
-                            .buttonStyle(.pmPressable)
-                    }
+                HomeSectionGrid(
+                    section: .topArtists, items: displayed, chosenCount: chosenItemCount(.topArtists),
+                    baseCount: defaultItemCount(.topArtists), rowSpacing: 16
+                ) { artist, _ in
+                    NavigationLink(value: artist) { artistBubble(artist) }
+                        .buttonStyle(.pmPressable)
                 }
                 .padding(.horizontal, 20)
                 // iPhone Duo 竖栏:最右一列头像伸进竖栏,系统的玻璃胶囊浮在上面。
                 .pmCoversExtendUnderVerticalBar()
             } else {
-                let shownArtists = displayed.prefix(sectionItemCount(.topArtists, usesPadMetrics ? 16 : 8))
+                let shownArtists = displayed.prefix(sectionItemCount(.topArtists))
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHGrid(rows: carouselRows(.topArtists, height: 104, itemCount: shownArtists.count), spacing: 14) {
                         ForEach(shownArtists) { artist in
@@ -5046,47 +5029,6 @@ struct HomeView: View {
             } catch {
                 plog("🏠 top artists catalog read failed (\(error))")
             }
-        }
-    }
-
-    /// 同 `topArtistsForHome`:可见艺人里名字与听过的艺人一字不差的那位(按听的先后、去重),
-    /// 不到 `limit` 位时按艺人列表的顺序补上没出现过的。
-    nonisolated static func catalogTopArtists(
-        reader: LibraryCatalogReader,
-        historyNames: [String],
-        limit: Int
-    ) async throws -> [Artist] {
-        try await reader.read { catalog in
-            let keys = try catalog.artistKeys(visibleOnly: true).keys
-            var result: [Artist] = []
-            var seen = Set<String>()
-            if !historyNames.isEmpty {
-                let visibleKeys = Set(keys)
-                var byName: [String: Artist?] = [:]
-                for name in historyNames {
-                    if byName[name] == nil {
-                        let id = LibraryCatalogReader.artistIDs(forNames: [name]).first
-                        let artist = try id.flatMap { try catalog.artistKey(id: $0) }
-                            .flatMap { visibleKeys.contains($0) ? $0 : nil }
-                            .flatMap { try catalog.artists(keys: [$0], visibleCounts: true).first }
-                        byName[name] = .some(artist?.name == name ? artist : nil)
-                    }
-                    if let artist = byName[name] ?? nil, seen.insert(artist.id).inserted {
-                        result.append(artist)
-                    }
-                }
-            }
-            var start = 0
-            while result.count < limit, start < keys.count {
-                let end = min(keys.count, start + max(limit, 64))
-                for artist in try catalog.artists(keys: keys[start..<end], visibleCounts: true)
-                where seen.insert(artist.id).inserted {
-                    result.append(artist)
-                    if result.count >= limit { break }
-                }
-                start = end
-            }
-            return result
         }
     }
 

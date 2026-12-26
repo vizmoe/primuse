@@ -30,138 +30,6 @@ enum WidgetRenderDiagnostics {
     }
 }
 
-#if os(macOS)
-@MainActor
-final class MacWidgetLyricsPublisher {
-    struct State {
-        var song: Song?
-        var artist: String
-        var position: TimeInterval
-        var isPlaying: Bool
-    }
-
-    private struct Identity: Equatable {
-        let songID: String
-        let lyricsFileName: String?
-    }
-
-    let state: () -> State?
-    private let load: (Song) async -> [LyricLine]
-    let enabled: () -> Bool
-    let publish: (LyricsSnapshot?) -> Void
-    private let notificationCenter: NotificationCenter
-    private var observers: [NSObjectProtocol] = []
-    private var task: Task<Void, Never>?
-    private var identity: Identity?
-    private var generation: UInt64 = 0
-    private var hasCleared = false
-    private var lastEnabled: Bool?
-    var lastPublishedSnapshot: LyricsSnapshot?
-
-    init(
-        state: @escaping () -> State?,
-        load: @escaping (Song) async -> [LyricLine],
-        enabled: @escaping () -> Bool = {
-            WidgetSettings.syncEnabled()
-                && WidgetSettings.widgetEnabled(PrimuseConstants.widgetLyricsEnabledKey)
-                && WidgetSettings.sharedDataScope().includesLyrics
-        },
-        publish: @escaping (LyricsSnapshot?) -> Void = { snapshot in
-            if let snapshot { snapshot.save() } else { LyricsSnapshot.clear() }
-            for kind in ["LyricsWidget", "NowPlayingWidget", "NowPlayingClassicWidget"] {
-                WidgetCenter.shared.reloadTimelines(ofKind: kind)
-            }
-        },
-        notificationCenter: NotificationCenter = .default
-    ) {
-        self.state = state
-        self.load = load
-        self.enabled = enabled
-        self.publish = publish
-        self.notificationCenter = notificationCenter
-        for name in [Notification.Name.primuseLyricsDidChange, .primuseLyricsDidCache] {
-            observers.append(notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                let songID = note.object as? String ?? note.userInfo?["songID"] as? String
-                Task { @MainActor [weak self] in
-                    guard let self, let songID, self.state()?.song?.id == songID else { return }
-                    self.refresh(force: true)
-                }
-            })
-        }
-        // 偏好变更在写入线程上同步送达，挂主队列会让后台写偏好等主线程。
-        observers.append(notificationCenter.addObserver(
-            forName: UserDefaults.didChangeNotification, object: nil, queue: nil
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.enabled() != self.lastEnabled else { return }
-                self.refresh()
-            }
-        })
-    }
-
-    isolated deinit {
-        task?.cancel()
-        for observer in observers { notificationCenter.removeObserver(observer) }
-    }
-
-    func stop() {
-        task?.cancel(); task = nil; generation &+= 1; lastPublishedSnapshot = nil
-        for observer in observers { notificationCenter.removeObserver(observer) }
-        observers.removeAll()
-    }
-
-    func refresh(force: Bool = false) {
-        let isEnabled = enabled()
-        lastEnabled = isEnabled
-        guard isEnabled, let song = state()?.song else {
-            generation &+= 1; task?.cancel(); task = nil; identity = nil; lastPublishedSnapshot = nil
-            if !hasCleared { publish(nil); hasCleared = true }
-            return
-        }
-        let requested = Identity(songID: song.id, lyricsFileName: song.lyricsFileName)
-        guard force || requested != identity else { return }
-        if identity?.songID != requested.songID, !hasCleared {
-            lastPublishedSnapshot = nil; publish(nil); hasCleared = true
-        }
-        identity = requested
-        generation &+= 1
-        let token = generation
-        task?.cancel()
-        task = Task { [weak self, load] in
-            guard !Task.isCancelled else { return }
-            let lines = await load(song)
-            guard let self, !Task.isCancelled, self.generation == token else { return }
-            self.task = nil
-            guard self.enabled(), let latest = self.state(),
-                  latest.song?.id == requested.songID,
-                  latest.song?.lyricsFileName == requested.lyricsFileName else { return }
-            guard !lines.isEmpty else {
-                self.identity = nil; self.lastPublishedSnapshot = nil
-                if !self.hasCleared { self.publish(nil); self.hasCleared = true }
-                return
-            }
-            let widgetLines = lines.map { WidgetLyricLine(time: $0.timestamp, text: $0.text) }
-            let playback = PlaybackState.load()
-            let snapshot = LyricsSnapshot(
-                songID: song.id, title: song.title, artist: latest.artist,
-                coverImageName: playback?.currentSongID == song.id ? playback?.coverImageName : nil,
-                lines: widgetLines,
-                anchorIndex: WidgetLyricsPresentationPolicy.anchorIndex(for: latest.position, in: widgetLines),
-                playbackPosition: latest.position, isPlaying: latest.isPlaying,
-                writingDirection: LyricWritingDirectionPolicy.resolve(in: lines)
-            )
-            self.lastPublishedSnapshot = snapshot
-            self.publish(snapshot)
-            self.hasCleared = false
-        }
-    }
-
-    func waitForPendingPublication() async {
-        while let task { await task.value }
-    }
-}
-#endif
-
 extension AudioPlayerService {
     // MARK: - Shared Playback State
 
@@ -457,7 +325,7 @@ extension AudioPlayerService {
             }
         }
         guard !isRestoringPlaybackSession, !isPlayingDebugFixture else { return }
-        guard let song = currentSong else {
+        guard let shown = currentSong else {
             guard clearWhenEmpty else { return }
             guard playbackSessionRestoreLifecycle.permitsEmptySessionClear else {
                 // During launch, scene activation publishes an empty player
@@ -470,7 +338,8 @@ extension AudioPlayerService {
             didDrainSynchronously = flushImmediately
             return
         }
-        if let overrideSnapshot = deferredPersistSessionSnapshotOverride(currentSong: song) {
+        let (song, progress, length) = queuePlace(for: shown)
+        if let overrideSnapshot = deferredPersistSessionSnapshotOverride(song: song, time: progress, duration: length) {
             submitPlaybackSessionPersistence(
                 .save(overrideSnapshot),
                 flushImmediately: flushImmediately,
@@ -511,13 +380,12 @@ extension AudioPlayerService {
             podcastQueue.append(song)
         }
 
-        let progress = isPlaying ? interpolatedTime() : currentTime
         let snapshot = PlaybackSessionSnapshot(
             queueSongIDs: snapshotQueueIDs,
             currentSongID: song.id,
             currentIndex: snapshotCurrentIndex,
             currentTime: isLiveRadio ? 0 : progress,
-            duration: isLiveRadio ? 0 : duration,
+            duration: isLiveRadio ? 0 : length,
             wasPlaying: isPlaying,
             shuffleEnabled: shuffleEnabled,
             shuffledIndices: snapshotShuffleOrder,
@@ -607,6 +475,18 @@ extension AudioPlayerService {
         #endif
     }
 
+    /// Playback rate reflected in widget snapshots and lyrics timelines across iOS and macOS.
+    var widgetPlaybackClockRate: Double {
+        WidgetPlaybackTimingPolicy.resolvedClockRate(
+            requestedPlaybackRate: Double(requestedPlaybackRate),
+            isLiveRadio: isLiveRadio,
+            isAppleMusicMode: isAppleMusicMode,
+            isCastingMode: isCastingMode,
+            isSystemAudioPlaybackActive: isSystemAudioPlaybackActive,
+            systemAudioUsesNativePodcastStream: systemAudioUsesNativePodcastStream
+        )
+    }
+
     func updatePlaybackState(leavingForeground: Bool = false) {
         PlaybackResourcePriorityController.shared.updateActivePlayback(isPlaying: isPlaying)
         #if os(macOS)
@@ -617,9 +497,11 @@ extension AudioPlayerService {
                     guard let self else { return nil }
                     return .init(
                         song: self.isLiveRadio ? nil : self.currentSong,
-                        artist: self.displayedArtistName(for: self.currentSong) ?? "",
+                        artist: self.nowPlayingItemText.subtitle ?? "",
                         position: self.currentTime,
-                        isPlaying: self.isPlaybackActuallyActive
+                        isPlaying: self.isPlaybackActuallyActive,
+                        title: self.nowPlayingItemText.title,
+                        playbackRate: self.widgetPlaybackClockRate
                     )
                 },
                 load: { song in
@@ -628,14 +510,12 @@ extension AudioPlayerService {
             )
         }
         widgetLyricsPublisher?.refresh()
-        let sampledCurrentTime = currentTime
-        let sampledAt = Date()
         let request = MacWidgetPlaybackPublishRequest(
             currentSong: currentSong,
             artistDisplayName: displayedArtistName(for: currentSong),
             isPlaying: isPlaybackActuallyActive,
-            sampledAt: sampledAt,
-            currentTime: sampledCurrentTime,
+            sampledAt: Date(),
+            currentTime: currentTime,
             duration: duration,
             queueSongIDs: [],
             playbackKind: playbackKind,
@@ -644,7 +524,9 @@ extension AudioPlayerService {
             isLiked: currentSong.map { song in library.map { NowPlayingLibraryActions.isLiked(song, library: $0) } ?? false },
             spokenWord: widgetSpokenWordInfo(),
             listeningSpace: currentSong.map { listeningSpace(of: $0) },
-            sequence: MacWidgetPlaybackPublisher.nextSequence()
+            sequence: MacWidgetPlaybackPublisher.nextSequence(),
+            names: spokenWordNames,
+            playbackRate: widgetPlaybackClockRate
         )
         let lyricsPublisher = widgetLyricsPublisher
         Task { await MacWidgetPlaybackPublisher.shared.enqueue(request, lyricsPublisher: lyricsPublisher) }
@@ -659,9 +541,15 @@ extension AudioPlayerService {
         guard WidgetSettings.syncEnabled(),
               WidgetSettings.widgetEnabled(PrimuseConstants.widgetNowPlayingEnabledKey) else {
             PlaybackState.clear()
+            lastWidgetCoverKey = nil
             lastWidgetTimelineSignature = nil
             #if os(iOS)
-            reloadPlayPauseControlIfNeeded(isPlaying: false)
+            if !WidgetSettings.syncEnabled() {
+                _ = RecentAlbumsStore.clear()
+                let seq = IOSWidgetCoverPublisher.nextSequence()
+                Task { await IOSWidgetCoverPublisher.shared.enqueueClear(sequence: seq) }
+            }
+            reloadPlayPauseControlIfNeeded(isPlaying: false, isLive: false)
             publishWidgetLyricsIfNeeded()
             #endif
             WidgetCenter.shared.reloadAllTimelines()
@@ -678,13 +566,18 @@ extension AudioPlayerService {
 
         var coverName: String?
         var recentAlbumsChanged = false
+        // 新封面还在后台写。这时就让小组件重画会先闪一下占位图，欠到写完再画（`handleIOSWidgetCoverResult`）。
+        var isWritingCover = false
         let recentAlbumsEnabled = scope.includesCover
             && WidgetSettings.widgetEnabled(PrimuseConstants.widgetRecentAlbumsEnabledKey)
 
         if !scope.includesCover {
-            // 收窄共享范围时移除之前允许展示的封面。
-            clearSharedWidgetCovers()
+            // 收窄共享范围时在后台线程移除之前允许展示的封面。
             lastWidgetCoverKey = nil
+            #if os(iOS)
+            let seq = IOSWidgetCoverPublisher.nextSequence()
+            Task { await IOSWidgetCoverPublisher.shared.enqueueClear(sequence: seq) }
+            #endif
             if WidgetSettings.widgetEnabled(PrimuseConstants.widgetRecentAlbumsEnabledKey),
                RecentAlbumsStore.clear() {
                 recentAlbumsChanged = true
@@ -693,55 +586,36 @@ extension AudioPlayerService {
             let sharedCoverName = "widget_cover.png"
             // 有声内容在小组件里画成书封（整张封面垫模糊底）；同一首歌改了归类也要重画。
             let keepsWholeCover = currentItemIsSpokenWord && !isLiveRadio
-            let coverPixelSize: CGFloat = fullBleedArtwork ? 600 : 300
-            let coverContent = WidgetBookCoverRenderer.coverContent(for: song)
-            let coverKey = WidgetBookCoverRenderer.coverKey(
-                songID: song.id,
-                keepsWholeCover: keepsWholeCover,
-                coverContent: coverContent
-            ) + "\u{1F}\(Int(coverPixelSize))"
-            let needsSharedCoverRefresh = coverKey != lastWidgetCoverKey || !sharedWidgetCoverExists(named: sharedCoverName)
-
-            if needsSharedCoverRefresh {
-                if let writtenCoverName = writeWidgetCover(
-                    song: song,
-                    fileName: sharedCoverName,
-                    size: coverPixelSize,
-                    keepsWholeCover: keepsWholeCover
-                ) {
-                    coverName = writtenCoverName
-                    lastWidgetCoverKey = coverKey
-                    pdiag("[WidgetCover] write song=\(song.id) content=\(coverContent ?? "-") ok=true")
-                } else {
-                    pdiag("[WidgetCover] write song=\(song.id) content=\(coverContent ?? "-") ok=false")
-                    // Current song has no usable cover. Any existing
-                    // widget_cover.png belongs to the *previous* song, so
-                    // reusing it would show the wrong album art for this whole
-                    // track. Delete it and leave coverName nil so the widget
-                    // falls back to its placeholder gradient; keep
-                    // lastWidgetCoverKey nil so the next event retries.
-                    removeSharedWidgetCover(named: sharedCoverName)
-                    lastWidgetCoverKey = nil
-                    #if os(iOS)
-                    requestAppleMusicWidgetArtwork(for: song, pixelSize: Int(coverPixelSize))
-                    #endif
-                }
-
-                if recentAlbumsEnabled, let albumEntry = makeRecentAlbumEntry(for: song) {
-                    // 「收听台」最近播放的专辑封面:以前只在文件不在时写,专辑换了封面一直是旧图。
-                    if let albumCoverName = albumEntry.coverImageName,
-                       !sharedWidgetCoverExists(named: albumCoverName)
-                        || widgetAlbumCoverContents[albumEntry.id] != coverContent,
-                       writeWidgetCover(song: song, fileName: albumCoverName, size: 200) != nil {
-                        widgetAlbumCoverContents[albumEntry.id] = coverContent
-                    }
-                    if RecentAlbumsStore.record(albumEntry) {
-                        recentAlbumsChanged = true
-                    }
-                }
-            } else {
+            let coverPixelSize = fullBleedArtwork ? 600 : 300
+            #if os(iOS)
+            let appleMusicData = widgetAppleMusicArtwork?.songID == song.id ? widgetAppleMusicArtwork?.data : nil
+            let coverKey = "\(song.id)\u{1F}\(keepsWholeCover)\u{1F}\(coverPixelSize)\u{1F}\(coverRevision)\u{1F}\(song.coverArtFileName ?? "")\u{1F}\(appleMusicData == nil ? "" : "am")"
+            if coverKey == lastWidgetCoverKey {
                 coverName = sharedCoverName
+            } else {
+                // 共用的那张图马上要换成这一首的：写完之前又切回上一首，也得重写，不能当成还是它的。
+                lastWidgetCoverKey = nil
+                isWritingCover = true
+                let albumEntry = recentAlbumsEnabled ? makeRecentAlbumEntry(for: song) : nil
+                let previousAlbumContent = albumEntry.flatMap { widgetAlbumCoverContents[$0.id] }
+                let job = IOSWidgetCoverJob(
+                    sequence: IOSWidgetCoverPublisher.nextSequence(),
+                    song: song,
+                    coverKey: coverKey,
+                    fileName: sharedCoverName,
+                    pixelSize: coverPixelSize,
+                    keepsWholeCover: keepsWholeCover,
+                    appleMusicArtworkData: appleMusicData,
+                    recentAlbumEntry: albumEntry,
+                    previousAlbumCoverContent: previousAlbumContent
+                )
+                Task { [weak self] in
+                    await IOSWidgetCoverPublisher.shared.enqueueSync(job) { result in
+                        self?.handleIOSWidgetCoverResult(result, song: song, pixelSize: coverPixelSize)
+                    }
+                }
             }
+            #endif
             if !recentAlbumsEnabled, RecentAlbumsStore.clear() {
                 recentAlbumsChanged = true
             }
@@ -753,9 +627,9 @@ extension AudioPlayerService {
         let sampledAt = Date()
         let state = PlaybackState(
             currentSongID: currentSong?.id,
-            songTitle: currentSong?.title,
-            artistName: displayedArtistName(for: currentSong),
-            albumTitle: currentSong?.albumTitle,
+            songTitle: spokenWordNames?.itemTitle ?? currentSong?.title,
+            artistName: spokenWordNames?.author ?? displayedArtistName(for: currentSong),
+            albumTitle: audiobookNowPlayingPresentation?.title ?? currentSong?.albumTitle,
             fileFormat: currentSong.map { $0.codecFormat.displayName },
             coverImageName: coverName,
             isPlaying: isPlaybackActuallyActive,
@@ -768,19 +642,23 @@ extension AudioPlayerService {
             // 曲库只在主 App 沙盒里，锁屏上的喜欢状态也要随快照发布。
             isLiked: currentSong.map { song in library.map { NowPlayingLibraryActions.isLiked(song, library: $0) } ?? false },
             updatedAt: sampledAt,
-            spokenWord: publishedSpokenWordInfo(scope: scope)
+            spokenWord: publishedSpokenWordInfo(scope: scope),
+            playbackRate: widgetPlaybackClockRate
         )
         guard state.save() else { return }
         #if os(iOS)
-        reloadPlayPauseControlIfNeeded(isPlaying: state.isPlaying)
-        publishWidgetLyricsIfNeeded(coverImageName: coverName)
+        reloadPlayPauseControlIfNeeded(isPlaying: state.isPlaying, isLive: state.isLiveStream)
+        if !isWritingCover { publishWidgetLyricsIfNeeded(coverImageName: coverName) }
         #endif
 
         let timelineSignature = Self.widgetTimelineSignature(for: state)
         if recentAlbumsChanged || artworkStyleChanged || timelineSignature != lastWidgetTimelineSignature {
-            lastWidgetTimelineSignature = timelineSignature
-            WidgetCenter.shared.reloadAllTimelines()
-            pdiag("[WidgetCover] reload song=\(state.currentSongID ?? "-") cover=\(coverName ?? "-") playing=\(state.isPlaying)")
+            // 留空表示还欠一次重画。
+            lastWidgetTimelineSignature = isWritingCover ? nil : timelineSignature
+            if !isWritingCover {
+                WidgetCenter.shared.reloadAllTimelines()
+                pdiag("[WidgetCover] reload song=\(state.currentSongID ?? "-") cover=\(coverName ?? "-") playing=\(state.isPlaying)")
+            }
         }
         WidgetRenderDiagnostics.logReceipts()
         #endif
@@ -794,10 +672,10 @@ extension AudioPlayerService {
     }
 
     #if os(iOS)
-    /// 控制中心和锁屏的播放开关单独刷新。首次发布也要覆盖上次进程留下的图标。
-    private func reloadPlayPauseControlIfNeeded(isPlaying: Bool) {
-        guard lastPlayPauseControlValue != isPlaying else { return }
-        lastPlayPauseControlValue = isPlaying
+    /// 控制中心和锁屏的播放开关单独刷新。停着的电台和停着的歌都画三角,打开后却一个画停止一个画暂停,所以是不是电台也要比。首次发布也要覆盖上次进程留下的图标。
+    private func reloadPlayPauseControlIfNeeded(isPlaying: Bool, isLive: Bool) {
+        if let last = lastPlayPauseControlState, last == (isPlaying, isLive) { return }
+        lastPlayPauseControlState = (isPlaying, isLive)
         reloadWidgetControl(PrimuseConstants.playPauseControlKind)
     }
 
@@ -853,97 +731,46 @@ extension AudioPlayerService {
     }
     #endif
 
-    /// Writes a cover image to the App Group shared container for Widget rendering.
-    /// Returns the filename if successful.
-    ///
-    /// iOS 与 macOS 共用同一 App Group 路径与文件名约定; widget 扩展的
-    /// WidgetCoverImageView / RecentAlbumCoverView 只按 coverImageName 从
-    /// App Group 容器读 JPEG, 两端别无他路, 故 macOS 也必须落盘真实封面,
-    /// 否则桌面 widget 永远只显示占位渐变。
-    @discardableResult
-    private func writeWidgetCover(
+    #if os(iOS)
+    private func handleIOSWidgetCoverResult(
+        _ result: IOSWidgetCoverResult,
         song: Song,
-        fileName: String,
-        size: CGFloat = 300,
-        keepsWholeCover: Bool = false
-    ) -> String? {
-        let coverSignpost = PrimuseSignposts.hitch.beginInterval("player.widgetCover")
-        defer { PrimuseSignposts.hitch.endInterval("player.widgetCover", coverSignpost) }
-        guard let containerURL = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: PrimuseConstants.appGroupIdentifier
-        ) else { return nil }
-
-        let store = MetadataAssetStore.shared
-
-        var coverData = store.displayCoverData(songID: song.id, reference: song.coverArtFileName)
-
-        #if os(iOS)
-        if coverData == nil, let held = widgetAppleMusicArtwork, held.songID == song.id {
-            coverData = held.data
+        pixelSize: Int
+    ) {
+        if let albumID = result.albumEntryID, let content = result.albumCoverContent {
+            widgetAlbumCoverContents[albumID] = content
         }
-        #endif
+        guard currentSong?.id == result.songID,
+              WidgetSettings.syncEnabled(),
+              WidgetSettings.widgetEnabled(PrimuseConstants.widgetNowPlayingEnabledKey),
+              WidgetSettings.sharedDataScope().includesCover else { return }
 
-        guard let data = coverData,
-              !ArtworkImageCompatibility.hasRedundantJPEGSampling(data) else { return nil }
-
-        let destinationURL = containerURL.appendingPathComponent(fileName)
-
-        #if os(iOS) || os(macOS)
-        guard let jpegData = WidgetPlaybackCoverCache.shared.jpeg(
-            from: data,
-            pixelSize: Int(size),
-            keepsWholeCover: keepsWholeCover
-        ) else { return nil }
-
-        do {
-            try jpegData.write(to: destinationURL, options: .atomic)
-            return fileName
-        } catch {
-            return nil
-        }
-        #else
-        return nil
-        #endif
-    }
-
-    private func sharedWidgetCoverExists(named fileName: String) -> Bool {
-        guard let containerURL = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: PrimuseConstants.appGroupIdentifier
-        ) else {
-            return false
-        }
-        return FileManager.default.fileExists(atPath: containerURL.appendingPathComponent(fileName).path)
-    }
-
-    /// Removes a stale shared widget cover so it isn't mistaken for the current
-    /// song's art when the current song has no usable cover.
-    private func removeSharedWidgetCover(named fileName: String) {
-        guard let containerURL = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: PrimuseConstants.appGroupIdentifier
-        ) else { return }
-        try? FileManager.default.removeItem(at: containerURL.appendingPathComponent(fileName))
-    }
-
-    /// Purges every widget cover file in the App Group container
-    /// (`widget_cover.png` + `widget_album_*`). Used when the user narrows the
-    /// shared-data scope below `cover`, so the WidgetKit extension stops
-    /// rendering album art that's no longer disclosed. Mirrors
-    /// `WidgetSharedStore.clearSharedCoverFiles()`, which is internal to
-    /// PrimuseKit and not reachable from this target.
-    private func clearSharedWidgetCovers() {
-        guard let containerURL = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: PrimuseConstants.appGroupIdentifier
-        ) else { return }
-        let fm = FileManager.default
-        try? fm.removeItem(at: containerURL.appendingPathComponent("widget_cover.png"))
-        guard let entries = try? fm.contentsOfDirectory(
-            at: containerURL,
-            includingPropertiesForKeys: nil
-        ) else { return }
-        for url in entries where url.lastPathComponent.hasPrefix("widget_album_") {
-            try? fm.removeItem(at: url)
+        if let coverName = result.coverName {
+            lastWidgetCoverKey = result.coverKey
+            if var state = PlaybackState.load(), state.currentSongID == result.songID {
+                state.coverImageName = coverName
+                if state.save() {
+                    publishWidgetLyricsIfNeeded(coverImageName: coverName)
+                    lastWidgetTimelineSignature = Self.widgetTimelineSignature(for: state)
+                    WidgetCenter.shared.reloadAllTimelines()
+                    pdiag("[WidgetCover] reload song=\(result.songID) cover=\(coverName) playing=\(state.isPlaying)")
+                }
+            } else {
+                updatePlaybackState()
+            }
+        } else {
+            lastWidgetCoverKey = nil
+            requestAppleMusicWidgetArtwork(for: song, pixelSize: pixelSize)
+            publishWidgetLyricsIfNeeded()
+            // 这首没有封面：欠着的那次重画现在补上。
+            if result.recentAlbumsChanged || lastWidgetTimelineSignature == nil {
+                lastWidgetTimelineSignature = PlaybackState.load().map(Self.widgetTimelineSignature(for:))
+                WidgetCenter.shared.reloadAllTimelines()
+                pdiag("[WidgetCover] reload song=\(result.songID) cover=-")
+            }
         }
     }
+    #endif
 
     private func makeRecentAlbumEntry(for song: Song) -> RecentAlbumEntry? {
         guard let rawAlbumTitle = song.albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -959,7 +786,7 @@ extension AudioPlayerService {
         let space = listeningSpace(of: song)
         return RecentAlbumEntry(
             id: albumKey,
-            title: rawAlbumTitle,
+            title: audiobookNowPlayingPresentation?.title ?? rawAlbumTitle,
             artistName: artistName,
             coverImageName: coverImageName,
             albumID: song.albumID,
@@ -994,6 +821,7 @@ extension AudioPlayerService {
             state.isLiked == true ? "1" : "0",
             String(state.currentTime.rounded().finiteInt()),
             String(state.duration.rounded().finiteInt()),
+            String((state.effectivePlaybackRate * 1000).rounded().finiteInt()),
             Self.spokenWordSignature(state.spokenWord)
         ]
         return fields.joined(separator: "|")

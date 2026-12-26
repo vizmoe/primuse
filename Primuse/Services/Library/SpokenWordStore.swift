@@ -51,8 +51,8 @@ final class SpokenWordStore {
     /// 只有手机、Mac 上的 `shared`:电视自己存着同一份目录(`TVStore` 的 folder-*.json),
     /// 测试实例不碰全局的分书目录。
     private let persistsBookItemFolders: Bool
-    @ObservationIgnored private var cloudPushTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingCloudUrgency: CloudUrgency?
+    /// 什么时候把上面这些推给 iCloud。
+    @ObservationIgnored private(set) lazy var cloudPush = SpokenWordCloudPushSchedule { [weak self] in await self?.reconcileCloud() }
     @ObservationIgnored private var isRegisteredWithCloud = false
 
     /// `storeURL` is for tests; the app uses `shared`, the only instance that
@@ -159,6 +159,8 @@ extension SpokenWordStore {
         var podcastSongIDs: [String]?
         // crash-pattern: allow song-id-collection-property explicit user overrides marking individual tracks as ambient sound
         var ambientSongIDs: [String]?
+        var excludedFolderTags: [String]?
+        var folderOnlyTags: [String]?
         var ledger: SpokenWordSyncLedger?
         var remoteListeningAt: [String: Date]?
     }
@@ -175,8 +177,6 @@ extension SpokenWordStore {
 
     /// Key-value store key for the synced document.
     static let cloudStorageKey = "primuse_spoken_word_sync_v1"
-    private static let promptCloudPushDelay: Duration = .seconds(3)
-    private static let relaxedCloudPushDelay: Duration = .seconds(90)
 
     static let shared = SpokenWordStore()
 
@@ -498,11 +498,6 @@ extension SpokenWordStore {
         return table
     }
 
-    /// Whether `path` of a source is tagged as spoken word.
-    func isSpokenWordFolder(sourceID: String, path: String) -> Bool {
-        overrides[SpokenWordFolderTag.overrideKey(sourceID: sourceID, path: path)] == .spokenWord
-    }
-
     /// Tags (or untags) a scanned folder. The library is reclassified shortly
     /// after, once for a burst of changes.
     func setSpokenWordFolder(_ isSpokenWord: Bool, sourceID: String, path: String) {
@@ -512,13 +507,8 @@ extension SpokenWordStore {
     private func setFolderTag(_ kind: ListeningContentKind?, sourceID: String, path: String) {
         let key = SpokenWordFolderTag.overrideKey(sourceID: sourceID, path: path)
         guard overrides[key] != kind else { return }
-        let wasPodcast = overrides[key] == .podcast
-        let wasAmbient = overrides[key] == .ambient
-        let now = Date()
+        ledger.noteKindChange(key, from: overrides[key], to: kind, at: Date())
         overrides[key] = kind
-        ledger.overrideChangedAt[key] = now
-        if wasPodcast || kind == .podcast { ledger.podcastMarkChangedAt[key] = now }
-        if wasAmbient || kind == .ambient { ledger.ambientMarkChangedAt[key] = now }
         didChange(cloud: .prompt)
         scheduleFolderTagReclassification()
     }
@@ -615,12 +605,7 @@ extension SpokenWordStore {
                   !entry.directories.contains(where: {
                       SourceDirectorySelectionPolicy.covers($0, tag.path, for: entry.type)
                   }) else { continue }
-            switch overrides.removeValue(forKey: key) {
-            case .podcast: ledger.podcastMarkChangedAt[key] = now
-            case .ambient: ledger.ambientMarkChangedAt[key] = now
-            default: break
-            }
-            ledger.overrideChangedAt[key] = now
+            ledger.noteKindChange(key, from: overrides.removeValue(forKey: key), to: nil, at: now)
             removed = true
         }
         let descriptorsChanged = descriptors != folderTagSources
@@ -686,20 +671,16 @@ extension SpokenWordStore {
     }
 
     /// Applies an explicit kind to whole selections (a song, an album, a
-    /// folder). Passing nil returns those songs to inference.
+    /// folder). Passing nil returns those songs to inference. 「其他」「不放进资料库」只标在文件夹上;单曲用「从资料库移除」。
     func setKind(_ kind: ListeningContentKind?, forSongIDs songIDs: [String]) {
-        guard !songIDs.isEmpty else { return }
+        guard !songIDs.isEmpty, kind?.isPlacementOnly != true else { return }
         var changed = false
         let now = Date()
         for songID in songIDs where overrides[songID] != kind {
-            let wasPodcast = overrides[songID] == .podcast
-            let wasAmbient = overrides[songID] == .ambient
-            overrides[songID] = kind
             // Stamped so a later correction on another device wins, and a
             // return to inference is not undone by an older override.
-            ledger.overrideChangedAt[songID] = now
-            if wasPodcast || kind == .podcast { ledger.podcastMarkChangedAt[songID] = now }
-            if wasAmbient || kind == .ambient { ledger.ambientMarkChangedAt[songID] = now }
+            ledger.noteKindChange(songID, from: overrides[songID], to: kind, at: now)
+            overrides[songID] = kind
             changed = true
         }
         // Positions and finished marks stay when an item becomes music: only
@@ -1052,8 +1033,8 @@ extension SpokenWordStore {
               let payload = try? JSONDecoder().decode(Payload.self, from: data) else { return }
         overrides = SpokenWordOverrideStorage.overrides(
             from: payload.overrides,
-            podcastSongIDs: Set(payload.podcastSongIDs ?? []),
-            ambientSongIDs: Set(payload.ambientSongIDs ?? [])
+            podcastSongIDs: Set(payload.podcastSongIDs ?? []), ambientSongIDs: Set(payload.ambientSongIDs ?? []),
+            excludedFolderTags: Set(payload.excludedFolderTags ?? []), folderOnlyTags: Set(payload.folderOnlyTags ?? [])
         )
         positions = payload.positions
         bookmarks = payload.bookmarks ?? [:]
@@ -1089,6 +1070,8 @@ extension SpokenWordStore {
                     finishedAt: finishedAt, bookRates: bookRates, archivedAt: archivedAt,
                     podcastSongIDs: SpokenWordOverrideStorage.podcastIDs(overrides).sorted(),
                     ambientSongIDs: SpokenWordOverrideStorage.ambientIDs(overrides).sorted(),
+                    excludedFolderTags: SpokenWordOverrideStorage.excludedFolderTags(overrides).sorted(),
+                    folderOnlyTags: SpokenWordOverrideStorage.folderOnlyTags(overrides).sorted(),
                     ledger: ledger, remoteListeningAt: confirmed
                 ))
             }
@@ -1097,7 +1080,7 @@ extension SpokenWordStore {
     }
 
     func flush(waitForWrites: Bool = true) {
-        if waitForWrites, let urgency = pendingCloudUrgency { scheduleCloudPush(urgency, immediately: true) }
+        if waitForWrites { cloudPush.pushNow() }
         persistLocally(waitForWrite: waitForWrites)
         if let pending = bookItemFolderSaveTask {
             pending.cancel()
@@ -1114,20 +1097,15 @@ extension SpokenWordStore {
                 positions: positions.mapValues { .init(position: $0.position, duration: $0.duration, updatedAt: $0.updatedAt) },
                 finishedAt: finishedAt, bookmarks: bookmarks, overrides: SpokenWordOverrideStorage.storedValues(overrides),
                 bookRates: bookRates, archivedAt: archivedAt, podcastSongIDs: SpokenWordOverrideStorage.podcastIDs(overrides),
-                ambientSongIDs: SpokenWordOverrideStorage.ambientIDs(overrides), ledger: ledger
+                ambientSongIDs: SpokenWordOverrideStorage.ambientIDs(overrides),
+                excludedFolderTags: SpokenWordOverrideStorage.excludedFolderTags(overrides),
+                folderOnlyTags: SpokenWordOverrideStorage.folderOnlyTags(overrides), ledger: ledger
             )
         }
     }
 
     func finishSceneWrites() async {
-        if pendingCloudUrgency != nil {
-            cloudPushTask?.cancel()
-            cloudPushTask = nil
-            pendingCloudUrgency = nil
-            await reconcileCloud()
-        } else {
-            await cloudPushTask?.value
-        }
+        await cloudPush.finish()
         persistLocally(waitForWrite: false)
         await localWrites.finishPendingWrites()
         await bookItemFolderWriteTask?.value
@@ -1152,19 +1130,8 @@ extension SpokenWordStore {
         return true
     }
 
-    /// 进度攒 90 秒，手动操作几秒内提交。
-    private func scheduleCloudPush(_ urgency: CloudUrgency, immediately: Bool = false) {
-        guard syncsThroughICloud else { return }
-        if !immediately, let pending = pendingCloudUrgency, pending >= urgency, cloudPushTask != nil { return }
-        pendingCloudUrgency = max(pendingCloudUrgency ?? urgency, urgency)
-        cloudPushTask?.cancel()
-        let delay = urgency == .prompt ? Self.promptCloudPushDelay : Self.relaxedCloudPushDelay
-        cloudPushTask = Task { [weak self] in
-            if !immediately { try? await Task.sleep(for: delay) }
-            guard !Task.isCancelled, let self else { return }
-            pendingCloudUrgency = nil
-            await reconcileCloud()
-        }
+    private func scheduleCloudPush(_ urgency: CloudUrgency) {
+        if syncsThroughICloud { cloudPush.schedule(urgency) }
     }
 
     private func mergeCloudCopy() {
@@ -1210,9 +1177,8 @@ extension SpokenWordStore {
             StoredPosition(position: $0.position, duration: $0.duration, updatedAt: $0.updatedAt)
         }
         let nextOverrides = SpokenWordOverrideStorage.overrides(
-            from: records.overrides,
-            podcastSongIDs: records.podcastSongIDs,
-            ambientSongIDs: records.ambientSongIDs
+            from: records.overrides, podcastSongIDs: records.podcastSongIDs, ambientSongIDs: records.ambientSongIDs,
+            excludedFolderTags: records.excludedFolderTags, folderOnlyTags: records.folderOnlyTags
         )
         let overridesChanged = nextOverrides != overrides || records.ledger.podcastMarkChangedAt != ledger.podcastMarkChangedAt
         let contentChanged = nextPositions != positions

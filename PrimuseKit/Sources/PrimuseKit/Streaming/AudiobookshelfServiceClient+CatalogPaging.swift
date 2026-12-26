@@ -148,8 +148,7 @@ extension AudiobookshelfServiceClient {
     typealias ExpectedMedia = (type: AudiobookshelfCatalogItem.MediaType, minimum: Int)
 
     /// 展开结果有时不再带 numTracks 或 numEpisodes。旧版的 numAudioFiles 包含排除项，不能当作可播放轨数。
-    public func expandedCatalogItems(for rows: [AudiobookshelfCatalogItem]) async throws
-        -> (items: [String: AudiobookshelfCatalogItem], missingCount: Int) {
+    public func expandedCatalogItems(for rows: [AudiobookshelfCatalogItem]) async throws -> AudiobookshelfExpansion {
         var ids: [String] = []
         var seen = Set<String>()
         var expected: [String: ExpectedMedia] = [:]
@@ -163,21 +162,202 @@ extension AudiobookshelfServiceClient {
         return try await expandedCatalogItems(ids: ids, expected: expected)
     }
 
-    /// 精简行换成完整形态(批量接口每批 50 个,不支持时逐条)。一条都没取回来、又有错误时抛那个错误;
-    /// 部分没取回来时 `missingCount` 是没取回来的条数。
-    public func expandedCatalogItems(ids: [String], expectedEpisodes: [String: Int] = [:]) async throws
-        -> (items: [String: AudiobookshelfCatalogItem], missingCount: Int) {
+    struct ExpansionOutcome {
+        var items: [String: AudiobookshelfCatalogItem] = [:]
+        /// 头一个错误说明请求当时怎么样了;后面的可能只是服务端还没回来。
+        var firstError: Error?
+        var lastError: Error?
+
+        mutating func note(_ error: Error) {
+            firstError = firstError ?? error
+            lastError = error
+        }
+    }
+
+    /// 精简行换成完整形态(批量接口每批 50 个,不支持时逐条)。没取回来的列在 `unreadIDs` 里。
+    /// 一条都没取回来时先看服务端还在不在:不在就抛出那个错误;还在,就是这几本自己的问题,当成没读到。
+    public func expandedCatalogItems(ids: [String], expectedEpisodes: [String: Int] = [:]) async throws -> AudiobookshelfExpansion {
         try await expandedCatalogItems(ids: ids, expected: expectedEpisodes.mapValues { (.podcast, $0) })
     }
 
-    private func expandedCatalogItems(ids: [String], expected: [String: ExpectedMedia]) async throws
-        -> (items: [String: AudiobookshelfCatalogItem], missingCount: Int) {
-        guard !ids.isEmpty else { return ([:], 0) }
-        let outcome = try await expandedItems(ids: ids, expected: expected)
-        if outcome.items.isEmpty, let error = outcome.lastError { throw error }
-        let missing = ids.reduce(into: 0) { count, id in
-            if outcome.items[id] == nil { count += 1 }
+    private func expandedCatalogItems(ids: [String], expected: [String: ExpectedMedia]) async throws -> AudiobookshelfExpansion {
+        guard !ids.isEmpty else { return AudiobookshelfExpansion(items: [:], unreadIDs: [], unreadError: nil) }
+        var outcome = try await expandedItems(ids: ids, expected: expected)
+        var unread = ids.filter { outcome.items[$0] == nil }
+        var pending = outcome.firstError
+        var stopping = Set<String>()
+        var askedAgain = false
+        // 大书一页一本:这一本取不回来,不能让整个库停在这一页。服务端真断了才停。
+        while !unread.isEmpty, let error = pending {
+            pending = nil
+            let state = try await condition(after: error)
+            if state == .gone {
+                if outcome.items.isEmpty { throw error }
+            } else if Self.isAnswerAboutItem(error) {
+                // 明确答复了给不出来的,再取一次也一样。
+            } else if state == .answering, !askedAgain {
+                // 超时、断线可能只是网络抖了一下,服务端既然还在,单独再取一次。
+                askedAgain = true
+                let second = try await expandedItems(ids: unread, expected: expected, usesBatch: false)
+                outcome.items.merge(second.items) { _, new in new }
+                (pending, outcome.lastError) = (second.firstError, second.lastError)
+            } else {
+                // 一问就断,过一会儿又好了:有一本让服务端整个退出(它碰到坏数据就这样)。一本一本地问,找出是哪本,
+                // 同一页里别的书不受牵连。
+                for id in unread {
+                    let one = try await expandedItems(ids: [id], expected: expected)
+                    outcome.items.merge(one.items) { _, new in new }
+                    guard one.items.isEmpty, let again = one.firstError else { continue }
+                    outcome.lastError = again
+                    if try await condition(after: again) == .gone { throw again }
+                    if !Self.isAnswerAboutItem(again), (again as? URLError)?.code != .timedOut { stopping.insert(id) }
+                }
+            }
+            unread = unread.filter { outcome.items[$0] == nil }
         }
-        return (outcome.items, missing)
+        return AudiobookshelfExpansion(items: outcome.items, unreadIDs: unread, unreadError: outcome.lastError, stoppingIDs: stopping)
     }
+
+    private enum ServerCondition { case answering, cameBack, gone }
+
+    /// 出错以后服务端怎么样了。请求断在半路或者连不上了,可能是它正在重启:等它一会儿。明摆着没有网络的不等。
+    private func condition(after error: any Error) async throws -> ServerCondition {
+        guard Self.mayConcernOnlyTheseItems(error) else { return .gone }
+        if try await answersOtherRequests() { return .answering }
+        guard !Self.meansNoNetwork(error) else { return .gone }
+        for pause in transport.restartPatience {
+            try await Task.sleep(for: pause)
+            if try await answersOtherRequests() { return .cameBack }
+        }
+        return .gone
+    }
+
+    private static func meansNoNetwork(_ error: any Error) -> Bool {
+        guard let code = (error as? URLError)?.code else { return false }
+        return [.notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive, .cannotFindHost, .dnsLookupFailed].contains(code)
+    }
+
+    /// 上一次给不出来的书,现在哪几本读得出来了。每本只问一次。
+    public func readableItemIDs(among ids: [String]) async -> Set<String> {
+        await withTaskGroup(of: String?.self) { group in
+            var pending = ids.makeIterator()
+            for _ in 0..<Self.expandedFetchConcurrency {
+                guard let id = pending.next() else { break }
+                group.addTask { await self.isReadable(id) ? id : nil }
+            }
+            var readable = Set<String>()
+            while let answer = await group.next() {
+                if let answer { readable.insert(answer) }
+                if let id = pending.next() { group.addTask { await self.isReadable(id) ? id : nil } }
+            }
+            return readable
+        }
+    }
+
+    private func isReadable(_ id: String) async -> Bool {
+        guard let item = try? await item(id: id) else { return false }
+        return item.id == id && !item.needsExpandedFetch
+    }
+
+    /// 拿一个很小的请求问服务端还在不在。取消照旧往外抛。
+    private func answersOtherRequests() async throws -> Bool {
+        do {
+            _ = try await libraries()
+            return true
+        } catch {
+            try Task.checkCancellation()
+            return false
+        }
+    }
+
+    /// 限流和「暂时不可用」说的是整个服务端,跳过会漏掉好好的书;地址、登录的问题也轮不到某一本。
+    private static func mayConcernOnlyTheseItems(_ error: any Error) -> Bool {
+        switch error as? AudiobookshelfServiceError {
+        case .badServerResponse(let status)?: return status != 429 && status != 503
+        case .invalidResponse?: return true
+        case .missingCredential?, .invalidURL?, .authenticationFailed?: return false
+        case nil: return true // 传输层的错误:内网明文连接由 App 自己收发,抛的不是 `URLError`。
+        }
+    }
+
+    /// 服务端明确答复了这一条给不出来,再取一次也一样。网关的 502、504 和 408 是没等到答复,不算。
+    static func isAnswerAboutItem(_ error: any Error) -> Bool {
+        switch error as? AudiobookshelfServiceError {
+        case .badServerResponse(let status)?: return ![408, 502, 504].contains(status)
+        case .invalidResponse?: return true
+        default: return false
+        }
+    }
+}
+
+/// 一批条目换成完整形态的结果。
+public struct AudiobookshelfExpansion: Sendable {
+    public let items: [String: AudiobookshelfCatalogItem]
+    /// 服务端连得上、却没给出完整内容的条目。走查跳过它们、保留原有的行,不让一本书挡住整个库。
+    public let unreadIDs: [String]
+    public let unreadError: (any Error)?
+    /// 其中一问就让服务端整个退出的。那本书在服务端没变之前不能再去问。
+    public var stoppingIDs: Set<String> = []
+
+    public var missingCount: Int { unreadIDs.count }
+
+    /// 记进 `AudiobookshelfUnreadBooks` 的样子:会让服务端退出的带上当时的书单签名。
+    public func unreadBooks(among rows: [AudiobookshelfCatalogItem], in library: AudiobookshelfLibrary) -> [AudiobookshelfUnreadBooks.Book] {
+        guard !unreadIDs.isEmpty else { return [] }
+        let unread = Set(unreadIDs)
+        return rows.filter { unread.contains($0.id) }.map { row in
+            .init(id: row.id, title: row.title, avoidedSignature: stoppingIDs.contains(row.id) ? row.catalogSignature(in: library) : nil)
+        }
+    }
+
+    /// 写日志用的错误种类:不带地址、书名。
+    public var unreadReason: String {
+        if !stoppingIDs.isEmpty { return "server stopped" }
+        guard let unreadError else { return "incomplete" }
+        switch unreadError {
+        case AudiobookshelfServiceError.badServerResponse(let status): return "http \(status)"
+        case AudiobookshelfServiceError.invalidResponse: return "answer not readable"
+        case let error as URLError: return "network \(error.code.rawValue)"
+        default: return "other"
+        }
+    }
+}
+
+/// 连着很多批一本都读不出来,是服务端自己出了问题:停下来报错,不把整个库当成没读到走完。
+public struct AudiobookshelfUnreadRun: Sendable {
+    public static let limit = 25
+    private var length = 0
+
+    public init() {}
+
+    public mutating func note(_ expansion: AudiobookshelfExpansion) throws {
+        guard expansion.items.isEmpty, !expansion.unreadIDs.isEmpty else {
+            length = 0
+            return
+        }
+        length += 1
+        guard length >= Self.limit else { return }
+        // 不清零:再要同一页照样停在这里。最后那一本的超时、504 也不能原样抛出去,那会被当成隔一会儿再要就好,
+        // 这一页就当没读到收下,整个库还是一页页等到底。
+        guard let error = expansion.unreadError, AudiobookshelfServiceClient.isAnswerAboutItem(error),
+              !ScanTemporaryFailurePolicy.isTemporary(error) else {
+            throw AudiobookshelfNoBookReadableError(reason: expansion.unreadReason)
+        }
+        throw error
+    }
+}
+
+extension AudiobookshelfRequestTransport {
+    /// 服务端退出后由 Docker 或系统拉起来,一般几秒;库很大时启动慢一些。总共等不到一分钟。
+    public static let usualRestart: [Duration] = [2, 3, 5, 5, 10, 10, 10, 10].map { .seconds($0) }
+}
+
+/// 服务端连得上,却连着 `AudiobookshelfUnreadRun.limit` 批一本书都给不出来。要人去看服务端,过一会儿自己再试没有用。
+public struct AudiobookshelfNoBookReadableError: Error, LocalizedError, Sendable, Equatable {
+    /// 最后那一批为什么没读出来(见 `AudiobookshelfExpansion.unreadReason`),只进日志。
+    public let reason: String
+
+    public init(reason: String) { self.reason = reason }
+
+    public var errorDescription: String? { PMString("error.audiobookshelf.noBookReadable") }
 }

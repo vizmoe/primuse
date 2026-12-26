@@ -1,5 +1,9 @@
 import CryptoKit
 import Foundation
+#if os(macOS) && canImport(LocalAuthentication)
+import LocalAuthentication
+#endif
+import Security
 
 /// 同一台设备上，每个音乐源的每套凭据只维持一个登录会话，各功能共用。
 ///
@@ -12,16 +16,176 @@ import Foundation
 /// 现在都从这里取：已有就直接用；同时要登录的等同一次登录；某个请求被服务端拒绝，只作废它用的
 /// 那一个再登录一次，其余实例下次被拒时发现已经换过，直接改用新的。
 public actor SourceLoginSessionStore {
-    public static let shared = SourceLoginSessionStore()
+    /// 登录会话的本机持久化后端。仅落本机钥匙串（`ThisDeviceOnly`），绝不随 iCloud 同步，避免跨设备共用同一令牌导致互踢。
+    public struct Persistence: Sendable {
+        public let load: @Sendable (String) -> Data?
+        public let save: @Sendable (Data?, String) -> Void
 
-    /// 登录拿到的凭证。Jellyfin/Emby 还要带上用户 ID，飞牛没有。
-    public struct Session: Hashable, Sendable {
+        public init(
+            load: @escaping @Sendable (String) -> Data?,
+            save: @escaping @Sendable (Data?, String) -> Void
+        ) {
+            self.load = load
+            self.save = save
+        }
+
+        public static let none = Persistence(load: { _ in nil }, save: { _, _ in })
+        public static let defaultKeychainService = "com.welape.yuanyin.login-session.v1"
+        public static let localKeychain = localKeychain(service: defaultKeychainService)
+
+        private static func makeKeychainQuery(
+            service: String,
+            account: String,
+            useDataProtection: Bool
+        ) -> [String: Any] {
+            var query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+            ]
+            #if os(macOS)
+            if useDataProtection {
+                query[kSecUseDataProtectionKeychain as String] = true
+            }
+            #if canImport(LocalAuthentication)
+            let context = LAContext()
+            context.interactionNotAllowed = true
+            query[kSecUseAuthenticationContext as String] = context
+            #endif
+            #endif
+            return query
+        }
+
+        public static func localKeychain(service: String) -> Persistence {
+            Persistence(
+                load: { sourceID in
+                    var query = keychainItem(service: service, sourceID: sourceID)
+                    query[kSecReturnData as String] = true
+                    query[kSecMatchLimit as String] = kSecMatchLimitOne
+                    var result: AnyObject?
+                    var status = SecItemCopyMatching(query as CFDictionary, &result)
+                    #if os(macOS)
+                    if status == errSecMissingEntitlement {
+                        var fallback = makeKeychainQuery(service: service, account: sourceID, useDataProtection: false)
+                        fallback[kSecReturnData as String] = true
+                        fallback[kSecMatchLimit as String] = kSecMatchLimitOne
+                        status = SecItemCopyMatching(fallback as CFDictionary, &result)
+                    }
+                    #endif
+                    return status == errSecSuccess ? (result as? Data) : nil
+                },
+                save: { data, sourceID in
+                    let protectedQuery = keychainItem(service: service, sourceID: sourceID)
+                    guard let data else {
+                        SecItemDelete(protectedQuery as CFDictionary)
+                        #if os(macOS)
+                        let legacyQuery = makeKeychainQuery(service: service, account: sourceID, useDataProtection: false)
+                        SecItemDelete(legacyQuery as CFDictionary)
+                        #endif
+                        return
+                    }
+                    let update = [kSecValueData as String: data]
+                    var baseQuery = protectedQuery
+                    var status = SecItemUpdate(baseQuery as CFDictionary, update as CFDictionary)
+                    #if os(macOS)
+                    if status == errSecMissingEntitlement {
+                        baseQuery = makeKeychainQuery(service: service, account: sourceID, useDataProtection: false)
+                        status = SecItemUpdate(baseQuery as CFDictionary, update as CFDictionary)
+                    }
+                    #endif
+                    guard status == errSecItemNotFound else { return }
+                    var addQuery = baseQuery
+                    addQuery[kSecValueData as String] = data
+                    addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                    SecItemAdd(addQuery as CFDictionary, nil)
+                }
+            )
+        }
+
+        /// Mac 上放进数据保护钥匙串，和 App 其他凭据一样：默认的登录钥匙串会弹系统授权框。
+        static func keychainItem(service: String, sourceID: String) -> [String: Any] {
+            makeKeychainQuery(service: service, account: sourceID, useDataProtection: true)
+        }
+
+        public func readRecord(for account: Account) -> Session? {
+            guard let data = load(account.sourceID),
+                  let records = try? JSONDecoder().decode([String: PersistedEntry].self, from: data),
+                  let record = records[account.scopeKey],
+                  record.username == account.username,
+                  record.credentialHash == account.credentialHash,
+                  !record.token.isEmpty else {
+                return nil
+            }
+            return Session(
+                token: record.token,
+                userID: record.userID,
+                refreshToken: record.refreshToken,
+                expiresAt: record.expiresAt
+            )
+        }
+
+        public func writeRecord(_ session: Session, for account: Account) {
+            guard !session.token.isEmpty else { return }
+            var records: [String: PersistedEntry] = [:]
+            if let data = load(account.sourceID),
+               let decoded = try? JSONDecoder().decode([String: PersistedEntry].self, from: data) {
+                records = decoded
+            }
+            records[account.scopeKey] = PersistedEntry(
+                username: account.username,
+                credentialHash: account.credentialHash,
+                token: session.token,
+                userID: session.userID,
+                refreshToken: session.refreshToken,
+                expiresAt: session.expiresAt
+            )
+            if let encoded = try? JSONEncoder().encode(records) {
+                save(encoded, account.sourceID)
+            }
+        }
+
+        public func clearRecord(for account: Account, matchingToken: String? = nil) {
+            guard let data = load(account.sourceID),
+                  var records = try? JSONDecoder().decode([String: PersistedEntry].self, from: data),
+                  let current = records[account.scopeKey] else { return }
+            if let matchingToken, current.token != matchingToken { return }
+            records.removeValue(forKey: account.scopeKey)
+            if records.isEmpty {
+                save(nil, account.sourceID)
+            } else if let encoded = try? JSONEncoder().encode(records) {
+                save(encoded, account.sourceID)
+            }
+        }
+    }
+
+    fileprivate struct PersistedEntry: Codable, Hashable, Sendable {
+        let username: String
+        let credentialHash: String
+        let token: String
+        let userID: String?
+        let refreshToken: String?
+        let expiresAt: Date?
+    }
+
+    public static let shared = SourceLoginSessionStore(persistence: .localKeychain)
+
+    /// 登录拿到的凭证。Jellyfin/Emby 还要带上用户 ID，部分服务另带刷新令牌或过期时刻。
+    public struct Session: Hashable, Sendable, Codable {
         public let token: String
         public let userID: String?
+        public let refreshToken: String?
+        public let expiresAt: Date?
 
-        public init(token: String, userID: String? = nil) {
+        public init(
+            token: String,
+            userID: String? = nil,
+            refreshToken: String? = nil,
+            expiresAt: Date? = nil
+        ) {
             self.token = token
             self.userID = userID
+            self.refreshToken = refreshToken
+            self.expiresAt = expiresAt
         }
     }
 
@@ -30,6 +194,7 @@ public actor SourceLoginSessionStore {
         let sourceID: String
         let username: String
         let credentialHash: String
+        let scopeKey: String
 
         /// `qualifiers` 放其余会改变登录结果的东西（飞牛的访问码、媒体服务器的种类）。
         public init(sourceID: String, username: String, secret: String, qualifiers: [String] = []) {
@@ -39,6 +204,7 @@ public actor SourceLoginSessionStore {
             credentialHash = SHA256.hash(data: Data(material.utf8))
                 .map { String(format: "%02x", $0) }
                 .joined()
+            scopeKey = qualifiers.isEmpty ? "default" : qualifiers.joined(separator: "\u{0}")
         }
     }
 
@@ -95,23 +261,46 @@ public actor SourceLoginSessionStore {
         case abandoned
     }
 
+    private let persistence: Persistence
     private var entries: [Account: Entry] = [:]
+    private var attemptedPersistenceLoad: Set<Account> = []
 
-    public init() {}
+    public init(persistence: Persistence = .none) {
+        self.persistence = persistence
+    }
+
+    public static func removePersistedSessions(
+        forSourceID sourceID: String,
+        persistence: Persistence = .localKeychain
+    ) {
+        persistence.save(nil, sourceID)
+    }
+
+    public func forgetSource(_ sourceID: String) {
+        entries = entries.filter { $0.key.sourceID != sourceID }
+        attemptedPersistenceLoad = attemptedPersistenceLoad.filter { $0.sourceID != sourceID }
+        persistence.save(nil, sourceID)
+    }
 
     /// 这套凭据眼下的会话。已有就直接给；这条线路上正有登录在进行就等它；都没有才调用
     /// `login` 登录一次。调用方取消只影响自己，等着的调用方全走了才取消那次登录。
+    ///
+    /// 本机钥匙串里存着上次启动的会话时先交给 `verify`：冷启动那次登录还证明了这条线路通、
+    /// 账号有效，省掉密码登录不能把这一步也省了。服务端不认就忘掉它、照常登录；连不上按登录
+    /// 失败算，双地址的源照旧换下一条线路。不传 `verify` 的调用方自己验证，存着的直接拿去用。
     public func session(
         for account: Account,
         route: Route,
         holder: UUID,
-        login: @escaping @Sendable () async throws -> Session
+        login: @escaping @Sendable () async throws -> Session,
+        verify: (@Sendable (Session) async throws -> Bool)? = nil
     ) async throws -> Session {
         var joinedForeignLogin = false
         while true {
             try Task.checkCancellation()
-            if let session = entries[account]?.session {
-                entries[account]?.holders[holder] = session.token
+            if let session = entries[account]?.session
+                ?? (verify == nil ? restorePersistedSessionIfNeeded(for: account) : nil) {
+                entries[account, default: Entry()].holders[holder] = session.token
                 return session
             }
             var entry = entries[account] ?? Entry()
@@ -120,7 +309,7 @@ public actor SourceLoginSessionStore {
                 pending = existing
                 joinedForeignLogin = true
             } else {
-                pending = PendingLogin(id: UUID(), task: Task { try await login() }, waiters: 0)
+                pending = PendingLogin(id: UUID(), task: loginTask(for: account, login: login, verify: verify), waiters: 0)
                 joinedForeignLogin = false
             }
             pending.waiters += 1
@@ -153,18 +342,38 @@ public actor SourceLoginSessionStore {
         for account: Account,
         route: Route,
         holder: UUID,
-        login: @escaping @Sendable () async throws -> String
+        login: @escaping @Sendable () async throws -> String,
+        verify: (@Sendable (String) async throws -> Bool)? = nil
     ) async throws -> String {
-        try await session(for: account, route: route, holder: holder) {
-            Session(token: try await login())
-        }.token
+        let verifySession: (@Sendable (Session) async throws -> Bool)? = verify.map { verify in
+            { @Sendable saved in try await verify(saved.token) }
+        }
+        return try await session(
+            for: account, route: route, holder: holder,
+            login: { Session(token: try await login()) },
+            verify: verifySession
+        ).token
+    }
+
+    private func loginTask(
+        for account: Account,
+        login: @escaping @Sendable () async throws -> Session,
+        verify: (@Sendable (Session) async throws -> Bool)?
+    ) -> Task<Session, Error> {
+        guard let verify, !attemptedPersistenceLoad.contains(account),
+              let saved = persistence.readRecord(for: account) else { return Task { try await login() } }
+        return Task { [persistence] in
+            if try await verify(saved) { return saved }
+            persistence.clearRecord(for: account, matchingToken: saved.token)
+            return try await login()
+        }
     }
 
     /// 用 `token` 的请求被服务端拒绝了。只在它仍是当前 token 时作废：别的实例可能已经
     /// 重新登录过，那份新的要留着。
     public func invalidate(_ account: Account, ifCurrent token: String) {
-        guard entries[account]?.session?.token == token else { return }
-        entries[account]?.session = nil
+        if entries[account]?.session?.token == token { entries[account]?.session = nil }
+        persistence.clearRecord(for: account, matchingToken: token)
     }
 
     /// 这个实例不再用它的 token 了。返回 true 表示没有别的实例还拿着同一个 token，调用方
@@ -177,6 +386,7 @@ public actor SourceLoginSessionStore {
         if let token, !entry.holders.values.contains(token) {
             isLastHolder = true
             if entry.session?.token == token { entry.session = nil }
+            persistence.clearRecord(for: account, matchingToken: token)
         }
         entries[account] = entry.isEmpty ? nil : entry
         return isLastHolder
@@ -186,8 +396,20 @@ public actor SourceLoginSessionStore {
         // 第一个醒来的等待方负责落账，其余的看到登录已经摘掉就不再动。
         guard var entry = entries[account], entry.logins[route]?.id == loginID else { return }
         entry.logins[route] = nil
-        if case .success(let session) = result { entry.session = session }
+        if case .success(let session) = result {
+            entry.session = session
+            attemptedPersistenceLoad.insert(account)
+            persistence.writeRecord(session, for: account)
+        }
         entries[account] = entry.isEmpty ? nil : entry
+    }
+
+    private func restorePersistedSessionIfNeeded(for account: Account) -> Session? {
+        if let existing = entries[account]?.session { return existing }
+        guard attemptedPersistenceLoad.insert(account).inserted,
+              let restored = persistence.readRecord(for: account) else { return nil }
+        entries[account, default: Entry()].session = restored
+        return restored
     }
 
     private func leave(_ account: Account, route: Route, loginID: UUID) {

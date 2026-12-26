@@ -338,7 +338,7 @@ final class AudioPlayerService {
             advanceBookSleepLockIfNeeded()
             advanceSelectedChapterSleepIfNeeded()
             notifyMusicHapticsTrackChanged()
-            }
+            } else { followSpeedPitch(ofCopyReplacing: oldValue) }
         }
     }
     var isPlaying = false {
@@ -348,7 +348,7 @@ final class AudioPlayerService {
                 schedulePlaybackMetadataReadIfNeeded()
             }
             if isPlaying != oldValue {
-                if !isPlaying { saveSongloft(force: true) }
+                if !isPlaying { saveSongloft(force: true); SpokenWordStore.shared.cloudPush.playbackStopped() }
                 noteSpokenWordPlayingChanged()
                 syncMusicHapticsState()
                 if sleepTimerEndDate != nil { syncSleepTimerShakeExtender() }
@@ -373,22 +373,24 @@ final class AudioPlayerService {
     var radioSubtitleText: String?
     var radioStreamFormat: RadioStreamFormat = .automatic
     var radioBitRate: Int?
-    /// 队尾保留当前项，播放器、刮削和详情仍可用。再次播放时从头开始。
-    /// 触发: handleTrackEnd .off + nextSongInQueue() == nil
-    /// 退出: play(song:) / stop() / resume() (resume 会把当前歌重新 play)
+    /// 停在播完的当前项上，播放器、刮削和详情仍可用。退出: play(song:) / stop() / resume() (从头重放这首)。
     var isAtTrackEnd = false
-    /// `currentTimeAnchor` 在 didSet 里自动同步 wall-clock，配合 `interpolatedTime(at:)`
-    /// 在 0.5s 引擎采样间隙内做线性外推，让 60Hz 字级歌词动画无抖。
-    var currentTime: TimeInterval = 0 {
+    /// 最近一次是人要它停下 (按了暂停，或说好放完这首就停) 时的 `castingCommandGeneration`；队列放到头、出错停下的对不上。
+    @ObservationIgnored var askedStopCommand: UInt64?
+    /// `currentTime` 存在这里（见 `AudioPlayerService+PlaybackClock.swift`）。`currentTimeAnchor` 在 didSet 里自动同步
+    /// wall-clock，配合 `interpolatedTime(at:)` 在 0.5s 引擎采样间隙内做线性外推，让 60Hz 字级歌词动画无抖。
+    @ObservationIgnored var clockTime: TimeInterval = 0 {
         didSet {
             currentTimeAnchor = Date()
-            handoffCurrentTime = currentTime
             #if os(iOS)
             publishLockScreenLyricsIfNeeded()
             refreshSmallLyricsWidgetOnLineChange()
             #endif
         }
     }
+    /// 后台里时钟走过、还没告诉页面；以及「回到前台补一次」登记过没有。
+    @ObservationIgnored var clockMovedUnseen = false
+    @ObservationIgnored var publishesClockOnReturn = false
     var duration: TimeInterval = 0
     var isLoading = false {
         didSet {
@@ -443,13 +445,6 @@ final class AudioPlayerService {
     /// mutation for every progress sample only creates a second invalidation
     /// wave, so keep the interpolation anchor outside the observable graph.
     @ObservationIgnored private(set) var currentTimeAnchor: Date = Date()
-
-    /// `NSUserActivity` asks for a point-in-time progress snapshot. Reading the
-    /// observable `currentTime` from its update closure made the entire now
-    /// playing hierarchy (including an open Menu) refresh every 0.5 seconds.
-    /// Mirror the value into ignored storage so Handoff can sample it without
-    /// becoming a high-frequency UI dependency.
-    @ObservationIgnored private var handoffCurrentTime: TimeInterval = 0
 
     @ObservationIgnored private var systemAudioPlayer: AVPlayer?
     @ObservationIgnored private var systemAudioStreamingLoader: SystemAudioStreamingLoader?
@@ -630,9 +625,11 @@ final class AudioPlayerService {
     var castingRenderer: RemoteRenderer?
 
     /// 跟当前 castingRenderer 对应的 SOAP controller。生命周期跟 castingRenderer 绑定。
-    var castingController: RemoteRendererController?
-    /// 投屏音量提交的防抖句柄，见 `pushVolumeToCastingRenderer`。
-    @ObservationIgnored private var castingVolumePushTask: Task<Void, Never>?
+    var castingController: RemoteRendererController? {
+        didSet { if castingController !== oldValue { castingVolume = castingController.map { CastingVolume($0) } } }
+    }
+    /// 投放时音箱自己的音量。
+    private(set) var castingVolume: CastingVolume?
     /// Orders asynchronous renderer commands. Any newer Play/Pause/ownership
     /// change makes an older network response observationally stale.
     var castingCommandGeneration: UInt64 = 0
@@ -667,8 +664,7 @@ final class AudioPlayerService {
     private var appleMusicMirrorGeneration: UInt64 = 0
     @ObservationIgnored var carPlayMusicClock: CarPlayMusicClock?
     private var rescuedAppleMusicLyricsAliases: Set<String> = []
-    /// 托管队列下 MusicKit 当前 entry 查不到对应队列行时记一次。镜像因此
-    /// 两条分支都不收养, currentSong 会停在上一首 —— 每次跃迁只打一行。
+    /// 托管队列下 MusicKit 当前 entry 查不到对应队列行时记一次, 每次跃迁只打一行。
     @ObservationIgnored private var didLogUnmappedAppleMusicEntry = false
     /// 镜像里正在记的这次 Apple Music 播放, 见 `recordAppleMusicListening`。
     @ObservationIgnored private var appleMusicListening: AppleMusicListeningPolicy.Progress?
@@ -827,9 +823,9 @@ final class AudioPlayerService {
     /// The whole-book summary at the stored position, with the key it was
     /// added up for. See `spokenWordNowPlayingSummary(live:)`.
     @ObservationIgnored var spokenWordSummaryCache: (key: String, summary: SpokenWordNowPlayingSummary)?
-    /// The playing part's place in the book, with its key. See
-    /// `spokenWordPartPosition`.
+    /// The playing part's place in the book, with its key (`spokenWordPartPosition`), and its names (`spokenWordNames`).
     @ObservationIgnored var spokenWordPartPositionCache: (key: String, part: SpokenWordPartPosition?)?
+    @ObservationIgnored var spokenWordNamesCache = SpokenWordNamesCache()
 
     // MARK: - Medley
 
@@ -905,7 +901,7 @@ final class AudioPlayerService {
     /// finishing its download) instead of on every tick.
     @ObservationIgnored var lastFailedAutomaticCrossfade: (playID: UUID, entryID: UUID, uptime: TimeInterval)?
     var committedCrossfade: CommittedCrossfade? {
-        didSet { syncPumpLease() }
+        didSet { syncPumpLease(); if committedCrossfade == nil { settleSpeedPitchAfterCrossfade() } }
     }
     var crossfadeTimer: Timer?
     var crossfadeTimerAttemptID: UUID?
@@ -1535,7 +1531,7 @@ final class AudioPlayerService {
         let carTitle = publishesCarTitleLyrics
         return CarTitleLyricsPresentationPolicy.presentation(
             canonicalTitle: song.title,
-            artistName: displayedArtistName(for: song),
+            artistName: spokenWordNames?.author ?? displayedArtistName(for: song),
             synchronizedLyrics: systemLyricsSongID == song.id ? systemSynchronizedLyrics : [],
             playbackTime: playbackTime ?? systemLyricsPlaybackTime(),
             isEnabled: systemNowPlayingLyricsEnabled,
@@ -1707,8 +1703,8 @@ final class AudioPlayerService {
         )
         LyricsLiveActivityService.shared.publish(.init(
             songID: String(song.id.prefix(120)),
-            title: String(song.title.prefix(120)),
-            artist: String((displayedArtistName(for: song) ?? "").prefix(120)),
+            title: String(nowPlayingItemText.title.prefix(120)),
+            artist: String((nowPlayingItemText.subtitle ?? "").prefix(120)),
             lyric: presentation.lyricLineID == nil ? "" : String(presentation.title.prefix(200)),
             isPlaying: isPlaybackActuallyActive
         ))
@@ -1780,7 +1776,7 @@ final class AudioPlayerService {
         }
 
         let sampledAt = Date()
-        let rate = systemNowPlayingClockRate
+        let rate = widgetPlaybackClockRate
         let isActivelyPlaying = isPlaybackActuallyActive
         let position = isActivelyPlaying ? interpolatedTime(at: sampledAt, rate: rate) : max(0, currentTime)
         // 有声书整本的文字稿上万行:小组件只看当前这句前后,只写这一段,
@@ -1800,8 +1796,8 @@ final class AudioPlayerService {
         let direction = LyricWritingDirectionPolicy.resolve(in: windowLines)
         let signature = [
             song.id,
-            song.title,
-            displayedArtistName(for: song) ?? "",
+            nowPlayingItemText.title,
+            nowPlayingItemText.subtitle ?? "",
             resolvedCoverName ?? "",
             String(anchor),
             String((position * 2).rounded().finiteInt()),
@@ -1815,8 +1811,8 @@ final class AudioPlayerService {
 
         LyricsSnapshot(
             songID: song.id,
-            title: song.title,
-            artist: displayedArtistName(for: song) ?? "",
+            title: nowPlayingItemText.title,
+            artist: nowPlayingItemText.subtitle ?? "",
             coverImageName: resolvedCoverName,
             lines: widgetLines,
             anchorIndex: anchor,
@@ -1921,7 +1917,7 @@ final class AudioPlayerService {
     /// 不落盘:重启后每张专辑第一次放时重写一次。
     @ObservationIgnored var widgetAlbumCoverContents: [String: String] = [:]
     #if os(iOS)
-    @ObservationIgnored var lastPlayPauseControlValue: Bool?
+    @ObservationIgnored var lastPlayPauseControlState: (isPlaying: Bool, isLive: Bool)?
     @ObservationIgnored var reloadWidgetControl: (String) -> Void = { ControlCenter.shared.reloadControls(ofKind: $0) }
     /// 小组件给当前这首 Apple Music 资料库歌取到的官方封面, 只留一首。
     @ObservationIgnored var widgetAppleMusicArtwork: (songID: String, data: Data)?
@@ -2005,8 +2001,11 @@ extension AudioPlayerService {
         isSystemAudioPlaybackActive ? systemAudioPlayer : musicVideoPlayer
     }
 
+    /// `NSUserActivity` asks for a point-in-time progress snapshot. Reading the
+    /// observable `currentTime` from its update closure made the entire now
+    /// playing hierarchy (including an open Menu) refresh every 0.5 seconds.
     func handoffPlaybackTimeSnapshot() -> TimeInterval {
-        handoffCurrentTime
+        clockTime
     }
 
     /// 在 `currentTime` 与下一次 0.5s 采样之间做线性外推，每次 currentTime
@@ -2053,7 +2052,7 @@ extension AudioPlayerService {
         var acceptsMoreRows = safeBudget > 0
         for entry in queueEntries {
             let songID = entry.song.id
-            let title = entry.song.title
+            let title = acceptsMoreRows ? spokenWordQueueTitle(for: entry.song) : entry.song.title
             let artist = entry.song.displayArtistName(configuration: artistConfiguration) ?? ""
             hasher.combine(songID)
             hasher.combine(title)
@@ -4801,7 +4800,7 @@ extension AudioPlayerService {
                 guard self.isPlaying else { return }
                 if time.seconds.isFinite {
                     let previousTime = self.currentTime
-                    self.currentTime = time.seconds.sanitizedDuration
+                    self.advanceClock(to: time.seconds.sanitizedDuration)
                     let playedDelta = max(0, self.currentTime - previousTime)
                     self.noteRenderedHealthyPlaybackProgress(min(Self.timeUpdateInterval, playedDelta))
                     ScrobbleService.shared.handleProgressTick(playedDelta: Self.timeUpdateInterval)
@@ -5251,7 +5250,7 @@ extension AudioPlayerService {
 
     // MARK: - Playback Control
 
-    func setPlaybackVolume(_ value: Float, persist: Bool = true) {
+    func setApplicationVolume(_ value: Float, persist: Bool) {
         guard value.isFinite else { return }
         let clamped = min(max(value, 0), 1)
         // 这是应用自己的音量：只缩放 Primuse 送出去的声音，不去碰系统音量，
@@ -5259,26 +5258,6 @@ extension AudioPlayerService {
         audioEngine.setVolume(clamped, persist: persist)
         radioPlaybackController.setVolume(clamped)
         activeSystemMediaPlayer?.volume = clamped
-        pushVolumeToCastingRenderer(clamped)
-    }
-
-    /// 投屏时声音是在远端设备上出的，本地的应用增益和输出设备硬件音量都够不着
-    /// 它 —— 音量得走 UPnP RenderingControl 的 SetVolume 发过去。
-    ///
-    /// 拖动过程中每个鼠标事件都会写一次音量，而 SetVolume 是一次 SOAP 往返，
-    /// 全发出去会把渲染器打满，所以停手 0.25 秒后只提交最后那一个值。渲染器
-    /// 没有 RenderingControl 服务时调用会抛错，忽略即可 —— 那台设备本来就只
-    /// 能在它自己那边调音量。
-    private func pushVolumeToCastingRenderer(_ value: Float) {
-        guard let controller = castingController else { return }
-        let percent = Int((value * 100).rounded())
-        castingVolumePushTask?.cancel()
-        castingVolumePushTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled else { return }
-            try? await controller.setVolume(percent)
-            self?.castingVolumePushTask = nil
-        }
     }
 
     func play(song: Song, caller: String = #fileID, callerLine: Int = #line) async {
@@ -5721,7 +5700,7 @@ extension AudioPlayerService {
         return .init(entries: indices.map { queueEntries[$0] }, startIndex: startIndex, repeatMode: nativeRepeat)
     }
 
-    func synchronizeAppleMusicQueue() {
+    func synchronizeAppleMusicQueue(afterNativeTransition: Bool = false) {
         appleMusicQueueUpdateTask?.cancel()
         appleMusicQueueUpdateTask = nil
         if isPrimuseManagingAppleMusicQueue, queueEntries.isEmpty {
@@ -5736,7 +5715,8 @@ extension AudioPlayerService {
             return
         }
         appleMusicQueueUpdateTask = Task { @MainActor in
-            await AppServices.shared.appleMusicLibrary.updateManagedQueue(projection, requestID: requestID)
+            await AppServices.shared.appleMusicLibrary.updateManagedQueue(
+                projection, requestID: requestID, afterNativeTransition: afterNativeTransition)
         }
     }
 
@@ -5867,6 +5847,7 @@ extension AudioPlayerService {
                  _ = am.nowPlayingSong?.id
                  _ = am.nowPlayingRawSongID
                  _ = am.nowPlayingQueueEntryID
+                 _ = am.unlistedNowPlayingSong?.id
                  _ = am.isAppleMusicPlaying
                  _ = am.currentPlaybackTime
                  _ = am.currentDuration
@@ -5966,29 +5947,23 @@ extension AudioPlayerService {
              updateNowPlayingArtworkIfNeeded()
              updatePlaybackState()
              didPublishNowPlayingSnapshot = true
-             synchronizeAppleMusicQueue()
+             synchronizeAppleMusicQueue(afterNativeTransition: true)
              plog("Apple Music native transition adopted index=\(index) queueCount=\(queueEntries.count)")
          }
          // 托管标记为真, 但 MusicKit 当前 entry 查不到队列行。段落投影为空时
          // 起播会退回不带 entry 映射的队列(见 playAppleMusicSong), 此后系统
          // 自己换的歌上面那段收养不了, 下面的原生分支又被托管标记挡住 ——
-         // currentSong 就停在上一首, 而声音已经换了。这种时候按歌曲身份收养。
+         // currentSong 就停在上一首, 而声音已经换了。这种时候按歌曲身份收养,
+         // 连歌都没给的条目按系统显示的歌名收养。
          let managedEntryIsMapped = am.nowPlayingQueueEntryID
              .map { entryID in queueEntries.contains { $0.id == entryID } } ?? false
          let managedQueueLostEntryMapping = isPrimuseManagingAppleMusicQueue && !managedEntryIsMapped
-         if managedQueueLostEntryMapping {
-             if !didLogUnmappedAppleMusicEntry {
-                 didLogUnmappedAppleMusicEntry = true
-                 plog(
-                     "⚠️ Apple Music managed entry unmapped "
-                         + "entry=\(am.nowPlayingQueueEntryID?.uuidString.prefix(8) ?? "nil") "
-                         + "queueCount=\(queueEntries.count) index=\(currentIndex)"
-                 )
-             }
-         } else {
-             didLogUnmappedAppleMusicEntry = false
+         if managedQueueLostEntryMapping, !didLogUnmappedAppleMusicEntry {
+             plog("⚠️ Apple Music managed entry unmapped entry=\(am.nowPlayingQueueEntryID?.uuidString.prefix(8) ?? "nil") "
+                 + "queueCount=\(queueEntries.count) index=\(currentIndex)")
          }
-         let pSong = AppServices.shared.appleMusicLibrary.canonicalPrimuseSong(for: nps)
+         didLogUnmappedAppleMusicEntry = managedQueueLostEntryMapping
+         let pSong = am.unlistedNowPlayingSong ?? AppServices.shared.appleMusicLibrary.canonicalPrimuseSong(for: nps)
          if let rawSongID = am.nowPlayingRawSongID, rawSongID != pSong.id {
              let aliasKey = "\(rawSongID)→\(pSong.id)"
              if rescuedAppleMusicLyricsAliases.insert(aliasKey).inserted {
@@ -6004,6 +5979,7 @@ extension AudioPlayerService {
          if !isPrimuseManagingAppleMusicQueue || managedQueueLostEntryMapping,
             pSong.id != currentSong?.id {
              currentSong = pSong
+             duration = pSong.duration
              isAtTrackEnd = false
              didAdoptNativeSong = true
              // 失去映射的托管队列仍是 Primuse 自己的队列: 这首歌在队列里只
@@ -6033,7 +6009,7 @@ extension AudioPlayerService {
          }
          // 首次播 (isLoading=true) 收到 playing 状态才清 isLoading,
          // 避免 polling 命中前 UI 一直显示 spinner。
-         currentTime = am.currentPlaybackTime
+         advanceClock(to: am.currentPlaybackTime)
          if am.currentDuration > 0 { duration = am.currentDuration }
          if let restored = pendingAppleMusicRestoredPosition,
             restored.songID == pSong.id {
@@ -7755,9 +7731,7 @@ extension AudioPlayerService {
             guard needsRewrite else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if self.applyResolvedDuration(effectiveDuration, toSongID: songID) {
-                    self.updateNowPlayingInfo()
-                }
+                if self.applyResolvedDuration(effectiveDuration, toSongID: songID) { self.updateNowPlayingInfo() }
                 // A medley slice reports the slice's length; the song itself
                 // is as long as it always was.
                 if !self.medleySongIDs.contains(songID),
@@ -7765,6 +7739,8 @@ extension AudioPlayerService {
                     existing.duration = effectiveDuration
                     library.replaceSong(existing)
                 }
+                // The length can tell that the next song has its own speed.
+                self.replanBoundaryIfSpeedPitchDiffers(into: songID)
                 plog(String(format: "🎵 Decoder resolved duration for '%@': %.1fs (was %.1fs) — rewrote library", songTitle, effectiveDuration, storedDuration))
             }
         }
@@ -8697,7 +8673,7 @@ extension AudioPlayerService {
         if let next, outputMode(for: next) != outputMode(for: currentSong) {
             return .restart
         }
-        if shouldBypassContinuousAudioTransition(for: next) {
+        if shouldBypassContinuousAudioTransition(for: next) || !speedAndPitchCarryOver(into: next) {
             return .restart
         }
         switch activeDecoderKind {
@@ -8897,13 +8873,13 @@ extension AudioPlayerService {
     }
 
     func pause(caller: String = #fileID, callerLine: Int = #line) {
+        defer { askedStopCommand = castingCommandGeneration }
         // 诊断:日志里只有 pause-or-stop 时分不清是用户点的、遥控键还是程序自己停的。
         plog("⏸️ pause() FROM=\((caller as NSString).lastPathComponent):\(callerLine) playing=\(isPlaying) loading=\(isLoading)")
         // A paused audiobook is the most common way to leave one, so the
         // position is written through before any route-specific early return.
         flushSpokenWordPosition()
-        // Record this before route-specific early returns so Apple Music,
-        // radio, casting and MV all cancel a pending interruption resume.
+        // Recorded before the route-specific early returns: every route cancels a pending interruption resume.
         let wasPendingMusicVideo = pendingMusicVideoPlayID == playID
         let wasSeekingMusicVideo = hasMusicVideoSeekActivityEvidence
         #if os(macOS)

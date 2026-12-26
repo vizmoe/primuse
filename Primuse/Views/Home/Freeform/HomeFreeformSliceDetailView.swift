@@ -73,6 +73,7 @@ struct HomeFreeformSliceDetailView: View {
                             Label(String(localized: "back"), systemImage: "chevron.left")
                         }
                         .buttonStyle(.bordered)
+                        .macDetailBack(onClose)
                     }
                     Spacer()
                     TextField(String(localized: "search_title"), text: $query)
@@ -334,7 +335,7 @@ struct HomeFreeformSliceDetailView: View {
                 loaded.append(item)
             }
         }
-        return Task.isCancelled ? nil : loaded
+        return Task.isCancelled ? nil : StoredItemIdentity.distinct(loaded, by: \.id)
     }
 
     private func loadContent() async {
