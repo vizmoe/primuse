@@ -683,25 +683,19 @@ public struct AudiobookshelfRequestTransport: Sendable {
 
     private let dataLoader: DataLoader
     private let downloadLoader: DownloadLoader
+    let restartPatience: [Duration]
 
-    public init(data: @escaping DataLoader, download: @escaping DownloadLoader) {
-        self.dataLoader = data
-        self.downloadLoader = download
+    public init(data: @escaping DataLoader, download: @escaping DownloadLoader, restartPatience: [Duration] = []) {
+        (dataLoader, downloadLoader, self.restartPatience) = (data, download, restartPatience)
     }
 
-    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        try await dataLoader(request)
-    }
-
-    func download(for request: URLRequest) async throws -> (URL, URLResponse) {
-        try await downloadLoader(request)
-    }
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) { try await dataLoader(request) }
+    func download(for request: URLRequest) async throws -> (URL, URLResponse) { try await downloadLoader(request) }
 
     static func urlSession(_ session: URLSession) -> Self {
-        Self(
-            data: { try await StreamResolverHTTPTransport.data(for: $0, session: session) },
-            download: { try await StreamResolverHTTPTransport.download(for: $0, session: session) }
-        )
+        Self(data: { try await StreamResolverHTTPTransport.data(for: $0, session: session) },
+             download: { try await StreamResolverHTTPTransport.download(for: $0, session: session) },
+             restartPatience: usualRestart)
     }
 }
 
@@ -739,73 +733,53 @@ public actor AudiobookshelfServiceClient {
     private let username: String
     private let secret: String?
     private let usesAPIKey: Bool
-    private let transport: AudiobookshelfRequestTransport
+    let transport: AudiobookshelfRequestTransport
     private let ownedSession: URLSession?
     private var session: Session?
+    private var didAttemptPersistenceLoad = false
     private var authTask: Task<Session, Error>?
     private var progressWrites: [String: (id: UUID, task: Task<Void, Error>)] = [:]
+    private let sessionPersistence: SourceLoginSessionStore.Persistence
 
-    public init(
-        source: MusicSource,
-        credential: SourceCredential?,
-        transport: AudiobookshelfRequestTransport? = nil
-    ) {
-        let credential = credential ?? SourceCredential()
-        self.sourceID = source.id
-        self.baseURL = AudiobookshelfAPIProtocol.serverBaseURL(
-            host: source.host ?? "",
-            port: source.port,
-            useSSL: source.useSsl,
-            basePath: source.basePath
-        )
-        self.usesAPIKey = source.authType == .apiKey
-        self.username = credential.username ?? source.username ?? ""
-        self.secret = credential.token ?? credential.password
-        if let transport {
-            self.transport = transport
-            self.ownedSession = nil
-        } else {
-            let session = Self.makeSession()
-            self.transport = .urlSession(session)
-            self.ownedSession = session
-        }
+    private var persistenceAccount: SourceLoginSessionStore.Account? {
+        guard !usesAPIKey, let secret, !secret.isEmpty else { return nil }
+        return .init(sourceID: sourceID, username: username, secret: secret,
+                     qualifiers: ["audiobookshelf", baseURL?.absoluteString ?? ""])
     }
 
-    public init(
-        sourceID: String,
-        host: String,
-        port: Int?,
-        useSSL: Bool,
-        basePath: String?,
-        username: String,
-        secret: String,
-        authType: SourceAuthType,
-        transport: AudiobookshelfRequestTransport? = nil
-    ) {
+    public init(source: MusicSource, credential: SourceCredential?, transport: AudiobookshelfRequestTransport? = nil,
+                sessionPersistence: SourceLoginSessionStore.Persistence? = nil) {
+        let cred = credential ?? SourceCredential()
+        self.init(sourceID: source.id, host: source.host ?? "", port: source.port, useSSL: source.useSsl,
+                  basePath: source.basePath, username: cred.username ?? source.username ?? "",
+                  secret: cred.token ?? cred.password ?? "", authType: source.authType,
+                  transport: transport, sessionPersistence: sessionPersistence)
+    }
+
+    public init(sourceID: String, host: String, port: Int?, useSSL: Bool, basePath: String?,
+                username: String, secret: String, authType: SourceAuthType,
+                transport: AudiobookshelfRequestTransport? = nil,
+                sessionPersistence: SourceLoginSessionStore.Persistence? = nil) {
         self.sourceID = sourceID
-        self.baseURL = AudiobookshelfAPIProtocol.serverBaseURL(
-            host: host,
-            port: port,
-            useSSL: useSSL,
-            basePath: basePath
-        )
+        self.baseURL = AudiobookshelfAPIProtocol.serverBaseURL(host: host, port: port, useSSL: useSSL, basePath: basePath)
         self.usesAPIKey = authType == .apiKey
         self.username = username
         self.secret = secret
+        self.sessionPersistence = sessionPersistence ?? (transport == nil ? .localKeychain : .none)
         if let transport {
-            self.transport = transport
-            self.ownedSession = nil
+            self.transport = transport; self.ownedSession = nil
         } else {
             let session = Self.makeSession()
-            self.transport = .urlSession(session)
-            self.ownedSession = session
+            self.transport = .urlSession(session); self.ownedSession = session
         }
     }
 
     deinit { ownedSession?.invalidateAndCancel() }
 
-    public func invalidateSession() {
+    public func invalidateSession(purgePersisted: Bool = false) {
         session = nil
+        didAttemptPersistenceLoad = false
+        if purgePersisted, let account = persistenceAccount { sessionPersistence.clearRecord(for: account) }
         for write in progressWrites.values { write.task.cancel() }
         progressWrites.removeAll()
         authTask?.cancel()
@@ -862,13 +836,8 @@ public actor AudiobookshelfServiceClient {
         )
     }
 
-    struct ExpansionOutcome {
-        var items: [String: AudiobookshelfCatalogItem] = [:]
-        var lastError: Error?
-    }
-
     /// 批量缺失的条目限并发补取，鉴权失败和取消立即终止。
-    func expandedItems(ids: [String], expected: [String: ExpectedMedia]) async throws -> ExpansionOutcome {
+    func expandedItems(ids: [String], expected: [String: ExpectedMedia], usesBatch: Bool = true) async throws -> ExpansionOutcome {
         func complete(_ item: AudiobookshelfCatalogItem) -> Bool {
             guard !item.needsExpandedFetch else { return false }
             guard let listing = expected[item.id] else { return true }
@@ -876,13 +845,12 @@ public actor AudiobookshelfServiceClient {
         }
         var outcome = ExpansionOutcome()
         var remaining = ids
-        if !batchExpandUnavailable {
+        if usesBatch, !batchExpandUnavailable {
             var missed: [String] = []
             var start = 0
             while start < ids.count {
                 try Task.checkCancellation()
-                let end = min(start + Self.expandedBatchSize, ids.count)
-                let chunk = Array(ids[start..<end])
+                let end = min(start + Self.expandedBatchSize, ids.count), chunk = Array(ids[start..<end])
                 do {
                     var seen = Set<String>()
                     for item in try await batchItems(ids: chunk) where chunk.contains(item.id) {
@@ -892,12 +860,13 @@ public actor AudiobookshelfServiceClient {
                     missed += chunk.filter { outcome.items[$0] == nil }
                 } catch {
                     if Self.isFatalExpansionError(error) { throw error }
-                    outcome.lastError = error
+                    outcome.note(error)
                     if Self.meansBatchExpandUnavailable(error) {
                         batchExpandUnavailable = true
                         missed += ids[start...]
                         break
                     }
+                    guard Self.isAnswerAboutItem(error) else { return outcome } // 断在半路:先看服务端还在不在,不马上逐本再问。
                     missed += chunk
                 }
                 start = end
@@ -920,7 +889,7 @@ public actor AudiobookshelfServiceClient {
                     if let item, item.id == id, complete(item) { outcome.items[id] = item }
                 case .failure(let error):
                     if Self.isFatalExpansionError(error) { throw error }
-                    outcome.lastError = error
+                    outcome.note(error)
                 }
                 if let next = iterator.next() {
                     group.addTask { (next, await self.expandedItemResult(id: next)) }
@@ -946,18 +915,19 @@ public actor AudiobookshelfServiceClient {
 
     /// 逐条取一个展开形态。网络出错时再试一次;条目已不存在(404)、鉴权失败、取消不重试。
     private func expandedItemResult(id: String) async -> Result<AudiobookshelfCatalogItem?, Error> {
-        var lastError: Error = CancellationError()
+        // 两次都失败时报第一次的错:头一问就让服务端退出的,第二次只会看到「连不上」。
+        var first: Error?
         for _ in 0..<2 {
             do {
                 return .success(try await item(id: id))
             } catch {
-                lastError = error
-                if Self.isFatalExpansionError(error) { break }
+                if Self.isFatalExpansionError(error) { return .failure(error) }
+                first = first ?? error
                 if case let .badServerResponse(status) = error as? AudiobookshelfServiceError,
                    status == 403 || status == 404 { break }
             }
         }
-        return .failure(lastError)
+        return .failure(first ?? CancellationError())
     }
 
     private static func isFatalExpansionError(_ error: Error) -> Bool {
@@ -1400,6 +1370,16 @@ public actor AudiobookshelfServiceClient {
 
     private func currentSession() async throws -> Session {
         if let session { return session }
+        if !didAttemptPersistenceLoad {
+            didAttemptPersistenceLoad = true
+            if let account = persistenceAccount, let record = sessionPersistence.readRecord(for: account) {
+                let restored: Session = record.refreshToken != nil
+                    ? .jwt(accessToken: record.token, refreshToken: record.refreshToken)
+                    : .legacy(token: record.token)
+                session = restored
+                return restored
+            }
+        }
         return try await establishSession(refreshToken: nil)
     }
 
@@ -1409,6 +1389,7 @@ public actor AudiobookshelfServiceClient {
         guard let session else { return true }
         let rejected = request.value(forHTTPHeaderField: "Authorization")
         guard rejected == nil || rejected == "Bearer \(session.bearer)" else { return true }
+        if let account = persistenceAccount { sessionPersistence.clearRecord(for: account, matchingToken: session.bearer) }
         switch session {
         case .apiKey:
             self.session = nil
@@ -1425,15 +1406,19 @@ public actor AudiobookshelfServiceClient {
     }
 
     private func establishSession(refreshToken: String?) async throws -> Session {
-        if let authTask {
-            let value = try await authTask.value
-            return value
-        }
+        if let authTask { return try await authTask.value }
         let task = Task { try await self.authenticate(refreshToken: refreshToken) }
         authTask = task
         defer { authTask = nil }
         let value = try await task.value
         session = value
+        if let account = persistenceAccount {
+            switch value {
+            case .apiKey: break
+            case .legacy(let token): sessionPersistence.writeRecord(.init(token: token), for: account)
+            case .jwt(let access, let refresh): sessionPersistence.writeRecord(.init(token: access, refreshToken: refresh), for: account)
+            }
+        }
         return value
     }
 

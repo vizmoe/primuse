@@ -11,8 +11,8 @@ import AppKit
 
 struct ArtworkImagePreference: Equatable {
     let image: PlatformImage?
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.image === rhs.image }
+    var musicKit: (itemID: String?, artwork: MusicKit.Artwork)? // MusicKit 自己画的那张：没有 `image`，只有随封面来的几种颜色
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.image === rhs.image && lhs.musicKit?.itemID == rhs.musicKit?.itemID }
 }
 
 struct ArtworkImagePreferenceKey: PreferenceKey {
@@ -439,7 +439,7 @@ struct CachedArtworkView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .primuseArtworkDidCache)) { note in
             guard ArtworkCacheReloadPolicy.shouldReload(
-                cachedSongID: note.object as? String,
+                cachedSongID: Self.announcesCover(coverRef, in: note) ? songID : note.object as? String,
                 displayedSongID: songID,
                 hasResolvedImage: hasResolvedArtwork
             ) else { return }
@@ -642,9 +642,9 @@ struct CachedArtworkView: View {
     }
 
     private var reportedArtworkImage: ArtworkImagePreference? {
-        guard hasResolvedArtwork else { return nil }
-        // MusicKit 自己绘制的图没有可读像素时保持中性，不能借用被它遮住的下层图片。
-        return ArtworkImagePreference(image: appleMusicArtwork == nil ? displayedImage : nil)
+        // MusicKit 自己绘制的图没有可读像素：把封面本身交出去，不能借用被它遮住的下层图片。
+        if let appleMusicArtwork { return ArtworkImagePreference(image: nil, musicKit: (itemID: filePath, artwork: appleMusicArtwork)) }
+        return displayedImage.map { ArtworkImagePreference(image: $0) }
     }
 
     /// 与 `ArtworkSourceRequestIdentity.key` 为 nil、且不走专辑/艺人路径同义：
@@ -1862,6 +1862,10 @@ struct CachedArtworkView: View {
             return nil
         }
         if onlyProvisional {
+            // 大图要等原图读回来,先放本机另存的那一份。
+            if bucket == .full, let ref, StoredArtworkOrigin.resolve(ref) != nil, !store.hasReadableCoverFile(named: ref) {
+                return store.localCopy(ofMissingCover: ref, songID: songID).flatMap { decode($0.data, bucket: bucket) }
+            }
             guard SourceArtworkPolicy.cacheID(sourceID: sourceID, reference: ref, maximumPixels: bucket.maximumPixels) != nil,
                   !store.hasFreshSourceCover(sourceID: sourceID, reference: ref,
                     maximumPixels: bucket.maximumPixels) else { return nil }
@@ -1869,6 +1873,7 @@ struct CachedArtworkView: View {
         let data = store.cachedSourceCover(sourceID: sourceID, reference: ref,
             maximumPixels: 480, allowsStale: true)
             ?? store.displayCoverData(songID: songID, reference: ref, allowsStale: true)
+            ?? ref.flatMap { store.localCopy(ofMissingCover: $0, songID: songID)?.data }
         return data.flatMap { decode($0, bucket: bucket) }
     }
 
@@ -1995,7 +2000,10 @@ struct CachedArtworkView: View {
             return finalize(data: data, bucket: bucket, cacheKey: cacheKey)
         }
 
-        if await NetworkMonitor.shared.isUnsatisfied {
+        // 存在本机的封面断网时也走下面的路:读盘,没了再从离线文件里找(见 `missingCover`)。
+        let isStoredCover = artistID == nil && sourceID != AppleMusicLibraryIdentity.sourceID
+            && effectiveRef.map(MetadataAssetStore.isLocalCoverFileName) == true
+        if !isStoredCover, await NetworkMonitor.shared.isUnsatisfied {
             if let preview = await loadCachedPreview(ref: effectiveRef, songID: ignoredGenericFolderCover ? nil : songID,
                 sourceID: sourceID, artistID: artistID, bucket: bucket) { return preview }
             guard artistID == nil,
@@ -2117,6 +2125,18 @@ struct CachedArtworkView: View {
             }
         }
 
+        // 封面库自己起的文件名,源里没有这个文件:从本机别处和这首歌自己的文件里找。
+        if isStoredCover, let effectiveRef {
+            guard !Task.isCancelled, let cover = await missingCover(
+                named: effectiveRef, songID: songID, sourceID: sourceID, filePath: filePath, fileFormat: fileFormat,
+                sourceManager: sourceManager, copyIsEnough: bucket != .full
+            ) else {
+                await logCoverMiss(songID: songID, sourceID: sourceID, ref: effectiveRef, filePath: filePath, ignoredFolderCover: false)
+                return nil
+            }
+            return cover.isStandIn ? decode(cover.data, bucket: bucket) : finalize(data: cover.data, bucket: bucket, cacheKey: cacheKey)
+        }
+
         guard !Task.isCancelled, let fetchKey = ArtworkSourceRequestIdentity.key(
             songID: songID,
             artworkReference: effectiveRef,
@@ -2173,25 +2193,13 @@ struct CachedArtworkView: View {
                     return decoded
                 }
             }
-            if FileLogger.isDiagnosticModeActive {
-                let label = await diagnosticSongLabel(songID)
-                plog(
-                    "🖼️ cover miss song=\(label) source=\(sourceID ?? "-") ref=\(effectiveRef ?? "nil") "
-                        + "file=\(filePath.map { ($0 as NSString).lastPathComponent } ?? "-") "
-                        + "ignoredFolderCover=\(ignoredGenericFolderCover)"
-                )
-            }
+            await logCoverMiss(songID: songID, sourceID: sourceID, ref: effectiveRef, filePath: filePath,
+                               ignoredFolderCover: ignoredGenericFolderCover)
             return nil
         }
         if let ticket, !(await MetadataAssetStore.shared.isCurrentArtworkLoad(ticket)) { return nil }
         guard let decoded = decode(fetched, bucket: bucket) else {
-            if FileLogger.isDiagnosticModeActive {
-                let label = await diagnosticSongLabel(songID)
-                plog(
-                    "🖼️ cover rejected song=\(label) source=\(sourceID ?? "-") ref=\(effectiveRef ?? "nil") "
-                        + ArtworkImageCompatibility.diagnosticSummary(fetched)
-                )
-            }
+            await logCoverRejected(fetched, songID: songID, sourceID: sourceID, ref: effectiveRef)
             return nil
         }
         if isMultiFrameImage(fetched),
@@ -2210,15 +2218,6 @@ struct CachedArtworkView: View {
         }
         memoryCache.setObject(decoded, forKey: cacheKey as NSString, cost: imageCost(decoded))
         return decoded
-    }
-
-    /// 诊断日志里标一首歌:ID 前段加歌名,用户说「这首没封面」时按歌名就能在日志里找到。
-    private nonisolated static func diagnosticSongLabel(_ songID: String?) async -> String {
-        guard let songID, !songID.isEmpty else { return "-" }
-        let title = await MainActor.run {
-            AppServices.shared.musicLibrary.unobservedVisibleSong(id: songID)?.title
-        }
-        return "\(songID.prefix(12))「\(title ?? "?")」"
     }
 
     /// Static artwork mirrors must never retain a multi-frame container. The
@@ -2749,14 +2748,10 @@ private struct OptionalAnimatedArtworkTasks: ViewModifier {
                     .task(id: expiryIdentity) {
                         await onExpire(expiryIdentity)
                     }
-                    .onReceive(NotificationCenter.default.publisher(
-                        for: Notification.Name.NSProcessInfoPowerStateDidChange
-                    )) { _ in
+                    .onReceive(NotificationCenter.default.publisher(for: Notification.Name.NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main)) { _ in
                         onPolicySignal()
                     }
-                    .onReceive(NotificationCenter.default.publisher(
-                        for: ProcessInfo.thermalStateDidChangeNotification
-                    )) { _ in
+                    .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification).receive(on: DispatchQueue.main)) { _ in
                         onPolicySignal()
                     }
             } else {

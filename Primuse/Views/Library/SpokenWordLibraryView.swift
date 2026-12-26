@@ -728,7 +728,7 @@ struct SpokenWordShelfContent: View {
                             return
                         }
                     }
-                    coordinator.setEnabled(enabled, forBook: book.id, title: book.title, songIDs: resolved.map(\.id))
+                    coordinator.setEnabled(enabled, forBook: book.id, title: SpokenWordBookSupport.title(of: book), songIDs: resolved.map(\.id))
                 }
                 if !songs.isEmpty {
                     apply(songs)
@@ -750,7 +750,7 @@ struct SpokenWordShelfContent: View {
         let findQuery = LibraryFindPolicy.query(findText)
         let matches: (SpokenWordLibrarySnapshot.Entry) -> Bool = { entry in
             guard let findQuery else { return true }
-            return LibraryFindPolicy.matches(findQuery, fields: [entry.book.title, entry.book.author])
+            return LibraryFindPolicy.matches(findQuery, fields: [entry.book.title, SpokenWordNaming.fullTitle(of: entry.book), entry.book.author])
         }
         let shelf = section.includes(.shelf) ? ordered(snapshot.shelfInPlace, preferred: preferred).filter(matches) : []
         let finished = section.includes(.finished) ? ordered(snapshot.finishedInPlace, preferred: preferred).filter(matches) : []
@@ -1044,7 +1044,7 @@ struct SpokenWordShelfContent: View {
 
     private func reorderableBookCell(_ entry: SpokenWordLibrarySnapshot.Entry,
                                      entries: [SpokenWordLibrarySnapshot.Entry]) -> some View {
-        SpokenWordShelfDragCell(bookID: entry.id, title: entry.book.title, isArranging: isArranging) { movedID in
+        SpokenWordShelfDragCell(bookID: entry.id, title: SpokenWordBookSupport.title(of: entry.book), isArranging: isArranging) { movedID in
             moveBook(movedID, onto: entry.id, entries: entries)
         } content: {
             bookCell(entry)
@@ -1164,7 +1164,7 @@ struct SpokenWordShelfContent: View {
         Button {
             withBookSongs {
                 transcriptImportTarget = SpokenTranscriptImportRequest(
-                    title: book.title,
+                    title: SpokenWordBookSupport.title(of: book),
                     songs: SpokenTranscriptImportRequest.readingOrder($0, of: book)
                 )
             }
@@ -1555,7 +1555,7 @@ struct SpokenWordBookDetailView: View {
                 let headerInfo = SpokenWordBookPresentationResolver.header(for: book, songs: songs, metadata: activeMetadata)
                 let presentedChapters = collection == .books
                     ? SpokenWordChapterPresentation.present(
-                        titles: book.items.map(\.title), displayBookTitle: headerInfo.displayTitle, rawBookTitle: book.title
+                        names: SpokenWordBookSupport.chapterNames(in: book, metadata: activeMetadata, player: player, library: library)
                     )
                     : []
                 let songsByID = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1926,7 +1926,7 @@ struct SpokenWordBookDetailView: View {
                         AppServices.shared.alwaysDownload.setEnabled(
                             !offline.isEnabled,
                             forBook: book.id,
-                            title: book.title,
+                            title: SpokenWordBookSupport.title(of: book),
                             songIDs: songs.map(\.id)
                         )
                     } label: {
@@ -2166,7 +2166,7 @@ struct SpokenWordBookOfflineTracker<Content: View>: View {
                 return
             }
             let nextChapterBytes = downloadable.first { !known.contains($0.id) }?.fileSize ?? 0
-            while !Task.isCancelled {
+            while await AppBackgroundFlag.flag.waitUntilCleared() {
                 waitingReason = coordinator.waitingReason(expectedDownloadBytes: nextChapterBytes)
                 try? await Task.sleep(for: .seconds(15))
             }
@@ -2215,7 +2215,7 @@ struct SpokenWordBookOfflineRow: View {
                         coordinator.setEnabled(
                             enabled,
                             forBook: book.id,
-                            title: book.title,
+                            title: SpokenWordBookSupport.title(of: book),
                             songIDs: songs.map(\.id)
                         )
                     }

@@ -44,6 +44,7 @@
 "home_freeform_style_coverGrid" = "شبكة أغلفة";
 "home_freeform_style_heroBanner" = "بطاقة بارزة";
 "home_freeform_style_collageCard" = "فسيفساء أغلفة";
+"home_freeform_style_artistCards" = "بطاقات بالصور";
 "home_freeform_granularity_songs" = "الأغاني";
 "home_freeform_granularity_albums" = "الألبومات";
 "home_freeform_granularity_summaryCard" = "بطاقة ملخصة";
@@ -141,6 +142,8 @@
 "home_freeform_granularity_label" = "مستوى العرض";
 "home_freeform_rows_label" = "عدد الصفوف";
 "home_freeform_columns_label" = "عدد الأعمدة";
+"home_freeform_columns_phone_label" = "الأعمدة (iPhone عموديًا)";
+"home_freeform_columns_phone_note" = "عدد العناصر في كل صف على iPhone في الوضع العمودي. تتسع الشاشات الأعرض (iPhone بالوضع الأفقي، وiPhone Duo مفتوحًا، وiPad، وMac) لعناصر أكثر بحسب العرض، وكلما زاد الرقم صغر حجم كل عنصر.";
 "home_freeform_cover_large" = "غلاف كبير";
 "home_freeform_cover_small" = "غلاف مدمج";
 "home_freeform_sort_label" = "الترتيب";

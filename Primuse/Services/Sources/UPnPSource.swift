@@ -5,6 +5,7 @@ import PrimuseKit
 
 actor UPnPSource: SongScanningConnector {
     private static let maximumCatalogNodes = 10_000_000
+    private static let maximumSingleCatalogPageNodes = 10_000
 
     let sourceID: String
 
@@ -36,6 +37,11 @@ actor UPnPSource: SongScanningConnector {
             .appendingPathComponent(MusicSourceSecurityRevision.cacheNamespace(for: sourceID))
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
         self.cacheDirectory = cacheDirectory
+    }
+
+    deinit {
+        mediaSession?.invalidateAndCancel()
+        catalogSession?.invalidateAndCancel()
     }
 
     func connect() async throws {
@@ -267,27 +273,7 @@ actor UPnPSource: SongScanningConnector {
     }
 
     func streamData(for path: String) async throws -> AsyncThrowingStream<Data, Error> {
-        let localURL = try await localURL(for: path)
-        return AsyncThrowingStream { continuation in
-            Task {
-                do {
-                    let handle = try FileHandle(forReadingFrom: localURL)
-                    defer { try? handle.close() }
-
-                    while true {
-                        let data = try autoreleasepool { try handle.read(upToCount: 64 * 1024) } ?? Data()
-                        if data.isEmpty {
-                            break
-                        }
-                        continuation.yield(data)
-                    }
-
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-        }
+        streamLocalFileChunks(at: try await localURL(for: path))
     }
 
     private func playbackURL(for path: String) throws -> URL {
@@ -378,12 +364,12 @@ actor UPnPSource: SongScanningConnector {
             try Task.checkCancellation()
             let page: BrowsePage
             do {
-                page = try await browseChildren(
-                    serverID: serverID,
-                    objectID: objectID,
-                    startIndex: startIndex,
-                    requestedCount: pageSize
-                )
+                // 这类源停下就得从头走：网络断一下，隔一会儿再问这一页，次数有限。
+                page = try await ScanRequestRetryPolicy.asking(
+                    pauses: ScanRequestRetryPolicy.pausesWithinWalk(hasReadSome: startIndex > 0 || state.visitedContainers.count > 1)
+                ) {
+                    try await browseChildren(serverID: serverID, objectID: objectID, startIndex: startIndex, requestedCount: pageSize)
+                }
             } catch let unreadable as UPnPUnreadableBrowseResponse where !folderComponents.isEmpty {
                 // 服务器答了、换新会话再取还是解析不了：跳过这个子目录接着往下扫，这一轮按目录漂移处理（只增不删，
                 // 见 CatalogDriftReportingConnector），里面已入库的歌照旧留着。选中的根读不了照旧算这次扫描失败。
@@ -614,9 +600,10 @@ actor UPnPSource: SongScanningConnector {
         expectedTotal: inout Int?,
         seenPages: inout Set<String>
     ) throws -> Bool {
-        guard page.nodes.count <= pageSize,
+        let singlePageLimit = max(pageSize, Self.maximumSingleCatalogPageNodes)
+        guard page.nodes.count <= singlePageLimit,
               page.numberReturned >= 0,
-              page.numberReturned <= pageSize,
+              page.numberReturned <= singlePageLimit,
               page.totalMatches >= 0 else {
             throw SourceError.connectionFailed(PMString("error.catalog.invalidPageCount"))
         }

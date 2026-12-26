@@ -22,6 +22,9 @@ struct MacWidgetPlaybackPublishRequest: Sendable {
     let listeningSpace: ListeningSpace?
     /// 在主线程上发出时的先后编号（见 `MacWidgetPlaybackPublisher.nextSequence()`）。
     var sequence: UInt64 = 0
+    /// 有声书、播客的书名与章节名，和锁屏上写的是同一份；音乐为 nil。
+    var names: SpokenWordPlayingNames?
+    var playbackRate: Double = 1
 }
 
 /// Serial, latest-wins widget publisher for macOS.
@@ -258,6 +261,7 @@ actor MacWidgetPlaybackPublisher {
                 if recentAlbumsEnabled,
                    let albumEntry = makeRecentAlbumEntry(
                     for: song,
+                    bookTitle: request.names.flatMap { $0.isPodcast ? nil : $0.title },
                     artistName: request.artistDisplayName,
                     listeningSpace: request.listeningSpace
                    ) {
@@ -269,6 +273,9 @@ actor MacWidgetPlaybackPublisher {
                         albumCoverContents[albumEntry.id] = coverContent
                     }
                     RecentAlbumsStore.record(albumEntry)
+                    _ = RecentAlbumsStore.pruneStaleCoverFiles(
+                        keeping: Set(RecentAlbumsStore.load().compactMap(\.coverImageName))
+                    )
                     recentAlbumsChanged = true
                 }
             } else {
@@ -285,9 +292,9 @@ actor MacWidgetPlaybackPublisher {
 
         let state = PlaybackState(
             currentSongID: request.currentSong?.id,
-            songTitle: request.currentSong?.title,
-            artistName: request.artistDisplayName,
-            albumTitle: request.currentSong?.albumTitle,
+            songTitle: request.names?.itemTitle ?? request.currentSong?.title,
+            artistName: request.names?.author ?? request.artistDisplayName,
+            albumTitle: request.names.flatMap { $0.isPodcast ? nil : $0.title } ?? request.currentSong?.albumTitle,
             fileFormat: request.currentSong.map { $0.codecFormat.displayName },
             coverImageName: coverName,
             isPlaying: request.isPlaying,
@@ -308,7 +315,8 @@ actor MacWidgetPlaybackPublisher {
                     info.bookRemaining = nil
                 }
                 return info
-            }
+            },
+            playbackRate: request.playbackRate
         )
         state.save()
 
@@ -345,9 +353,9 @@ actor MacWidgetPlaybackPublisher {
         }
 
         do {
-            try jpeg.write(
-                to: containerURL.appendingPathComponent(fileName),
-                options: .atomic
+            try RecentAlbumsStore.writeAtomically(
+                jpeg,
+                to: containerURL.appendingPathComponent(fileName)
             )
             return true
         } catch {
@@ -400,6 +408,7 @@ actor MacWidgetPlaybackPublisher {
 
     private nonisolated static func makeRecentAlbumEntry(
         for song: Song,
+        bookTitle: String?,
         artistName: String?,
         listeningSpace: ListeningSpace?
     ) -> RecentAlbumEntry? {
@@ -411,7 +420,7 @@ actor MacWidgetPlaybackPublisher {
         let key = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
         return RecentAlbumEntry(
             id: key,
-            title: title,
+            title: bookTitle ?? title,
             artistName: artist,
             coverImageName: "widget_album_\(key).jpg",
             albumID: song.albumID,

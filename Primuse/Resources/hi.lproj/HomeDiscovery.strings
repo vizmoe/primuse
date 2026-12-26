@@ -44,6 +44,7 @@
 "home_freeform_style_coverGrid" = "कवर ग्रिड";
 "home_freeform_style_heroBanner" = "मुख्य बैनर";
 "home_freeform_style_collageCard" = "कवर कोलाज";
+"home_freeform_style_artistCards" = "पोर्ट्रेट कार्ड";
 "home_freeform_granularity_songs" = "गीत";
 "home_freeform_granularity_albums" = "एल्बम";
 "home_freeform_granularity_summaryCard" = "सारांश कार्ड";
@@ -141,6 +142,8 @@
 "home_freeform_granularity_label" = "सामग्री स्तर";
 "home_freeform_rows_label" = "पंक्तियाँ";
 "home_freeform_columns_label" = "स्तंभ";
+"home_freeform_columns_phone_label" = "कॉलम (iPhone पोर्ट्रेट)";
+"home_freeform_columns_phone_note" = "iPhone के पोर्ट्रेट में एक पंक्ति में इतने आइटम आते हैं। चौड़ी स्क्रीन (लैंडस्केप में iPhone, खुला iPhone Duo, iPad, Mac) पर चौड़ाई के हिसाब से ज़्यादा आते हैं, और संख्या बढ़ाने पर हर आइटम छोटा हो जाता है।";
 "home_freeform_cover_large" = "बड़ा कवर";
 "home_freeform_cover_small" = "छोटा कवर";
 "home_freeform_sort_label" = "क्रमबद्ध करें";

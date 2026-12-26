@@ -30,6 +30,7 @@ struct ImmersiveEffectDrawer: View {
     let onClose: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(AudioPlayerService.self) private var player
     @Environment(MusicLibrary.self) private var library
     /// 播放时屏幕常亮默认只在全屏画面上起作用，就地在这里改：只存在这台设备上，不随 iCloud 同步。
@@ -41,6 +42,8 @@ struct ImmersiveEffectDrawer: View {
     private var screenWakeRequiresCharging = PlayerAppearancePreferences.playerScreenWakeRequiresChargingByDefault
     /// 停在转轮正中的那一格（三遍连着数，见 `ImmersiveEffectWheelLoop`）。
     @State private var centeredSlot: Int?
+    /// 真实画面围着它挂的那一格。转轮停稳了才跟过去：划着的时候不搭也不拆，搭一份要几十毫秒。
+    @State private var previewSlot: Int?
     /// 点中的那一格，还没交给转轮。
     @State private var pickedSlot: Int?
     @State private var settler = ScrollSettler(.effectDrawer, keepsAligned: true)
@@ -50,8 +53,6 @@ struct ImmersiveEffectDrawer: View {
     private let loop: ImmersiveEffectWheelLoop
     /// 打开时停的那一格：中间那一遍里的当前效果。
     private let initialSlot: Int?
-    /// 每一格排第几个换上真实画面(从打开时停着的那格往两边排)。
-    private let previewSequence: [Int]
 
     init(
         selection: Binding<FullscreenPlayerEffect>,
@@ -85,7 +86,7 @@ struct ImmersiveEffectDrawer: View {
         self.loop = loop
         self.initialSlot = initialSlot
         _centeredSlot = State(initialValue: initialSlot)
-        previewSequence = loop.previewSequence(centerItem: initialItem)
+        _previewSlot = State(initialValue: initialSlot)
     }
 
     var body: some View {
@@ -371,21 +372,28 @@ struct ImmersiveEffectDrawer: View {
 
     // MARK: - 转轮
 
-    /// 卡片一次全建好、不用惰性容器:惰性容器滑到才建,建一张那一帧就卡一下,卡片是「闪」出来的。
-    /// 全建好时重的只是真实画面,由 `ImmersiveEffectThumbnail` 排着队换上,打开那一下只画占位。
-    /// 首尾相接要把清单排三遍,卡片也是三遍的数目;真实画面照样排队,离停着那格越远越晚换上。
+    /// 卡片一次全建好、不用惰性容器:惰性容器滑到才建,建一张那一帧就卡一下,卡片是「闪」出来的;没建的位置还是估的,
+    /// 转屏、跳到中间以后停不到正中。首尾相接要把清单排三遍,卡片也是三遍的数目。
+    /// 重的只是真实画面:只挂停着那格附近的几份(`previewSlots`),由 `ImmersiveEffectThumbnail` 排着队换上。
     private var wheelSlots: Range<Int> {
         0..<loop.slotCount
+    }
+
+    /// 这会儿挂真实画面的格子,按换上的先后排。退到后台全放掉,回来再排队换上;下拉控制中心这类短暂离开不算。
+    private func previewSlots(_ layout: ImmersiveEffectDrawerLayout) -> [Int] {
+        guard scenePhase != .background, let previewSlot else { return [] }
+        return loop.previewSlots(resting: previewSlot, visible: layout.neighborsInView)
     }
 
     private func verticalWheel(layout: ImmersiveEffectDrawerLayout) -> some View {
         // scrollTransition 的闭包是 @Sendable 的，读不到 @MainActor 的视图成员，
         // 所以先把要用到的环境取成局部值，闭包里只调用文件内的自由函数。
         let reducesMotion = reduceMotion
+        let previews = previewSlots(layout)
         return wheelScroller(vertical: true, margin: layout.wheelMargin) {
             VStack(spacing: Self.cardSpacing) {
                 ForEach(wheelSlots, id: \.self) { slot in
-                    card(atSlot: slot, layout: layout)
+                    card(atSlot: slot, previewRank: previews.firstIndex(of: slot), layout: layout)
                         .scrollTransition(.interactive, axis: .vertical) { content, phase in
                             immersiveEffectWheelEffect(
                                 content,
@@ -401,10 +409,11 @@ struct ImmersiveEffectDrawer: View {
 
     private func horizontalWheel(layout: ImmersiveEffectDrawerLayout) -> some View {
         let reducesMotion = reduceMotion
+        let previews = previewSlots(layout)
         return wheelScroller(vertical: false, margin: layout.wheelMargin) {
             HStack(spacing: Self.cardSpacing) {
                 ForEach(wheelSlots, id: \.self) { slot in
-                    card(atSlot: slot, layout: layout)
+                    card(atSlot: slot, previewRank: previews.firstIndex(of: slot), layout: layout)
                         .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                             immersiveEffectWheelEffect(
                                 content,
@@ -443,6 +452,7 @@ struct ImmersiveEffectDrawer: View {
                     case .settled(let slot, let byHand):
                         let stopped = byHand ? slot ?? centeredSlot : centeredSlot
                         if stopped != centeredSlot { centeredSlot = stopped }
+                        previewSlot = stopped.flatMap(loop.recenteredSlot(for:)) ?? stopped
                         recenterOnHomeCopy(from: stopped, proxy)
                     }
                 }
@@ -463,6 +473,7 @@ struct ImmersiveEffectDrawer: View {
         let target = hasPlacedWheel ? (centeredSlot ?? initialSlot) : initialSlot
         hasPlacedWheel = true
         guard let target else { return }
+        previewSlot = target
         settler.restart()
         turnWheel(to: target, proxy: proxy)
     }
@@ -484,10 +495,9 @@ struct ImmersiveEffectDrawer: View {
         settler.place(slot, on: wheelGrid, animation: animation) { proxy.scrollTo($0.slot, anchor: .center) }
     }
 
-    private func card(atSlot slot: Int, layout: ImmersiveEffectDrawerLayout) -> some View {
+    private func card(atSlot slot: Int, previewRank: Int?, layout: ImmersiveEffectDrawerLayout) -> some View {
         let shown = effect(atSlot: slot) ?? selection
-        let sequence = previewSequence.indices.contains(slot) ? previewSequence[slot] : slot
-        return card(shown, slot: slot, sequence: sequence, layout: layout)
+        return card(shown, slot: slot, previewRank: previewRank, layout: layout)
             // 前后两遍只是转圈用的替身：朗读只念中间那一遍，同一种效果不会被念三次。
             .accessibilityHidden(!loop.isHomeSlot(slot))
             // 和 ForEach 给的身份同一个值，写明了 `ScrollViewProxy.scrollTo` 才稳稳找得到这一格。
@@ -497,7 +507,7 @@ struct ImmersiveEffectDrawer: View {
     private func card(
         _ effect: FullscreenPlayerEffect,
         slot: Int,
-        sequence: Int,
+        previewRank: Int?,
         layout: ImmersiveEffectDrawerLayout
     ) -> some View {
         let isCurrent = effect == selection
@@ -508,9 +518,11 @@ struct ImmersiveEffectDrawer: View {
                 ImmersiveEffectThumbnail(
                     effect: effect,
                     palette: palette,
-                    sequence: sequence,
+                    sequence: previewRank ?? 0,
                     // 等抽屉滑入放完再开始换,别和滑入抢主线程。
-                    startDelay: PMMotion.panel.settleDuration + 0.02,
+                    startDelay: previewSlot == initialSlot ? PMMotion.panel.settleDuration + 0.02 : 0,
+                    isEnabled: previewRank != nil,
+                    unmountsWhenDisabled: true,
                     song: .current(player: player, library: library)
                 )
                     .frame(width: layout.cardWidth, height: layout.cardHeight)
@@ -533,7 +545,7 @@ struct ImmersiveEffectDrawer: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.pmPressable)
-        .frame(width: layout.cardWidth)
+        .frame(width: layout.cardWidth, height: layout.cardHeight + Self.cardNameSpacing + Self.cardNameHeight)
         .accessibilityLabel(Text(verbatim: effect.localizedTitle))
         .accessibilityValue(Text(verbatim: effect.motionDescription))
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
@@ -598,7 +610,7 @@ struct ImmersiveEffectDrawer: View {
     private static let cardNameHeight: CGFloat = 18
     private static let cardNameSpacing: CGFloat = 6
 
-    private static let cardSpacing: CGFloat = 12
+    private static let cardSpacing = ImmersiveEffectDrawerPolicy.cardSpacing
     private static let cardCornerRadius: CGFloat = 12
     private static let panelCornerRadius: CGFloat = 22
     private static let compactCaptionInset: CGFloat = 16
@@ -660,7 +672,8 @@ extension ImmersiveEffectDrawer {
 /// 全屏效果的缩略卡画面(效果抽屉、转轮舞台面共用):先放同色调的占位,真实舞台的静止一帧排着队挂上、淡入。
 ///
 /// 真实画面是整套舞台按 960×540 建好再缩小,一张就要几十毫秒。几张一起建会卡住正在放的滑入或转动,
-/// 滑到才建会让卡片一张张「闪」出来;排着队一张接一张换上,每次只多建一张。已经换上的不再撤回。
+/// 滑到才建会让卡片一张张「闪」出来;排着队一张接一张换上,每次只多建一张。
+/// 已经换上的不再撤回,除非开了 `unmountsWhenDisabled`。
 struct ImmersiveEffectThumbnail: View {
     let effect: FullscreenPlayerEffect
     let palette: ImmersiveArtworkPalette
@@ -668,8 +681,10 @@ struct ImmersiveEffectThumbnail: View {
     let sequence: Int
     /// 从可以开始换起再等多久(秒):等抽屉滑入、转轮转停这类正在放的动画放完。
     var startDelay: TimeInterval = 0
-    /// false 时只放占位、不开始排(转轮还在转)。
+    /// false 时只放占位、不开始排(转轮还在转,或离停着的那格太远)。
     var isEnabled = true
+    /// `isEnabled` 变回 false 时把已经换上的真实画面撤掉:一份是一整套舞台,留着占内存。
+    var unmountsWhenDisabled = false
     var song: ImmersivePreviewSong? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -691,13 +706,22 @@ struct ImmersiveEffectThumbnail: View {
                 .transition(.opacity)
             }
         }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled, unmountsWhenDisabled, showsPreview {
+                showsPreview = false
+            }
+        }
         .task(id: isEnabled) {
-            guard isEnabled, !showsPreview else { return }
+            guard isEnabled else {
+                if unmountsWhenDisabled, showsPreview { showsPreview = false }
+                return
+            }
+            guard !showsPreview else { return }
             let delay = startDelay + Double(max(sequence, 0)) * Self.step
             if delay > 0 {
                 try? await Task.sleep(for: .seconds(delay))
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, isEnabled else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3)) {
                 showsPreview = true
             }

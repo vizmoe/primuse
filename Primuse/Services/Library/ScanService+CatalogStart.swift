@@ -55,6 +55,7 @@ extension ScanService {
         let elapsed = Int((ContinuousClock.now - started) / .milliseconds(1))
         plog("🧠 S4: scan source=\(LogRedactionPolicy.digest(sourceID)) starts from catalog songs=\(start.count) "
              + "library=\(start.libraryRowCount) inFlight=\(pending.count) ms=\(elapsed)")
+        sceneHistory.notePreparation(of: sourceID, milliseconds: elapsed)
         return ScanExistingSongsFromCatalog(
             start: start, overrides: resumeSongs + hiddenTracks,
             catalog: currentLookup.catalog, pendingWrites: currentLookup.pendingWrites
@@ -412,6 +413,7 @@ extension ScanService {
         let elapsed = Int((ContinuousClock.now - started) / .milliseconds(1))
         plog("🧠 S7g: paged scan source=\(LogRedactionPolicy.digest(source.id)) starts from catalog "
              + "songs=\(start.count) inFlight=\(pending.count) ms=\(elapsed)")
+        sceneHistory.notePreparation(of: sourceID, milliseconds: elapsed)
         return PagedCatalogSeed(
             backing: .catalog(start: start, excluded: collectionOnlyIDs, admits: admits),
             songIDsByServerSongID: carried
@@ -673,7 +675,8 @@ extension ScanService {
 
         // 直接遍历起步索引，正常走查只为缺失行分配空间。重复的隐藏条目只计一次。
         func deletionDecision(
-            walkedIDs: Set<String>?, snapshot: [Song], previousCounts: [String: Int], previousRevision: String?
+            walkedIDs: Set<String>?, snapshot: [Song], previousCounts: [String: Int], previousRevision: String?,
+            resumed: Bool = false
         ) async -> (plan: ServerCatalogDeletionConfirmationPolicy.Plan, kept: Set<String>?, reconciliation: SourceSyncReconciliation?) {
             let start = catalog?.start
             let hidden = hidden
@@ -700,6 +703,9 @@ extension ScanService {
                     missing: missing, existingCount: count, previousMissingCounts: previousCounts,
                     previousEvidenceRevision: previousRevision, currentRevision: UUID().uuidString, authority: .authoritative
                 )
+                for image in (start?.partlyRemovedCueImages(removing: plan.confirmedDeletionSongIDs) ?? []).prefix(20) {
+                    plog("⚠️ CUE image id=\(RemoteLocationFingerprint.key(image.path)) loses \(image.removed) track(s) and keeps \(image.kept) at the end of this scan (resumed=\(resumed))")
+                }
                 let kept = plan.hasPendingConfirmations ? observed.union(plan.pendingSongIDs) : nil
                 let reconciliation = plan.holdsMassDisappearance ? SourceSyncReconciliation(
                     kind: .serverCatalogMassDisappearance,

@@ -63,6 +63,11 @@ public struct SpokenWordSyncState: Codable, Equatable, Sendable {
     /// 同一种做法记环境音:`true` = `overrides` 里那条(按没有环境音的版本认得的「音乐」写)其实是环境音;
     /// 墓碑 = 不是。只在 `overrides` 说音乐的地方读。老版本读到的是音乐,不会把它当成有声书。
     public var ambientMarks: [String: SpokenWordSyncRegister<Bool>]
+    /// 同一种做法记「不放进资料库」的文件夹:`true` = `overrides` 里那条写成音乐的文件夹标签其实是它;墓碑 = 不是。
+    /// 老版本读到的是音乐,照旧列出里面的歌,也不会丢掉这个标签。
+    public var excludedMarks: [String: SpokenWordSyncRegister<Bool>]
+    /// 同一种做法记「其他」(只在目录里列出来)的文件夹。
+    public var folderOnlyMarks: [String: SpokenWordSyncRegister<Bool>]
 
     public init(
         positions: [String: SpokenWordSyncRegister<SpokenWordSyncPosition>] = [:],
@@ -72,7 +77,9 @@ public struct SpokenWordSyncState: Codable, Equatable, Sendable {
         bookmarks: [String: SpokenWordSyncRegister<SpokenWordBookmark>] = [:],
         archived: [String: SpokenWordSyncRegister<Bool>] = [:],
         podcastMarks: [String: SpokenWordSyncRegister<Bool>] = [:],
-        ambientMarks: [String: SpokenWordSyncRegister<Bool>] = [:]
+        ambientMarks: [String: SpokenWordSyncRegister<Bool>] = [:],
+        excludedMarks: [String: SpokenWordSyncRegister<Bool>] = [:],
+        folderOnlyMarks: [String: SpokenWordSyncRegister<Bool>] = [:]
     ) {
         self.positions = positions
         self.finished = finished
@@ -82,6 +89,8 @@ public struct SpokenWordSyncState: Codable, Equatable, Sendable {
         self.archived = archived
         self.podcastMarks = podcastMarks
         self.ambientMarks = ambientMarks
+        self.excludedMarks = excludedMarks
+        self.folderOnlyMarks = folderOnlyMarks
     }
 
     public static let empty = SpokenWordSyncState()
@@ -89,7 +98,7 @@ public struct SpokenWordSyncState: Codable, Equatable, Sendable {
     public var isEmpty: Bool {
         positions.isEmpty && finished.isEmpty && overrides.isEmpty
             && rates.isEmpty && bookmarks.isEmpty && archived.isEmpty && podcastMarks.isEmpty
-            && ambientMarks.isEmpty
+            && ambientMarks.isEmpty && excludedMarks.isEmpty && folderOnlyMarks.isEmpty
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -106,6 +115,8 @@ public struct SpokenWordSyncState: Codable, Equatable, Sendable {
         case archived = "a"
         case podcastMarks = "pk"
         case ambientMarks = "am"
+        case excludedMarks = "xm"
+        case folderOnlyMarks = "fm"
     }
 
     public init(from decoder: Decoder) throws {
@@ -123,6 +134,8 @@ public struct SpokenWordSyncState: Codable, Equatable, Sendable {
         archived = try container.decodeIfPresent([String: SpokenWordSyncRegister<Bool>].self, forKey: .archived) ?? [:]
         podcastMarks = try container.decodeIfPresent([String: SpokenWordSyncRegister<Bool>].self, forKey: .podcastMarks) ?? [:]
         ambientMarks = try container.decodeIfPresent([String: SpokenWordSyncRegister<Bool>].self, forKey: .ambientMarks) ?? [:]
+        excludedMarks = try container.decodeIfPresent([String: SpokenWordSyncRegister<Bool>].self, forKey: .excludedMarks) ?? [:]
+        folderOnlyMarks = try container.decodeIfPresent([String: SpokenWordSyncRegister<Bool>].self, forKey: .folderOnlyMarks) ?? [:]
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -138,6 +151,8 @@ public struct SpokenWordSyncState: Codable, Equatable, Sendable {
         if !archived.isEmpty { try container.encode(archived, forKey: .archived) }
         if !podcastMarks.isEmpty { try container.encode(podcastMarks, forKey: .podcastMarks) }
         if !ambientMarks.isEmpty { try container.encode(ambientMarks, forKey: .ambientMarks) }
+        if !excludedMarks.isEmpty { try container.encode(excludedMarks, forKey: .excludedMarks) }
+        if !folderOnlyMarks.isEmpty { try container.encode(folderOnlyMarks, forKey: .folderOnlyMarks) }
     }
 }
 
@@ -162,6 +177,10 @@ public struct SpokenWordSyncLedger: Codable, Equatable, Sendable {
     public var podcastMarkChangedAt: [String: Date]
     /// 归到环境音或不再是环境音的时间,按歌曲 ID(含目录标签的键)。
     public var ambientMarkChangedAt: [String: Date]
+    /// 标成「不放进资料库」或不再是的时间,按文件夹标签的键。
+    public var excludedMarkChangedAt: [String: Date]
+    /// 标成「其他」或不再是的时间,按文件夹标签的键。
+    public var folderOnlyMarkChangedAt: [String: Date]
 
     public init(
         positionClearedAt: [String: Date] = [:],
@@ -172,7 +191,9 @@ public struct SpokenWordSyncLedger: Codable, Equatable, Sendable {
         bookmarkDeletedAt: [String: Date] = [:],
         unarchivedAt: [String: Date] = [:],
         podcastMarkChangedAt: [String: Date] = [:],
-        ambientMarkChangedAt: [String: Date] = [:]
+        ambientMarkChangedAt: [String: Date] = [:],
+        excludedMarkChangedAt: [String: Date] = [:],
+        folderOnlyMarkChangedAt: [String: Date] = [:]
     ) {
         self.positionClearedAt = positionClearedAt
         self.unfinishedAt = unfinishedAt
@@ -183,6 +204,8 @@ public struct SpokenWordSyncLedger: Codable, Equatable, Sendable {
         self.unarchivedAt = unarchivedAt
         self.podcastMarkChangedAt = podcastMarkChangedAt
         self.ambientMarkChangedAt = ambientMarkChangedAt
+        self.excludedMarkChangedAt = excludedMarkChangedAt
+        self.folderOnlyMarkChangedAt = folderOnlyMarkChangedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -196,6 +219,20 @@ public struct SpokenWordSyncLedger: Codable, Equatable, Sendable {
         unarchivedAt = try container.decodeIfPresent([String: Date].self, forKey: .unarchivedAt) ?? [:]
         podcastMarkChangedAt = try container.decodeIfPresent([String: Date].self, forKey: .podcastMarkChangedAt) ?? [:]
         ambientMarkChangedAt = try container.decodeIfPresent([String: Date].self, forKey: .ambientMarkChangedAt) ?? [:]
+        excludedMarkChangedAt = try container.decodeIfPresent([String: Date].self, forKey: .excludedMarkChangedAt) ?? [:]
+        folderOnlyMarkChangedAt = try container.decodeIfPresent([String: Date].self, forKey: .folderOnlyMarkChangedAt) ?? [:]
+    }
+
+    /// 一条归属(单曲更正、文件夹标签)在 `date` 从 `old` 改成 `new`;nil 是没有这一条。播客、环境音、其他、不放进资料库各
+    /// 另带一份清单,进出哪一份就在哪一份上也记一笔,与别的设备合并时才分得出先后。
+    public mutating func noteKindChange(
+        _ key: String, from old: ListeningContentKind?, to new: ListeningContentKind?, at date: Date
+    ) {
+        overrideChangedAt[key] = date
+        if old == .podcast || new == .podcast { podcastMarkChangedAt[key] = date }
+        if old == .ambient || new == .ambient { ambientMarkChangedAt[key] = date }
+        if old == .excluded || new == .excluded { excludedMarkChangedAt[key] = date }
+        if old == .folderOnly || new == .folderOnly { folderOnlyMarkChangedAt[key] = date }
     }
 }
 
@@ -227,6 +264,10 @@ public struct SpokenWordLocalRecords: Equatable, Sendable {
     /// 修正记录(`overrides` 里写成音乐的)其实是环境音的歌曲与目录标签。
     // crash-pattern: allow song-id-collection-property 用户手动覆盖归类为环境音的条目 ID(同步上限 SpokenWordSyncPolicy.maximumOverrides = 5,000)
     public var ambientSongIDs: Set<String>
+    /// 修正记录里写成音乐、其实标成「不放进资料库」的文件夹标签的键。
+    public var excludedFolderTags: Set<String>
+    /// 修正记录里写成音乐、其实标成「其他」的文件夹标签的键。
+    public var folderOnlyTags: Set<String>
     public var ledger: SpokenWordSyncLedger
 
     public init(
@@ -238,6 +279,8 @@ public struct SpokenWordLocalRecords: Equatable, Sendable {
         archivedAt: [String: Date] = [:],
         podcastSongIDs: Set<String> = [],
         ambientSongIDs: Set<String> = [],
+        excludedFolderTags: Set<String> = [],
+        folderOnlyTags: Set<String> = [],
         ledger: SpokenWordSyncLedger = SpokenWordSyncLedger()
     ) {
         self.positions = positions
@@ -248,6 +291,8 @@ public struct SpokenWordLocalRecords: Equatable, Sendable {
         self.archivedAt = archivedAt
         self.podcastSongIDs = podcastSongIDs
         self.ambientSongIDs = ambientSongIDs
+        self.excludedFolderTags = excludedFolderTags
+        self.folderOnlyTags = folderOnlyTags
         self.ledger = ledger
     }
 }
@@ -288,7 +333,9 @@ public enum SpokenWordSyncPolicy {
             bookmarks: mergeRegisters(lhs.bookmarks, rhs.bookmarks),
             archived: mergeRegisters(lhs.archived, rhs.archived),
             podcastMarks: mergeRegisters(lhs.podcastMarks, rhs.podcastMarks),
-            ambientMarks: mergeRegisters(lhs.ambientMarks, rhs.ambientMarks)
+            ambientMarks: mergeRegisters(lhs.ambientMarks, rhs.ambientMarks),
+            excludedMarks: mergeRegisters(lhs.excludedMarks, rhs.excludedMarks),
+            folderOnlyMarks: mergeRegisters(lhs.folderOnlyMarks, rhs.folderOnlyMarks)
         ))
     }
 
@@ -407,7 +454,9 @@ public enum SpokenWordSyncPolicy {
             bookmarks: dropExpiredTombstones(state.bookmarks, cutoff: cutoff),
             archived: dropExpiredTombstones(state.archived, cutoff: cutoff),
             podcastMarks: retainedPodcastMarks(state, cutoff: cutoff),
-            ambientMarks: dropExpiredTombstones(state.ambientMarks, cutoff: cutoff)
+            ambientMarks: dropExpiredTombstones(state.ambientMarks, cutoff: cutoff),
+            excludedMarks: dropExpiredTombstones(state.excludedMarks, cutoff: cutoff),
+            folderOnlyMarks: dropExpiredTombstones(state.folderOnlyMarks, cutoff: cutoff)
         )
     }
 
@@ -428,7 +477,9 @@ public enum SpokenWordSyncPolicy {
             bookmarks: capped(dropExpiredTombstones(state.bookmarks, cutoff: cutoff), limit: maximumBookmarks),
             archived: capped(dropExpiredTombstones(state.archived, cutoff: cutoff), limit: maximumArchived),
             podcastMarks: capped(retainedPodcastMarks(state, cutoff: cutoff), limit: maximumOverrides),
-            ambientMarks: capped(dropExpiredTombstones(state.ambientMarks, cutoff: cutoff), limit: maximumOverrides)
+            ambientMarks: capped(dropExpiredTombstones(state.ambientMarks, cutoff: cutoff), limit: maximumOverrides),
+            excludedMarks: capped(dropExpiredTombstones(state.excludedMarks, cutoff: cutoff), limit: maximumOverrides),
+            folderOnlyMarks: capped(dropExpiredTombstones(state.folderOnlyMarks, cutoff: cutoff), limit: maximumOverrides)
         )
     }
 
@@ -484,7 +535,9 @@ public enum SpokenWordSyncPolicy {
     ) -> SpokenWordSyncState {
         guard let size = encodedSize(state), size > byteBudget else { return state }
 
-        enum Section { case positions, finished, overrides, rates, bookmarks, archived, podcastMarks, ambientMarks }
+        enum Section {
+            case positions, finished, overrides, rates, bookmarks, archived, podcastMarks, ambientMarks, excludedMarks, folderOnlyMarks
+        }
         struct Candidate {
             let section: Section
             let key: String
@@ -503,6 +556,8 @@ public enum SpokenWordSyncPolicy {
                 + candidates(state.archived, .archived)
                 + candidates(state.podcastMarks, .podcastMarks)
                 + candidates(state.ambientMarks, .ambientMarks)
+                + candidates(state.excludedMarks, .excludedMarks)
+                + candidates(state.folderOnlyMarks, .folderOnlyMarks)
         ).sorted { lhs, rhs in
             if lhs.isTombstone != rhs.isTombstone { return lhs.isTombstone }
             if lhs.stamp != rhs.stamp { return lhs.stamp < rhs.stamp }
@@ -534,6 +589,8 @@ public enum SpokenWordSyncPolicy {
                 case .archived: result.archived.removeValue(forKey: candidate.key)
                 case .podcastMarks: result.podcastMarks.removeValue(forKey: candidate.key)
                 case .ambientMarks: result.ambientMarks.removeValue(forKey: candidate.key)
+                case .excludedMarks: result.excludedMarks.removeValue(forKey: candidate.key)
+                case .folderOnlyMarks: result.folderOnlyMarks.removeValue(forKey: candidate.key)
                 }
             }
             index += chunk
@@ -617,6 +674,20 @@ public enum SpokenWordSyncPolicy {
             let stamp = ledger.ambientMarkChangedAt[songID] ?? .distantPast
             state.ambientMarks[songID] = SpokenWordSyncRegister(value: true, stamp: stamp)
         }
+        for (key, date) in ledger.excludedMarkChangedAt where !records.excludedFolderTags.contains(key) {
+            state.excludedMarks[key] = SpokenWordSyncRegister(value: nil, stamp: date)
+        }
+        for key in records.excludedFolderTags {
+            let stamp = ledger.excludedMarkChangedAt[key] ?? .distantPast
+            state.excludedMarks[key] = SpokenWordSyncRegister(value: true, stamp: stamp)
+        }
+        for (key, date) in ledger.folderOnlyMarkChangedAt where !records.folderOnlyTags.contains(key) {
+            state.folderOnlyMarks[key] = SpokenWordSyncRegister(value: nil, stamp: date)
+        }
+        for key in records.folderOnlyTags {
+            let stamp = ledger.folderOnlyMarkChangedAt[key] ?? .distantPast
+            state.folderOnlyMarks[key] = SpokenWordSyncRegister(value: true, stamp: stamp)
+        }
         for (bookID, date) in records.archivedAt {
             let register = SpokenWordSyncRegister(value: true, stamp: date)
             state.archived[bookID] = state.archived[bookID].map { winner($0, register) } ?? register
@@ -688,6 +759,26 @@ public enum SpokenWordSyncPolicy {
                 records.ledger.ambientMarkChangedAt[songID] = register.stamp
             }
         }
+        // 两台设备各自离线把同一个文件夹改成了环境音、其他、不放进资料库里的两样:后改的作数。落选的那份只留时刻,下次合并时
+        // 就是一块墓碑。
+        func isLater(_ other: [String: SpokenWordSyncRegister<Bool>], _ key: String, than stamp: Date) -> Bool {
+            guard let mark = other[key], mark.value == true else { return false }
+            return mark.stamp > stamp
+        }
+        for (key, register) in state.folderOnlyMarks {
+            if register.stamp != .distantPast { records.ledger.folderOnlyMarkChangedAt[key] = register.stamp }
+            guard register.value == true, !isLater(state.ambientMarks, key, than: register.stamp) else { continue }
+            records.ambientSongIDs.remove(key)
+            records.folderOnlyTags.insert(key)
+        }
+        for (key, register) in state.excludedMarks {
+            if register.stamp != .distantPast { records.ledger.excludedMarkChangedAt[key] = register.stamp }
+            guard register.value == true, !isLater(state.ambientMarks, key, than: register.stamp),
+                  !isLater(state.folderOnlyMarks, key, than: register.stamp) else { continue }
+            records.ambientSongIDs.remove(key)
+            records.folderOnlyTags.remove(key)
+            records.excludedFolderTags.insert(key)
+        }
         for (key, register) in state.bookmarks {
             if let bookmark = register.value {
                 records.bookmarks[bookmark.songID, default: []].append(bookmark)
@@ -710,8 +801,8 @@ public enum SpokenWordSyncPolicy {
 // MARK: - Kind corrections on disk and in iCloud
 
 /// 修正记录写盘、上 iCloud 时的样子:每一条都写成没有播客、没有环境音的老版本也认得的值。
-/// 播客写成有声书(老版本仍把它挡在音乐外),环境音写成音乐(老版本当普通音乐放,不会当成有声书),
-/// 两者各另带一份 ID 清单(`podcastSongIDs` / `ambientSongIDs`),读回来时按清单还原。
+/// 播客写成有声书(老版本仍把它挡在音乐外),环境音与「其他」「不放进资料库」的文件夹写成音乐(老版本当普通音乐放,不会当成
+/// 有声书),各另带一份清单(`podcastSongIDs` / `ambientSongIDs` / `folderOnlyTags` / `excludedFolderTags`),读回来时按清单还原。
 public enum SpokenWordOverrideStorage {
     public static func storedValues(_ overrides: [String: ListeningContentKind]) -> [String: String] {
         overrides.mapValues(storedValue)
@@ -720,7 +811,7 @@ public enum SpokenWordOverrideStorage {
     public static func storedValue(_ kind: ListeningContentKind) -> String {
         switch kind {
         case .podcast: ListeningContentKind.spokenWord.rawValue
-        case .ambient: ListeningContentKind.music.rawValue
+        case .ambient, .folderOnly, .excluded: ListeningContentKind.music.rawValue
         case .music, .spokenWord: kind.rawValue
         }
     }
@@ -733,11 +824,27 @@ public enum SpokenWordOverrideStorage {
         Set(overrides.lazy.filter { $0.value == .ambient }.map(\.key))
     }
 
+    /// 标成「不放进资料库」的文件夹标签的键。它只用在文件夹上,单曲没有这一项。
+    public static func excludedFolderTags(_ overrides: [String: ListeningContentKind]) -> Set<String> {
+        folderTags(.excluded, in: overrides)
+    }
+
+    /// 标成「其他」的文件夹标签的键。它也只用在文件夹上。
+    public static func folderOnlyTags(_ overrides: [String: ListeningContentKind]) -> Set<String> {
+        folderTags(.folderOnly, in: overrides)
+    }
+
+    private static func folderTags(_ kind: ListeningContentKind, in overrides: [String: ListeningContentKind]) -> Set<String> {
+        Set(overrides.lazy.filter { $0.value == kind && SpokenWordFolderTag.isFolderKey($0.key) }.map(\.key))
+    }
+
     /// 读回来:认不出的值丢掉(回到推断);清单只在写成有声书 / 音乐的那几条上生效。
     public static func overrides(
         from stored: [String: String],
         podcastSongIDs: Set<String>,
-        ambientSongIDs: Set<String> = []
+        ambientSongIDs: Set<String> = [],
+        excludedFolderTags: Set<String> = [],
+        folderOnlyTags: Set<String> = []
     ) -> [String: ListeningContentKind] {
         var result = stored.compactMapValues(ListeningContentKind.init(rawValue:))
         for songID in podcastSongIDs where result[songID] == .spokenWord {
@@ -745,6 +852,12 @@ public enum SpokenWordOverrideStorage {
         }
         for songID in ambientSongIDs where result[songID] == .music {
             result[songID] = .ambient
+        }
+        for key in folderOnlyTags where result[key] == .music && SpokenWordFolderTag.isFolderKey(key) {
+            result[key] = .folderOnly
+        }
+        for key in excludedFolderTags where result[key] == .music && SpokenWordFolderTag.isFolderKey(key) {
+            result[key] = .excluded
         }
         return result
     }

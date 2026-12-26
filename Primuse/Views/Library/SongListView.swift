@@ -2620,7 +2620,7 @@ struct SongListView: View {
 
     private func catalogSongGrid(rowCount: Int) -> some View {
         LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 20), count: 6),
+            columns: MacCoverGridPolicy.songs.gridItems(alignment: nil),
             alignment: .leading,
             spacing: 20
         ) {
@@ -2737,6 +2737,7 @@ struct SongListView: View {
                 .padding(.bottom, 112)
             }
         }
+        .macDetailBack(macFolderPath.isEmpty ? nil : { navigateMacFolder(to: macFolderPath.dropLast().last) })
         .scrollIndicators(.visible, axes: .vertical)
         .songLocationReader(songLocation, revision: FolderSongLocationRevision(
             nodeID: macFolderPath.last,
@@ -3068,7 +3069,7 @@ struct SongListView: View {
 
     private func songGrid(rows: [SongListRowIdentity]) -> some View {
         LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 20), count: 6),
+            columns: MacCoverGridPolicy.songs.gridItems(alignment: nil),
             alignment: .leading,
             spacing: 20
         ) {
@@ -3119,9 +3120,7 @@ struct SongListView: View {
                     .aspectRatio(1, contentMode: .fit)
 
                     if isCurrent {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
+                        SongRowPlayingWaveform(tint: .white, font: .system(size: 12, weight: .semibold))
                             .frame(width: 30, height: 30)
                             .background(PMColor.brand, in: .circle)
                             .shadow(color: .black.opacity(0.30), radius: 8, y: 2)
@@ -3380,7 +3379,8 @@ struct SongListView: View {
 
     /// 列表排好以前，定位也按当前页面的来源和内容范围判断。
     private func pageScopeContains(_ songID: String) -> Bool {
-        guard scope.showsAudiobookshelfContents(in: sourcesStore) || !library.nonMusicSongIDs.contains(songID),
+        guard scope.showsAudiobookshelfContents(in: sourcesStore) || !library.nonMusicSongIDs.contains(songID)
+                || (showsFolderBrowser && library.folderOnlySongIDs.contains(songID)),
               let song = library.unobservedVisibleSong(id: songID) else { return false }
         switch scope {
         case .library: return true
@@ -3924,7 +3924,7 @@ struct SongListView: View {
                   songListVersion.collectionRevision == collectionRevision,
                   library.playlistCollectionRevision == playlistRevision
             else { return }
-            folderCache.publish(prepared)
+            folderCache.publish(prepared, folderOnlySongIDs: library.folderOnlySongIDs)
             #if os(iOS) && DEBUG
             LibrarySectionSwitchTrace.mark("folder index built")
             #endif
@@ -3954,17 +3954,15 @@ struct SongListView: View {
         )
     }
 
-    /// 按目录建文件夹索引时的范围,与 `Scope.songs(in:sources:)` 同一口径:整库是音乐
-    /// (`musicSongs`),按源看是这个源的可见歌去掉有声与环境音(有声书服务器的源全要)。
+    /// 按目录建文件夹索引时的范围:`Scope.songs(in:sources:)` 那些(整库是音乐,按源看去掉有声与环境音,有声书服务器的源
+    /// 全要),再加上标成「其他」的文件夹里的歌,它们只在这里列出来。
     private var folderCatalogScope: SongListFolderCatalogScope {
         switch scope {
         case .library:
-            return SongListFolderCatalogScope(kinds: [.music], sourceID: nil)
+            return SongListFolderCatalogScope(kinds: LibraryCatalogContentKind.folderKinds, sourceID: nil)
         case .source(let sourceID):
-            return SongListFolderCatalogScope(
-                kinds: scope.showsAudiobookshelfContents(in: sourcesStore) ? nil : [.music, .collectionOnly],
-                sourceID: sourceID
-            )
+            let kinds = scope.showsAudiobookshelfContents(in: sourcesStore) ? nil : LibraryCatalogContentKind.folderKinds.union([.collectionOnly])
+            return SongListFolderCatalogScope(kinds: kinds, sourceID: sourceID)
         }
     }
 
@@ -3977,7 +3975,7 @@ struct SongListView: View {
         guard browseMode == .folder, !folderCache.hasIndex,
               let key = folderIndexReuseKey,
               let index = LibraryFolderIndexReuseCache.shared.index(for: key) else { return false }
-        folderCache.publish(index)
+        folderCache.publish(index, folderOnlySongIDs: library.folderOnlySongIDs)
         #if os(iOS) && DEBUG
         LibrarySectionSwitchTrace.mark("folder index reused")
         #endif
@@ -4963,7 +4961,6 @@ private struct MacLibraryFolderInlineContent: View {
     @Environment(ScanService.self) private var scanService
     @Environment(SourceManager.self) private var sourceManager
     @Environment(MusicScraperService.self) private var scraperService
-    @Environment(MetadataBackfillService.self) private var backfill
 
     let folderPath: [LibraryFolderNodeID]
     let folderCache: LibraryFolderBrowserCache
@@ -4971,7 +4968,6 @@ private struct MacLibraryFolderInlineContent: View {
     let selection: SongSelectionModel
     let onOpenFolder: (LibraryFolderNodeID) -> Void
     let onNavigate: (LibraryFolderNodeID?) -> Void
-    @State private var maintenance = LibraryFolderMaintenanceModel()
 
     @ViewBuilder
     var body: some View {
@@ -4980,7 +4976,7 @@ private struct MacLibraryFolderInlineContent: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 navigationBar(node)
 
-                LibraryFolderMaintenanceStatus(sourceID: nodeID.sourceID, model: maintenance)
+                LibraryFolderMaintenanceStatus(sourceID: nodeID.sourceID)
 
                 let children = folderCache.childIDs(of: nodeID)
                 if !children.isEmpty {
@@ -5054,7 +5050,6 @@ private struct MacLibraryFolderInlineContent: View {
             .foregroundStyle(PMColor.text)
             .help(parentTitle)
             .accessibilityLabel(Text(verbatim: parentTitle))
-
             Divider()
                 .frame(height: 18)
 
@@ -5118,14 +5113,11 @@ private struct MacLibraryFolderInlineContent: View {
             if let actions = LibraryFolderMaintenanceActions.make(
                 nodeID: node.id,
                 index: folderCache.index,
-                songIDs: memberSongIDs,
-                model: maintenance,
                 scanService: scanService,
                 sourceManager: sourceManager,
                 sourcesStore: sourcesStore,
                 library: library,
-                scraperService: scraperService,
-                backfill: backfill
+                scraperService: scraperService
             ) {
                 Menu {
                     LibraryFolderMaintenanceMenuItems(actions: actions)
@@ -5417,6 +5409,7 @@ private struct LibraryFolderSelectionButton: View {
         .buttonStyle(.plain)
         .disabled(snapshot.songCount == 0)
         .accessibilityAddTraits(snapshot.state == .all ? .isSelected : [])
+        .holdsSelectionState(membership)
     }
 }
 
@@ -5541,7 +5534,6 @@ private struct LibraryFolderNodeView: View {
     @Environment(ScanService.self) private var scanService
     @Environment(SourceManager.self) private var sourceManager
     @Environment(MusicScraperService.self) private var scraperService
-    @Environment(MetadataBackfillService.self) private var backfill
     #if os(iOS)
     @Environment(\.appNavigationMode) private var appNavigationMode
     #endif
@@ -5558,21 +5550,16 @@ private struct LibraryFolderNodeView: View {
     @AppStorage(SongListAppearance.storageKey)
     private var storedSongListAppearance = SongListAppearance.list.rawValue
     #endif
-    @State private var maintenance = LibraryFolderMaintenanceModel()
 
     private var maintenanceActions: LibraryFolderMaintenanceActions? {
-        // 只看成员(重新读取标签与先后无关):不为每一层开着的页面各排一份整棵子树。
         LibraryFolderMaintenanceActions.make(
             nodeID: nodeID,
             index: folderCache.index,
-            songIDs: folderCache.memberSongIDs(in: nodeID, listCache: listCache),
-            model: maintenance,
             scanService: scanService,
             sourceManager: sourceManager,
             sourcesStore: sourcesStore,
             library: library,
-            scraperService: scraperService,
-            backfill: backfill
+            scraperService: scraperService
         )
     }
 
@@ -5644,7 +5631,7 @@ private struct LibraryFolderNodeView: View {
                     macFolderHeader(node)
                     #endif
 
-                    LibraryFolderMaintenanceStatus(sourceID: nodeID.sourceID, model: maintenance)
+                    LibraryFolderMaintenanceStatus(sourceID: nodeID.sourceID)
 
                     let children = folderCache.childIDs(of: nodeID)
                     if !children.isEmpty {
@@ -6830,9 +6817,7 @@ private struct IOSSongListRow: View {
 
     var body: some View {
         let song = model.song
-        let membership = selection.isActive
-            ? selection.membership(for: song.id)
-            : nil
+        let membership = selection.isActive ? selection.membership(for: song.id) : nil
         let isSelected = membership?.isSelected == true
         Group {
             if let membership {
@@ -6882,6 +6867,7 @@ private struct IOSSongListRow: View {
                 )
             }
         }
+        .holdsSelectionState(membership)
         .songLocationRow(song.id, assignsScrollID: false, appearance: appearance)
         .task(id: scenePhase == .active && sourcesStore.source(id: song.sourceID)?.type == .local ? song.id : nil) {
             guard scenePhase == .active, sourcesStore.source(id: song.sourceID)?.type == .local else { return }
@@ -6957,10 +6943,7 @@ private struct IOSSelectionSongRow: View {
             Spacer(minLength: 8)
 
             if isPlaying {
-                Image(systemName: "speaker.wave.2.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tint)
-                    .accessibilityHidden(true)
+                SongRowPlayingWaveform(font: .caption.weight(.semibold))
             }
         }
         .frame(minHeight: 52)
@@ -6978,80 +6961,6 @@ private struct IOSSelectionSongRow: View {
                 return value
             }
             .joined(separator: " · ")
-    }
-}
-
-// MARK: - Folder maintenance
-
-private struct LibraryFolderMaintenanceMenuItems: View {
-    let actions: LibraryFolderMaintenanceActions
-
-    var body: some View {
-        if let rescan = actions.rescan {
-            Button(action: rescan) {
-                Label("folder_scan_incremental", systemImage: "arrow.clockwise")
-            }
-            .accessibilityIdentifier("libraryFolder.rescan")
-        }
-        if let rereadTags = actions.rereadTags {
-            Button(action: rereadTags) {
-                Label("reread_song_tags", systemImage: "tag")
-            }
-            .disabled(actions.isRereading)
-            .accessibilityIdentifier("libraryFolder.rereadTags")
-        }
-    }
-}
-
-/// 扫描进度只在这一行里读：扫描时 `scanStates` 一秒变好几次，放在页面主体上会让整页
-/// 跟着重绘（见扫描时音乐源页卡顿那次的教训）。
-private struct LibraryFolderMaintenanceStatus: View {
-    @Environment(ScanService.self) private var scanService
-
-    let sourceID: String
-    let model: LibraryFolderMaintenanceModel
-
-    var body: some View {
-        if let message {
-            HStack(spacing: 8) {
-                if isBusy {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-                Text(verbatim: message)
-                    .font(.footnote)
-                    .foregroundStyle(Color.secondary)
-                    .monospacedDigit()
-                    .lineLimit(2)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .accessibilityElement(children: .combine)
-        }
-    }
-
-    private var isScanning: Bool {
-        scanService.scanStates[sourceID]?.isScanning == true
-    }
-
-    private var isBusy: Bool { isScanning || model.isRereading }
-
-    private var message: String? {
-        if isScanning {
-            return String(localized: "scan_in_progress")
-        }
-        guard let progress = model.rereadProgress else { return nil }
-        if model.isRereading {
-            return String(
-                format: String(localized: "metadata_status_reread_progress_format"),
-                Int64(progress.processed), Int64(progress.total)
-            )
-        }
-        return String(
-            format: String(localized: "metadata_status_reread_result_format"),
-            Int64(progress.completed), Int64(progress.failed), Int64(progress.skipped)
-        )
     }
 }
 

@@ -137,6 +137,7 @@ final class MetadataBackfillMaintenanceStore: @unchecked Sendable {
         var revision: UInt64 = 0
         var flushScheduled = false
         var flushFailures = 0
+        var groupsWrites = false
         /// 本次启动置过的「本次有效」位(启动时库里的已清掉,没置过就一定没有)。
         var sessionFlagsSet: Flags = []
         /// 同步接上只读连接后、落库队列清完上次遗留的 `session` 位之前为 true。
@@ -147,6 +148,8 @@ final class MetadataBackfillMaintenanceStore: @unchecked Sendable {
     /// 一个写事务至多落这么多首。
     static let flushChunkSize = 4_000
     static let flushDelay: TimeInterval = 1
+    /// 大批重读时隔这么久落一次。
+    static let groupedFlushDelay: TimeInterval = 10
 
     private let lock = NSLock()
     private var state: State
@@ -500,8 +503,14 @@ final class MetadataBackfillMaintenanceStore: @unchecked Sendable {
         return true
     }
 
-    private func scheduleFlush(after delay: TimeInterval = MetadataBackfillMaintenanceStore.flushDelay) {
+    private func scheduleFlush(after delay: TimeInterval? = nil) {
+        let delay = delay ?? (lock.withLock { state.groupsWrites } ? Self.groupedFlushDelay : Self.flushDelay)
         flushQueue.asyncAfter(deadline: .now() + delay) { [self] in flushOnQueue() }
+    }
+
+    /// 大批重读「先清掉几位、读完又原样置上」:攒久一点两头合成一笔,没变的行就不写盘了,不用每秒都写一次。
+    func setGroupsWrites(_ groups: Bool) {
+        lock.withLock { state.groupsWrites = groups }
     }
 
     /// 马上落库并等它落完(退后台、测试)。返回调用前的改动是不是都已经在目录里。
@@ -513,6 +522,16 @@ final class MetadataBackfillMaintenanceStore: @unchecked Sendable {
                 flushOnQueue()
                 continuation.resume(returning: lock.withLock { state.catalog != nil && state.flushFailures == 0 })
             }
+        }
+    }
+
+    /// 还没写进目录的改动是哪几首的。数剩余、选批把它们点名带上,就不用先等落库(写连接可能正被一条索引占着几十秒)。
+    /// nil:说不准 —— 没接上目录,或者有一位正等着整个清空,放开的是哪些行要落了库才知道。
+    func unsavedIDs() -> [String]? {
+        lock.withLock {
+            guard state.storage == .catalog, state.catalog != nil,
+                  state.pendingClear.union(state.inFlightClear).isDisjoint(with: .reopensWhenCleared) else { return nil }
+            return Array(Set(state.pending.keys).union(state.inFlight.keys))
         }
     }
 
@@ -762,52 +781,6 @@ final class MetadataBackfillMaintenanceStore: @unchecked Sendable {
         try await withCheckedThrowingContinuation { continuation in
             flushQueue.async { continuation.resume(with: Result { try body() }) }
         }
-    }
-
-    // MARK: - Diagnostics encoding
-
-    /// 诊断种类:`MetadataBackfillItemState` 的先后 + 1(0 表示没有诊断)。
-    static func noteKind(for state: MetadataBackfillItemState) -> UInt8 {
-        UInt8((MetadataBackfillItemState.allCases.firstIndex(of: state) ?? 0) + 1)
-    }
-
-    static func noteKindMask(_ states: some Sequence<MetadataBackfillItemState>) -> UInt16 {
-        states.reduce(0) { $0 | (1 << UInt16(noteKind(for: $1))) }
-    }
-
-    static func note(for record: MetadataBackfillDiagnosticRecord) -> LibraryCatalogMaintenanceNote {
-        LibraryCatalogMaintenanceNote(
-            kind: noteKind(for: record.state),
-            detail: "\(record.attemptCount)\u{1F}\(record.reason)",
-            lastAttemptAt: record.lastAttemptAt.timeIntervalSinceReferenceDate
-        )
-    }
-
-    static func record(for note: LibraryCatalogMaintenanceNote) -> MetadataBackfillDiagnosticRecord {
-        let states = MetadataBackfillItemState.allCases
-        let index = Int(note.kind) - 1
-        let state = states.indices.contains(index) ? states[index] : .pendingInspection
-        let parts = note.detail.split(separator: "\u{1F}", maxSplits: 1, omittingEmptySubsequences: false)
-        let attemptCount = parts.first.flatMap { Int($0) } ?? 0
-        let reason = parts.count > 1 ? String(parts[1]) : ""
-        return MetadataBackfillDiagnosticRecord(
-            state: state,
-            reason: reason,
-            attemptCount: attemptCount,
-            lastAttemptAt: Date(timeIntervalSinceReferenceDate: note.lastAttemptAt ?? 0)
-        )
-    }
-}
-
-extension LibraryCatalogMaintenanceDelta {
-    static func matchesKind(_ kind: UInt8, _ mask: UInt16) -> Bool {
-        kind < 16 && mask & (1 << UInt16(kind)) != 0
-    }
-}
-
-extension LibraryCatalogMaintenanceRow {
-    var diagnostic: MetadataBackfillDiagnosticRecord? {
-        note.map(MetadataBackfillMaintenanceStore.record(for:))
     }
 }
 

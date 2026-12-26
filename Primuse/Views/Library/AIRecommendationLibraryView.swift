@@ -1001,10 +1001,7 @@ struct AIRecommendationLibraryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if isCurrent {
-                Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(platformAccentColor)
-                    .accessibilityHidden(true)
+                SongRowPlayingWaveform(tint: platformAccentColor, font: .footnote.weight(.semibold))
             }
         }
         .padding(.vertical, 9)

@@ -315,14 +315,12 @@ actor TVS3Lister: TVDirectoryLister {
     private let accessKey: String
     private let secretKey: String
     private let bucket: String
-    private let session: URLSession
+    let session: URLSession
     private var clockOffset: TimeInterval
 
-    init?(source: MusicSource, credential: SourceCredential?) {
+    init?(source: MusicSource, credential: SourceCredential?, session: URLSession? = nil) {
         let accessKey = credential?.username ?? source.username ?? ""
-        guard let secretKey = credential?.password, !secretKey.isEmpty, !accessKey.isEmpty else {
-            return nil
-        }
+        guard let secretKey = credential?.password, !secretKey.isEmpty, !accessKey.isEmpty else { return nil }
         let bucket = (source.basePath ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -332,16 +330,7 @@ actor TVS3Lister: TVDirectoryLister {
         self.secretKey = secretKey
         self.bucket = bucket
         self.clockOffset = S3ClockSkewPolicy.storedOffset(for: source.id)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 60
-        configuration.timeoutIntervalForResource = 600
-        configuration.urlCache = nil
-        configuration.urlCredentialStorage = nil
-        self.session = URLSession(
-            configuration: configuration,
-            delegate: TVInsecureTLSDelegate(),
-            delegateQueue: nil
-        )
+        self.session = session ?? Self.makeDefaultSession()
     }
 
     deinit { session.invalidateAndCancel() }
@@ -427,7 +416,7 @@ actor TVS3Lister: TVDirectoryLister {
             ) else {
                 throw TVScanError.connectFailed
             }
-            let (data, response) = try await session.data(from: url)
+            let (data, response) = try await fetchSignedPageData(from: url)
             guard let http = response as? HTTPURLResponse else { throw TVScanError.connectFailed }
             if attempt == 0,
                let offset = S3ClockSkewPolicy.learnedOffset(
@@ -1049,12 +1038,16 @@ final class TVSourceScanner {
     var phase: Phase = .idle
     var indexed: Int = 0
     var currentFile: String = ""
+    /// 音乐源一时没应答,正歇着等下一趟:这时 `currentFile` 是一句话,不是文件名。
+    var isWaitingForSource = false
     var metadataIssueCount = 0
     var needsTwoFactor = false
     /// Set by a server-catalogue walk that saw the catalogue move under it.
     @ObservationIgnored var catalogDriftObserved = false
     @ObservationIgnored var audiobookEventHints: [String: Set<String>] = [:]
     @ObservationIgnored var songloftBaselines: [String: TVSongloftBaseline] = [:]
+    /// 文件夹没列出来隔多久再列;列成过一些、后来音乐源不应答了的再照长的接着等(电视上没有别处会来续扫)。
+    @ObservationIgnored var listingPauses = (short: ScanRequestRetryPolicy.pauses, long: [60, 120, 300] as [TimeInterval])
     let metadataInspections: TVMetadataInspectionStore
     @ObservationIgnored var readingEnvironment: (Bool) -> MetadataReadingEnvironment
     @ObservationIgnored let readingMode: () -> MetadataReadingMode
@@ -1582,7 +1575,7 @@ extension TVSourceScanner {
         var song = incoming
         if let existing {
             if !ServerSongCatalogMergePolicy.contentChanged(existing: existing, incoming: incoming) {
-                song.coverArtFileName = song.coverArtFileName ?? existing.coverArtFileName
+                song.coverArtFileName = song.coverArtFileName ?? ServerChapterFilePolicy.coverToKeep(from: existing, listed: incoming)
                 song.artistArtworkFileName = song.artistArtworkFileName ?? existing.artistArtworkFileName
                 song.lyricsFileName = song.lyricsFileName ?? existing.lyricsFileName
                 song.lyricsText = song.lyricsText ?? existing.lyricsText
@@ -1650,8 +1643,13 @@ extension TVSourceScanner {
         var songOrder: [String] = []
         var discoveredIDs = state.encounteredSongIDs
         var pendingSkeletonBatch: [Song] = []
-        var skippedMissingDirectory = false
-        var listingRetries = ScanDirectoryRetryLedger()
+        // 停下之前跳过的文件夹（读不了、那时不在了）：上级列过、它自己没走完、也不在待列的队列里。它下面的歌这一轮还是没列到，
+        // 收尾照旧不当成删了。
+        var skippedMissingDirectory = isResuming && state.index.values.contains {
+            $0.isDirectory && $0.seenEpoch == 0 && !scheduledDirectories.contains($0.path)
+        }
+        var listingRetries = ScanDirectoryRetryLedger(pauses: listingPauses.short, longerPauses: listingPauses.long)
+        var lastListingError: any Error = TVScanError.connectFailed
         let selectedRoots = Set(TVScanPipelinePolicy.normalizedScanRoots(dirs))
         var songsSinceCheckpoint = 0
         var lastCheckpointAt = Date()
@@ -1673,20 +1671,28 @@ extension TVSourceScanner {
                 songsByID[song.id] = song
                 songOrder.append(song.id)
                 if !defersMetadata {
-                    items.append(ScanItem(
-                    song: song,
-                    candidate: song,
-                    existing: song,
-                    sidecars: SidecarDirectoryIndex<TVDirEntry>([])
-                    ))
+                    items.append(ScanItem(song: song, candidate: song, existing: song, sidecars: SidecarDirectoryIndex<TVDirEntry>([])))
                 }
             }
         }
 
         do {
             if localImportDate != nil { try await emitCheckpoint(state, to: onCheckpoint) }
-            while let work = queue.first {
+            while !queue.isEmpty {
                 try Task.checkCancellation()
+                guard let next = queue.firstIndex(where: { listingRetries.admits($0.path) }) else {
+                    // 能列的都列过了,剩下的刚没列出来,或者音乐源不应答了:歇一会儿再列,歇够次数就停下,留着断点。
+                    guard let pause = listingRetries.nextRound() else { throw lastListingError }
+                    try await emitCheckpoint(state, to: onCheckpoint)
+                    // 歇几秒的不说;要等一分钟以上的说一声,免得看着像卡住了。
+                    if pause >= 60 { (currentFile, isWaitingForSource) = (PMString("scan.paused.format", ScanPauseReason(lastListingError).text), true) }
+                    defer { isWaitingForSource = false }
+                    plog("↻ TV scan waits \(pause)s before listing the \(queue.count) folder(s) left")
+                    try await Task.sleep(for: .seconds(pause))
+                    continue
+                }
+                if next > 0 { queue.insert(queue.remove(at: next), at: 0) }
+                let work = queue[0]
                 guard work.depth <= Self.maximumScanDepth else { throw TVScanError.maximumDepthExceeded }
                 state.pendingDirectories = TVScanPipelinePolicy.normalizedScanRoots(queue.map(\.path))
                 currentFile = work.path
@@ -1695,8 +1701,9 @@ extension TVSourceScanner {
                     entries = try await lister.list(work.path)
                     listingRetries.noteListed()
                 } catch {
-                    if listingRetries.postpones(work.path, isNetworkFailure: ScanDirectoryFailureKind.isNetworkFailure(error)) {
-                        plog("↻ TV scan folder listing hit a network failure; listing it once more at the end depth=\(work.depth): \(error.localizedDescription)")
+                    if listingRetries.postpones(work.path, isTemporary: ScanDirectoryFailureKind.isWorthAnotherTry(error)) {
+                        plog("↻ TV scan folder listing hit a temporary failure; listing it again later depth=\(work.depth): \(error.localizedDescription)")
+                        lastListingError = error
                         queue.append(queue.removeFirst())
                         continue
                     }
@@ -1738,7 +1745,8 @@ extension TVSourceScanner {
                 }
                 let sidecars = directorySidecars
                 let cueLoad = try await loadCueTracks(
-                    from: entries, using: readerPool, cache: cueSheetCache, refreshCueSheets: rereadMetadata
+                    from: entries, using: readerPool, cache: cueSheetCache, refreshCueSheets: rereadMetadata,
+                    trustsListedSizes: !source.type.clipsReadsPastFileEnd
                 )
                 if let message = cueLoad.failureMessage {
                     // 读不出或解析不了的 CUE 只影响这个文件夹怎么分轨(整首入库,或沿用上次的
@@ -1766,9 +1774,7 @@ extension TVSourceScanner {
                     )
                     if !completedDirectories.contains(entry.path),
                        scheduledDirectories.insert(entry.path).inserted {
-                        queue.append(
-                            DirectoryWork(path: entry.path, depth: work.depth + 1)
-                        )
+                        queue.append(DirectoryWork(path: entry.path, depth: work.depth + 1))
                     }
                 }
 
@@ -1801,43 +1807,43 @@ extension TVSourceScanner {
                     } else if PrimuseConstants.supportedAudioExtensions.contains(ext)
                         || EmbeddedMediaTrackInventory.isStemFileName(entry.name)
                         || PrimuseConstants.supportedStreamDescriptorExtensions.contains(ext) {
+                        // .cue 没读出来：它切的分轨照旧留着，不当成没了，也不把整轨另算成一首。
+                        func kept(_ sheet: (Song) -> String?) -> [Song] {
+                            guard !cueLoad.sheets.isEmpty else { return [] }
+                            return (existingCueSongsByPath[entry.path] ?? []).compactMap { prior in
+                                guard let path = sheet(prior) else { return nil }
+                                var retained = prior
+                                retained.id = TVScanPipelinePolicy.canonicalSongID(prior.id)
+                                retained.cueSheetPath = path
+                                retained.fileSize = entry.size
+                                retained.lastModified = entry.modifiedDate
+                                retained.revision = Self.revision(for: entry, source: source)
+                                return retained
+                            }
+                        }
                         if let descriptors = cueLoad.tracksByAudioPath[entry.path],
                            !descriptors.isEmpty {
+                            let retained = kept { cueLoad.sheets.unreadSheet(cutting: $0, imagePath: entry.path) }
                             candidates = Self.makeCueSongs(
                                 entry: entry,
-                                descriptors: descriptors,
+                                descriptors: CueSheet.tracks(descriptors, notCutBy: retained),
                                 source: source,
                                 usesStableProviderIdentity:
                                     lister.usesStableProviderSongIdentity,
                                 sidecars: sidecars,
                                 cueImageCount: cueLoad.tracksByAudioPath.count
-                            )
-                        } else if cueLoad.failureMessage != nil {
-                            let priorCueSongs = existingCueSongsByPath[entry.path] ?? []
-                            candidates = priorCueSongs.isEmpty
-                                ? [Self.makeSong(
+                            ) + retained
+                        } else {
+                            candidates = kept { cueLoad.sheets.sheetToKeep(for: $0, imagePath: entry.path) }
+                            if candidates.isEmpty {
+                                candidates = [Self.makeSong(
                                     entry: entry,
                                     source: source,
                                     usesStableProviderIdentity:
                                         lister.usesStableProviderSongIdentity,
                                     sidecars: sidecars
                                 )]
-                                : priorCueSongs.map { prior in
-                                    var retained = prior
-                                    retained.id = TVScanPipelinePolicy.canonicalSongID(prior.id)
-                                    retained.fileSize = entry.size
-                                    retained.lastModified = entry.modifiedDate
-                                    retained.revision = Self.revision(for: entry, source: source)
-                                    return retained
-                                }
-                        } else {
-                            candidates = [Self.makeSong(
-                                entry: entry,
-                                source: source,
-                                usesStableProviderIdentity:
-                                    lister.usesStableProviderSongIdentity,
-                                sidecars: sidecars
-                            )]
+                            }
                         }
                     } else if PrimuseConstants.supportedMusicVideoExtensions.contains(ext) {
                         let stem = (entry.name as NSString)
@@ -1881,12 +1887,7 @@ extension TVSourceScanner {
                         var song = TVScanPipelinePolicy.reconciledSkeleton(existing: existing, candidate: candidate)
                         if existing == nil, let localImportDate { song.dateAdded = localImportDate }
                         if !defersMetadata {
-                            items.append(ScanItem(
-                            song: song,
-                            candidate: candidate,
-                            existing: existing,
-                            sidecars: sidecars
-                            ))
+                            items.append(ScanItem(song: song, candidate: candidate, existing: existing, sidecars: sidecars))
                         }
                         songsByID[song.id] = song
                         songOrder.append(song.id)
@@ -1946,34 +1947,21 @@ extension TVSourceScanner {
                 }
 
                 let directoryTailCount = pendingSkeletonBatch.count
-                try await flush(
-                    &pendingSkeletonBatch,
-                    to: onSkeletonBatch,
-                    ignoringCancellation: false
-                )
+                try await flush(&pendingSkeletonBatch, to: onSkeletonBatch, ignoringCancellation: false)
                 songsSinceCheckpoint += directoryTailCount
-                if cueLoad.failureMessage == nil {
-                    Self.recordCompletedDirectory(
-                        path: work.path,
-                        in: &state.index
-                    )
-                } else {
-                    Self.recordPendingDirectory(
-                        path: work.path,
-                        in: &state.index
-                    )
-                }
+                // 有 .cue 没读出来也算走完了：列到的歌都记下了，表等下次扫描再读。记成没走完又不放回待列的队列，续扫会把
+                // 这个文件夹里的歌整个作废、又不再列它，收尾时全当成服务器上没有的删掉。
+                Self.recordCompletedDirectory(
+                    path: work.path,
+                    in: &state.index
+                )
                 queue.removeFirst()
                 state.pendingDirectories = TVScanPipelinePolicy.normalizedScanRoots(queue.map(\.path))
                 try await emitCheckpoint(state, to: onCheckpoint)
                 songsSinceCheckpoint = 0
                 lastCheckpointAt = Date()
             }
-            try await flush(
-                &pendingSkeletonBatch,
-                to: onSkeletonBatch,
-                ignoringCancellation: false
-            )
+            try await flush(&pendingSkeletonBatch, to: onSkeletonBatch, ignoringCancellation: false)
             try await emitCheckpoint(state, to: onCheckpoint)
         } catch is CancellationError {
             try? await flush(
@@ -2506,7 +2494,7 @@ extension TVSourceScanner {
 
         while true {
             try Task.checkCancellation()
-            let result = try await client.trackPage(page: page, size: pageSize)
+            let result = try await ScanRequestRetryPolicy.asking(pauses: ScanRequestRetryPolicy.pausesWithinWalk(hasReadSome: page > 1)) { try await client.trackPage(page: page, size: pageSize) }
             try Task.checkCancellation()
 
             guard let pageTotal = result.total else {
@@ -2688,7 +2676,7 @@ extension TVSourceScanner {
 
         while true {
             try Task.checkCancellation()
-            let page = try await client.trackPage(skip: skip, take: Self.daoLiYuPageSize)
+            let page = try await ScanRequestRetryPolicy.asking(pauses: ScanRequestRetryPolicy.pausesWithinWalk(hasReadSome: skip > 0)) { try await client.trackPage(skip: skip, take: Self.daoLiYuPageSize) }
             try Task.checkCancellation()
             walk.observeTotal(page.total)
             guard page.skip == skip,
@@ -3009,11 +2997,11 @@ extension TVSourceScanner {
     private func loadCueTracks(
         from siblings: [TVDirEntry],
         using readerPool: TVMetadataReaderPool,
-        cache: CueSheetScanCache, refreshCueSheets: Bool
+        cache: CueSheetScanCache, refreshCueSheets: Bool, trustsListedSizes: Bool
     ) async throws -> (
         tracksByAudioPath: [String: [CueTrackDescriptor]],
         failureMessage: String?,
-        failedISOPaths: Set<String>
+        failedISOPaths: Set<String>, sheets: UnreadCueSheets
     ) {
         var result: [String: [CueTrackDescriptor]] = [:]
         var failureMessage: String?
@@ -3026,6 +3014,7 @@ extension TVSourceScanner {
         }.sorted {
             ($0.name as NSString).pathExtension.lowercased() < ($1.name as NSString).pathExtension.lowercased()
         }
+        var sheets = UnreadCueSheets(listed: Set(ordered.map(\.path)))
         for cueItem in ordered {
             do {
                 try Task.checkCancellation()
@@ -3049,29 +3038,24 @@ extension TVSourceScanner {
                         size: cueItem.size, modifiedDate: cueItem.modifiedDate, revision: cueItem.revision
                     )
                     let data: Data
-                    if !refreshCueSheets, let cached = await cache.sheet(path: cueItem.path, version: version) {
+                    if !refreshCueSheets,
+                       let cached = await cache.sheet(path: cueItem.path, version: version, trustsListedSize: trustsListedSizes) {
                         data = cached
                     } else {
-                        let requestedLength = min(
-                            max(cueItem.size, 64 * 1024),
-                            Int64(CueSheetScanCache.maximumSheetBytes)
-                        )
-                        data = try await readerPool.read(
-                            path: cueItem.path,
-                            size: cueItem.size,
-                            offset: 0,
-                            length: requestedLength
-                        )
-                        await cache.storeSheet(
-                            data,
-                            path: cueItem.path,
-                            version: version,
-                            requestedLength: requestedLength
-                        )
+                        let requestedLength = CueSheetScanCache.requestLength(listedSize: cueItem.size)
+                        data = try await CueSheetScanCache.wholeSheet(listedSize: cueItem.size, requestedLength: requestedLength) { length in
+                            try await readerPool.read(path: cueItem.path, size: cueItem.size, offset: 0, length: length)
+                        }
+                        await cache.storeSheet(data, path: cueItem.path, version: version, requestedLength: requestedLength)
                     }
                     try Task.checkCancellation()
                     guard let parsed = CueSheetParser.parse(data: data) else {
-                        throw URLError(.cannotDecodeContentData)
+                        sheets.broken.insert(cueItem.path)
+                        failureMessage = failureMessage ?? "\(cueItem.name): \(URLError(.cannotDecodeContentData).localizedDescription)"
+                        continue
+                    }
+                    if let warning = parsed.scanWarning(path: cueItem.path, byteCount: data.count, listedSize: cueItem.size) {
+                        plog("⚠️ TV \(warning)")
                     }
                     cue = parsed
                     externalSheets.append(.init(name: cueItem.name, sheet: parsed))
@@ -3111,12 +3095,14 @@ extension TVSourceScanner {
             } catch {
                 if (cueItem.name as NSString).pathExtension.lowercased() == "iso" {
                     failedISOPaths.insert(cueItem.path)
+                } else {
+                    sheets.unread.insert(cueItem.path)
                 }
                 failureMessage = failureMessage
                     ?? "\(cueItem.name): \(error.localizedDescription)"
             }
         }
-        return (result, failureMessage, failedISOPaths)
+        return (result, failureMessage, failedISOPaths, sheets)
     }
 
     private func flush(
@@ -3264,31 +3250,6 @@ extension TVSourceScanner {
             modifiedDate: nil,
             revision: nil,
             seenEpoch: 1
-        )
-    }
-
-    private static func recordPendingDirectory(
-        path: String,
-        in index: inout [String: SourceSyncIndexedItem]
-    ) {
-        if let key = index.first(where: {
-            $0.value.isDirectory && $0.value.path == path
-        })?.key, var item = index[key] {
-            item.seenEpoch = 0
-            index[key] = item
-            return
-        }
-        let stableKey = "path:\(path.lowercased())"
-        index[stableKey] = SourceSyncIndexedItem(
-            stableKey: stableKey,
-            path: path,
-            displayName: nil,
-            parentPath: nil,
-            isDirectory: true,
-            size: 0,
-            modifiedDate: nil,
-            revision: nil,
-            seenEpoch: 0
         )
     }
 

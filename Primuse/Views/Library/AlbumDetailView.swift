@@ -309,7 +309,7 @@ struct AlbumDetailView: View {
             orderedIDs: { orderedSongIDs },
             resolve: { library.song(id: $0) }
         )
-        .scrapeStartAlert($scrapeNotice) { scraperService.replaceCovers(songs: $0, in: library) }
+        .scrapeStartAlert($scrapeNotice) { ScrapeStartFeedback.began(scraperService.replaceCovers(songs: $0, in: library)) }
         // 平时挂在工具栏的「⋯」上（见 iosBody）；系统竖栏的溢出菜单和 Mac 头部菜单
         // 没有本页的视图可挂，才由整页弹。
         .confirmationDialog(
@@ -460,6 +460,12 @@ struct AlbumDetailView: View {
         }
     }
 
+    private func scrapeAlbum(parts: ScrapeParts, replacing: Bool = false) {
+        guard scraperSettings.hasEnabledSource(for: parts) else { return scrapeNotice = .noSource }
+        if replacing { return scrapeNotice = .replaceCovers(CoverReplacementRequest(selected: songs, in: sourcesStore)) }
+        ScrapeStartFeedback.began(scraperService.scrapeMissingMetadata(songs: songs, in: library, parts: parts))
+    }
+
     #if os(iOS)
     private var iosBody: some View {
         let discs = discSections
@@ -604,11 +610,9 @@ struct AlbumDetailView: View {
                 .disabled(!canRereadAlbumCover)
                 .accessibilityIdentifier("albumDetail.rereadCover")
                 if !songs.isEmpty {
-                    Button {
-                        showsBatchTagEditor = true
-                    } label: {
-                        Label("batch_edit_title", systemImage: "square.and.pencil")
-                    }
+                    Button { showsBatchTagEditor = true } label: { Label("batch_edit_title", systemImage: "square.and.pencil") }
+                    ScrapePartsMenu { scrapeAlbum(parts: $0, replacing: $1) }
+                    TagRereadMenuButton(target: .album(album))
                 }
                 // 只在有改过的歌时出现。
                 if hasUserEditedSongs {
@@ -944,7 +948,7 @@ struct AlbumDetailView: View {
 
     /// 资料库里没有、按 Apple Music 目录或服务器专辑补上的一首。行和资料库那几首是同一个组件:封面借同专辑那首,
     /// 歌手、时长和出处(Apple Music 或那个音乐源,写在多音乐源时来源标的位置)跟它们排在一样的地方。
-    /// 点了照样从这首起整张接着播;整理曲库的操作对它没有对象,菜单只有入队和复制歌名(`SongRowView+CatalogOnly.swift`)。
+    /// 点了照样从这首起整张接着播;整理曲库的操作对它没有对象,菜单里列的见 `SongRowView+CatalogOnly.swift`。
     private func catalogTrackRow(
         _ song: Song, trackNumber: Int, largestTrackNumber: Int, libraryArtworkSong: Song?
     ) -> some View {
@@ -1058,14 +1062,6 @@ struct AlbumDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func scrapeAlbum(parts: ScrapeParts, replacing: Bool = false) {
-        guard scraperSettings.hasEnabledSource(for: parts) else { return scrapeNotice = .noSource }
-        if replacing { return scrapeNotice = .replaceCovers(CoverReplacementRequest(selected: songs, in: sourcesStore)) }
-        scraperService.scrapeMissingMetadata(songs: songs, in: library, parts: parts)
-    }
-
-    private var canReplaceCovers: Bool { !scraperService.isScraping && SongBatchSelectionResolver.canReplaceCovers(songs, in: sourcesStore) }
-
     /// header 右上角"更多"按钮的菜单内容。播放 / 队列 / 离线 / 前往艺术家。
     private var albumMoreMenu: AnyView {
         let playable = albumSongs.filteredPlayable()
@@ -1103,16 +1099,15 @@ struct AlbumDetailView: View {
                 showsBatchTagEditor = true
             },
             .init(icon: "wand.and.stars", title: String(localized: "scrape_missing_metadata"),
-                  trailing: songs.count.formatted(),
-                  enabled: !songs.isEmpty && !scraperService.isScraping) {
-                scrapeAlbum(parts: .all)
-            },
+                  trailing: songs.count.formatted(), enabled: !songs.isEmpty) { scrapeAlbum(parts: .all) },
             .init(icon: "text.quote", title: String(localized: "scrape_parts_lyrics_only"),
-                  enabled: !songs.isEmpty && !scraperService.isScraping) { scrapeAlbum(parts: .lyrics) },
+                  enabled: !songs.isEmpty) { scrapeAlbum(parts: .lyrics) },
             .init(icon: "photo", title: String(localized: "scrape_parts_cover_only"),
-                  enabled: !songs.isEmpty && !scraperService.isScraping) { scrapeAlbum(parts: .cover) },
+                  enabled: !songs.isEmpty) { scrapeAlbum(parts: .cover) },
             .init(icon: "arrow.triangle.2.circlepath", title: String(localized: "scrape_replace_covers"),
-                  enabled: canReplaceCovers) { scrapeAlbum(parts: .cover, replacing: true) },
+                  enabled: !songs.isEmpty) { scrapeAlbum(parts: .cover, replacing: true) },
+            .init(icon: "tag", title: String(localized: "reread_song_tags"),
+                  enabled: !songs.isEmpty) { TagRereadFlow.run(.album(album)) },
             .init(icon: "arrow.uturn.backward", title: String(localized: "restore_file_tags"),
                   enabled: hasUserEditedSongs) {
                 showsRestoreFileTagsConfirmation = true
@@ -1320,8 +1315,8 @@ struct AlbumDetailView: View {
                     .labelStyle(.titleAndIcon)
             }
             .disabled(!song.isPlayable)
+            ServerSongLikeMenuItem(song: song).labelStyle(.titleAndIcon)
         }
-
         Section {
             SongCopyTitleButton(song: song)
         }
