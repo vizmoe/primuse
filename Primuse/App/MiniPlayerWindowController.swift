@@ -20,6 +20,7 @@ import PrimuseKit
 ///   5. `isReleasedWhenClosed = false`;`level = .floating` + `.fullScreenAuxiliary`。
 @MainActor
 final class MiniPlayerWindowController: NSWindowController, NSWindowDelegate {
+    static let frameAutosaveName = "PrimuseMiniPlayer"
     private static let visibleKey = "miniPlayerVisible"
 
     private var visible: Bool {
@@ -82,7 +83,7 @@ final class MiniPlayerWindowController: NSWindowController, NSWindowDelegate {
             let vr = screen.visibleFrame
             panel.setFrameOrigin(NSPoint(x: vr.maxX - Self.fixedWidth - 40, y: vr.minY + 80))
         }
-        panel.setFrameAutosaveName("PrimuseMiniPlayer")
+        panel.setFrameAutosaveName(Self.frameAutosaveName)
         panel.delegate = self
 
         // 精确钉到折叠态设计尺寸(只保留 restore 出来的屏幕位置)。

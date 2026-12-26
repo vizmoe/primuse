@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class MacDiagnosticsWindowController: NSObject, NSWindowDelegate {
     static let shared = MacDiagnosticsWindowController()
+    static let frameAutosaveName = "PrimuseDiagnostics"
     private var window: NSWindow?
     private let activity = MacDiagnosticsActivity()
 
@@ -31,7 +32,7 @@ final class MacDiagnosticsWindowController: NSObject, NSWindowDelegate {
                 .applyPrimuseEnvironments()
         )
         // 装好内容再恢复上次的窗口位置: 先恢复的话, 装内容时窗口又会被调回内容的大小。
-        win.setFrameAutosaveName("PrimuseDiagnostics")
+        win.setFrameAutosaveName(Self.frameAutosaveName)
         win.delegate = self
         window = win
         NSApp.activate(ignoringOtherApps: true)

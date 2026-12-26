@@ -234,6 +234,22 @@ final class MacPlaybackBarPlacementTests: XCTestCase {
         XCTAssertEqual(MacPlaybackBarPlacement.persistedMode(in: defaults), .docked)
         XCTAssertEqual(MacPlaybackBarPlacement(defaults: defaults).mode, .docked)
     }
+
+    /// 从哪里藏起播放栏都一样：重启以后再叫出来，还是藏之前的浮动，不是默认的停靠。
+    func testABarHiddenWhileFloatingComesBackFloatingAfterARelaunch() throws {
+        let suite = "MacPlaybackBarPlacementTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let placement = MacPlaybackBarPlacement(defaults: defaults)
+        placement.set(.floating)
+        placement.set(.hidden)
+
+        let relaunched = MacPlaybackBarPlacement(defaults: defaults)
+        XCTAssertEqual(relaunched.mode, .hidden)
+        MacPlaybackBarMenuController.toggleVisibility(currentMode: relaunched.mode, defaults: defaults) { relaunched.set($0) }
+        XCTAssertEqual(relaunched.mode, .floating)
+    }
 }
 
 @MainActor

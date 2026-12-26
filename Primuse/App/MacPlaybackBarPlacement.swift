@@ -70,14 +70,11 @@ enum MacPlaybackBarDrop {
 final class MacPlaybackBarPlacement {
     private(set) var mode: MacPlaybackBarMode
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private var lastInWindowMode: MacPlaybackBarMode
     @ObservationIgnored private weak var desktopLyrics: DesktopLyricsWindowController?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let restored = Self.persistedMode(in: defaults)
-        self.mode = restored
-        self.lastInWindowMode = restored.isInWindow ? restored : .docked
+        mode = Self.persistedMode(in: defaults)
     }
 }
 
@@ -106,14 +103,15 @@ extension MacPlaybackBarPlacement {
         if newMode == .desktopLyrics {
             guard let window,
                   let controller = desktopLyricsController ?? PrimuseAppDelegate.shared?.desktopLyrics else { return }
-            if mode.isInWindow { lastInWindowMode = mode }
             desktopLyrics = controller
             controller.detachPlaybackBar(from: window, at: point)
         } else if mode == .desktopLyrics {
             desktopLyrics?.reattachPlaybackBar()
             desktopLyrics = nil
         }
-        if newMode.isInWindow { lastInWindowMode = newMode }
+        // 藏起来、拆成桌面歌词之后要能回到原来的停靠或浮动。拖柄菜单、「显示」菜单、设置都从这里换，只在这里记。
+        MacPlaybackBarMenuController.rememberInWindowMode(mode, defaults: defaults)
+        MacPlaybackBarMenuController.rememberInWindowMode(newMode, defaults: defaults)
         if newMode.isPersistable {
             defaults.set(newMode.rawValue, forKey: Self.modeKey)
         }
@@ -123,7 +121,7 @@ extension MacPlaybackBarPlacement {
     func desktopLyricsDidClose() {
         guard mode == .desktopLyrics else { return }
         desktopLyrics = nil
-        let restored = lastInWindowMode.isInWindow ? lastInWindowMode : .docked
+        let restored = MacPlaybackBarMenuController.rememberedInWindowMode(defaults: defaults)
         defaults.set(restored.rawValue, forKey: Self.modeKey)
         pmWithAnimation(.panel) { mode = restored }
     }
@@ -131,7 +129,6 @@ extension MacPlaybackBarPlacement {
     func reloadFromDefaults() {
         guard mode != .desktopLyrics else { return }
         let restored = Self.persistedMode(in: defaults)
-        if restored.isInWindow { lastInWindowMode = restored }
         if mode != restored {
             mode = restored
         }

@@ -237,7 +237,7 @@ extension PrimuseAppDelegate {
         }
         if isMainAppWindow(window) { return true }
         if PrimuseAppDelegate.shared?.menuBar?.ownsKeyboardShortcutWindow(window) == true { return true }
-        return window.frameAutosaveName == "PrimuseMiniPlayer"
+        return window.frameAutosaveName == MiniPlayerWindowController.frameAutosaveName
             || window.frameAutosaveName == DesktopLyricsWindowController.frameAutosaveName
     }
 
@@ -255,7 +255,7 @@ extension PrimuseAppDelegate {
 
     @MainActor
     static func isSettingsWindow(_ window: NSWindow) -> Bool {
-        window.frameAutosaveName == "PrimuseSettings"
+        window.frameAutosaveName == SettingsWindowController.frameAutosaveName
             || window.identifier?.rawValue == "com_apple_SwiftUI_Settings_window"
     }
 

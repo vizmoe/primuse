@@ -95,6 +95,7 @@ struct MacSidebarWidthModifier: ViewModifier {
     }
 }
 
+/// 贴在侧栏右边线上的拖拽手柄:10pt 的命中区跨在边界线上。
 struct MacSidebarResizeHandleOverlay: View {
     let preferences: MacUIPreferences
 
@@ -106,6 +107,9 @@ struct MacSidebarResizeHandleOverlay: View {
     }
 }
 
+/// 侧栏宽度拖拽手柄。用 AppKit NSView 而不是 SwiftUI DragGesture: 手柄需要自己持有鼠标追踪、
+/// resize 光标和拖拽生命周期, 避免跟窗口拖动或 SwiftUI 命中测试互相抢事件。
+/// 拖动时实时改 `MacUIPreferences.sidebarWidth` (夹到 [min, max] 并持久化)。
 struct SidebarResizeHandle: NSViewRepresentable {
     let preferences: MacUIPreferences
 
@@ -131,6 +135,7 @@ private final class ResizeHandleNSView: NSView {
     }
     required init?(coder: NSCoder) { nil }
 
+    /// 落在手柄上的 mouseDown 不触发窗口移动。
     override var mouseDownCanMoveWindow: Bool { false }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -180,6 +185,7 @@ private final class ResizeHandleNSView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         NSCursor.resizeLeftRight.set()
+        // 用窗口坐标系里的绝对位移算, 避免 deltaX 累加在夹紧后产生死区。
         let dx = event.locationInWindow.x - startX
         preferences.sidebarWidth = min(
             PMSize.sidebarMax,
@@ -475,6 +481,7 @@ extension MacContentView {
     func openSpotlightItem(_ item: SpotlightItem) {
         switch item {
         case .song(let id):
+            // 命中歌 + 整库剩下的拼起来当队列,跟 iOS 与 Siri 同款;只交 ID。
             let request = CatalogLibraryQueueRequest(
                 leadingIDs: [id], kinds: nil, excludedIDs: [id], requiresFirstLeadingSong: true, startsAtChosenSong: true
             )

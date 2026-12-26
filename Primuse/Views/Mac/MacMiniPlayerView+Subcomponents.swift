@@ -190,6 +190,8 @@ extension MacMiniPlayerView {
     }
 }
 
+/// 不用共享的 `AmbientBackdrop`: 它的 drawingGroup 会干扰迷你播放器的 hosting。
+/// 这里用跟随外观的实色底 + 封面色微光, 浅色与深色均保持完整对比度。
 struct MacMiniAmbientBackdrop: View {
     @Environment(\.colorScheme) private var colorScheme
     let accentColor: Color

@@ -64,6 +64,7 @@ enum OfflineSettingsCatalog {
         "desktopLyricsShowBackground", "desktopLyricsUsesArtworkColor", "desktopLyricsVisible",
         "desktopLyricsIslandSystemStatus", "desktopLyricsIslandAlwaysOnTop", "menuBarLyricsEnabled",
         "menuBarCompactWithLyricsIsland", "menuBarShowTitle", "miniPlayerVisible",
+        "macPlaybackBarMode", "primuse.mac.playbackBar.lastInWindowMode",
         "dlna.keepAlive", "dlna.rendererEnabled", "dlna.trebleRollOff",
         "pm.mac.appearance", "pm.mac.autoDetectMaterial", "pm.mac.lyricsScale", "pm.mac.sidebarWidth", "pm.mac.colorScheme",
         RecentlyAddedAlbumPolicy.showsExternalAlbumsKey, "primuse.interface.orientation", "primuse.externalDisplay.contentMode", "primuse.spotlight.showsArtwork",

@@ -1419,6 +1419,52 @@ def widget_button_ignores_click_switch(lines):
             yield line_of(text, match.start())
 
 
+@rule("window-update-assume-isolated",
+      "NSWindow.didUpdateNotification 的回调里直接 MainActor.assumeIsolated:AppKit 每轮事件都发它,不一定带着 Swift 的"
+      "执行器登记,隔离检查断言失败就闪退。先 DispatchQueue.main.async 再碰界面,或者用 MainActorNotificationRelay",
+      "Mac 窗口通知触发的线程断言修过两次(be47e2164、275a77dd0),#671 又写了回来",
+      hints=("NSWindow.didUpdateNotification",))
+def window_update_assume_isolated(lines):
+    text = code_text(lines)
+    for match in re.finditer(r"\bforName:\s*NSWindow\.didUpdateNotification\b", text):
+        call = next((span for span in enclosing(lines, match.start()) if text[span[0]] == "("), None)
+        if call is None:
+            continue
+        trailing = re.compile(r"\s*\{").match(text, call[1] + 1)
+        start = trailing.end() - 1 if trailing else text.find("{", match.end(), call[1])
+        if start < 0:
+            continue
+        body = text[start:closing(lines, start)]
+        asserted, deferred = body.find("assumeIsolated"), body.find("DispatchQueue.main.async")
+        if asserted >= 0 and not 0 <= deferred < asserted:
+            yield line_of(text, match.start())
+
+
+@rule("closes-whichever-window-is-key",
+      "`NSApp.keyWindow?.close()`:这一刻的 key 窗口不一定是想关的那个,主窗口、设置窗口都可能被关掉。"
+      "拿住要关的窗口或弹窗(NSPopover 用 performClose),关它自己",
+      "#671:在菜单栏播放器的子菜单外面点一下主窗口,主窗口被关掉",
+      hints=("keyWindow", "mainWindow"))
+def closes_whichever_window_is_key(lines):
+    pattern = re.compile(r"\b(?:NSApp|NSApplication\.shared)\??\.(?:key|main)Window\??\.(?:close|performClose|orderOut)\s*\(")
+    for number, code in enumerate(code_only(lines), start=1):
+        if pattern.search(code):
+            yield number
+
+
+@rule("window-name-literal",
+      "拿写死的字符串认窗口(`frameAutosaveName == \"…\"`):窗口换了名字(加 `.v3` 重置尺寸)以后这里不会跟着变,"
+      "副窗口就被当成主窗口。认主窗口用 MainWindowIdentity,别的窗口引用它自己的 frameAutosaveName 常量",
+      "#671:刮削窗改名 PrimuseScrapeOptions.v3 后被当成主窗口,菜单和快捷键找错窗口",
+      paths=lambda path: product_code(path),
+      hints=("frameAutosaveName",))
+def window_name_literal(lines):
+    pattern = re.compile(r"\bframeAutosaveName\s*[!=]=\s*\"[^\"]|\"[^\"]+\"\s*[!=]=\s*[\w.?]*\bframeAutosaveName\b")
+    for number, line in enumerate(lines, start=1):
+        if pattern.search(strip_comment(line)):
+            yield number
+
+
 UNIQUE_BY_ID_RE = re.compile(
     r"\buniqueKeysWithValues:\s*[^{};]*?\.(?:map|compactMap)\s*\{\s*"
     r"(?:(?:\$0\.id|\(\s*\$0\.id)\s*,|(\w+)\s+in\s*(?:return\s+)?\(\s*\1\.id\s*,)")
@@ -2939,6 +2985,16 @@ SELF_TEST = [
     ("selection-state-not-held", "var body: some View {\n  let state = isActive ? selection.membership(for: id) : nil\n"
                                  "  CheckedRow(song: song, membership: state)\n}", False),
     ("selection-state-not-held", "CheckedRow(\n  song: song,\n  membership: selection.isActive ? selection.membership(for: song.id) : nil,\n  onTap: tap\n)", False),
+    ("window-update-assume-isolated", "center.addObserver(\n  forName: NSWindow.didUpdateNotification, object: nil, queue: .main\n) { [weak self] note in\n  guard let window = note.object as? NSWindow else { return }\n  MainActor.assumeIsolated { self?.update(window) }\n}", True),
+    ("window-update-assume-isolated", "center.addObserver(forName: NSWindow.didUpdateNotification, object: nil, queue: .main, using: { _ in\n  MainActor.assumeIsolated { refresh() }\n})", True),
+    ("window-update-assume-isolated", "center.addObserver(\n  forName: NSWindow.didUpdateNotification, object: nil, queue: .main\n) { [weak self] note in\n  DispatchQueue.main.async { [weak self] in\n    MainActor.assumeIsolated { self?.drain() }\n  }\n}", False),
+    ("window-update-assume-isolated", "center.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in\n  MainActor.assumeIsolated { close(note) }\n}\nlet names = [NSWindow.didUpdateNotification]", False),
+    ("closes-whichever-window-is-key", "MenuRootReader(coordinator: coordinator) {\n  NSApp.keyWindow?.close()\n}", True),
+    ("closes-whichever-window-is-key", "NSApplication.shared.mainWindow?.performClose(nil)", True),
+    ("closes-whichever-window-is-key", "popover.performClose(nil)\nif NSApp.keyWindow === window { window.close() }", False),
+    ("window-name-literal", "return !(window is NSPanel) && window.frameAutosaveName != \"PrimuseSettings\"", True),
+    ("window-name-literal", "window.frameAutosaveName == MiniPlayerWindowController.frameAutosaveName", False),
+    ("window-name-literal", "if window.frameAutosaveName == \"\" { return }", False),
     ("widget-button-ignores-click-switch", "var body: some View {\n  HStack {\n    Button(intent: PrimuseWidgetNextIntent()) { icon }\n  }\n}", True),
     ("widget-button-ignores-click-switch", "if state.isPlaying {\n  Toggle(isOn: isLiked, intent: PrimuseWidgetSetLikedIntent(value: !isLiked)) { icon }\n}", True),
     ("widget-button-ignores-click-switch", "if WidgetSettings.clickableInteractionEnabled() {\n  icon\n} else {\n  Button(intent: intent) { icon }\n}", True),

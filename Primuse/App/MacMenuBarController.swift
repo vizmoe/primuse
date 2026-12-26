@@ -6,15 +6,16 @@ import PrimuseKit
 
 /// 识别 SwiftUI 主窗口的单一事实源：排除迷你播放器、桌面歌词、设置、刮削、
 /// 更新检查、诊断等同样 `canBecomeMain` 的副窗口以及所有 `NSPanel`。
+/// 少认一个的后果: 主窗口关掉以后把那扇副窗口当成它, 「打开主窗口」和快捷键都落空。
 @MainActor
 enum MainWindowIdentity {
     static let nonMainAutosaveNames: Set<String> = [
-        "PrimuseMiniPlayer",
+        MiniPlayerWindowController.frameAutosaveName,
         DesktopLyricsWindowController.frameAutosaveName,
-        "PrimuseSettings",
+        SettingsWindowController.frameAutosaveName,
         ScrapeWindowController.frameAutosaveName,
         "PrimuseUpdateCheck",
-        "PrimuseDiagnostics",
+        MacDiagnosticsWindowController.frameAutosaveName,
     ]
 
     static func isMainAppWindow(_ window: NSWindow) -> Bool {
@@ -374,6 +375,7 @@ final class MacMenuBarController: NSObject, NSPopoverDelegate {
                 self.cachedArtworkImage = loaded
                 self.statusItem?.button?.image = loaded
             } else {
+                // 没读到的不记: 记下来的话, 封面稍后才落盘的这首歌会一直是品牌图标。
                 self.cachedArtworkKey = nil
                 self.cachedArtworkImage = nil
                 self.statusItem?.button?.image = self.statusBarImage()

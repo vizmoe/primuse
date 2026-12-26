@@ -79,6 +79,7 @@ extension Color {
 }
 
 extension DesktopLyricsView {
+    /// 9 个预设色,够用而且不让用户陷入色板调色盘。点击立刻应用。
     static let presetColors: [String] = [
         "#FFFFFF",
         "#FFD60A",
@@ -96,6 +97,7 @@ extension DesktopLyricsView {
         currentIndex: Int,
         at time: TimeInterval
     ) -> [LyricLine] {
+        // 对唱两人时间重叠时,另一声部还没唱完的那一句也一起显示在当前句下面。
         let partners = LyricConcurrentVoicePolicy.activeRows(in: lyrics, at: time)?.rows
             .filter { $0 != currentIndex && lyrics.indices.contains($0) }
             .map { lyrics[$0] } ?? []

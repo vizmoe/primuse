@@ -1260,10 +1260,7 @@ final class PMScrollViewStyle {
     private var observers: [NSObjectProtocol] = []
     private let windows = NSHashTable<NSWindow>.weakObjects()
     private let pending = NSHashTable<NSScrollView>.weakObjects()
-    private let queuedScrollViews = NSHashTable<NSScrollView>.weakObjects()
-    private let queuedWindows = NSHashTable<NSWindow>.weakObjects()
     private let registrations = NSMapTable<NSScrollView, Registration>.weakToStrongObjects()
-    private var drainScheduled = false
 
     func install() {
         guard observers.isEmpty else { return }
@@ -1272,49 +1269,26 @@ final class PMScrollViewStyle {
             forName: NSView.frameDidChangeNotification, object: nil, queue: .main
         ) { [weak self] notification in
             guard let scrollView = notification.object as? NSScrollView else { return }
-            MainActor.assumeIsolated {
-                guard let self,
-                      !(scrollView.window is NSSavePanel),
-                      self.registrations.object(forKey: scrollView) == nil else { return }
-                self.queuedScrollViews.add(scrollView)
-                self.scheduleDrain()
+            // SwiftUI lays out newly mounted ScrollView/List/Form instances after
+            // creating them. Defer until mounting finishes; never scan on scroll.
+            DispatchQueue.main.async { [weak self, weak scrollView] in
+                guard let scrollView else { return }
+                self?.register(scrollView)
             }
         })
         observers.append(center.addObserver(
             forName: NSWindow.didUpdateNotification, object: nil, queue: .main
         ) { [weak self] notification in
             guard let window = notification.object as? NSWindow else { return }
-            MainActor.assumeIsolated {
-                guard let self,
-                      !(window is NSSavePanel),
-                      !self.windows.contains(window) || !self.pending.allObjects.isEmpty else { return }
-                self.queuedWindows.add(window)
-                self.scheduleDrain()
+            // AppKit can deliver this from a run-loop callback without a Swift
+            // executor context, even on OperationQueue.main.
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let window else { return }
+                self?.update(window)
             }
         })
         for window in NSApp.windows {
             update(window)
-        }
-    }
-
-    private func scheduleDrain() {
-        guard !drainScheduled else { return }
-        drainScheduled = true
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.drainScheduled = false
-                let scrollViews = self.queuedScrollViews.allObjects
-                self.queuedScrollViews.removeAllObjects()
-                for scrollView in scrollViews {
-                    self.register(scrollView)
-                }
-                let updatedWindows = self.queuedWindows.allObjects
-                self.queuedWindows.removeAllObjects()
-                for window in updatedWindows {
-                    self.update(window)
-                }
-            }
         }
     }
 
@@ -1360,25 +1334,13 @@ final class PMScrollViewStyle {
             self.scrollView = scrollView
             observations = [
                 scrollView.observe(\.scrollerStyle) { [weak self] _, _ in
-                    if Thread.isMainThread {
-                        MainActor.assumeIsolated { self?.scheduleRefresh() }
-                    } else {
-                        Task { @MainActor [weak self] in self?.scheduleRefresh() }
-                    }
+                    DispatchQueue.main.async { self?.scheduleRefresh() }
                 },
                 scrollView.observe(\.verticalScroller) { [weak self] _, _ in
-                    if Thread.isMainThread {
-                        MainActor.assumeIsolated { self?.scheduleRefresh() }
-                    } else {
-                        Task { @MainActor [weak self] in self?.scheduleRefresh() }
-                    }
+                    DispatchQueue.main.async { self?.scheduleRefresh() }
                 },
                 scrollView.observe(\.horizontalScroller) { [weak self] _, _ in
-                    if Thread.isMainThread {
-                        MainActor.assumeIsolated { self?.scheduleRefresh() }
-                    } else {
-                        Task { @MainActor [weak self] in self?.scheduleRefresh() }
-                    }
+                    DispatchQueue.main.async { self?.scheduleRefresh() }
                 },
             ]
             apply()
@@ -1388,10 +1350,8 @@ final class PMScrollViewStyle {
             guard !refreshScheduled else { return }
             refreshScheduled = true
             DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.refreshScheduled = false
-                    self?.apply()
-                }
+                self?.refreshScheduled = false
+                self?.apply()
             }
         }
 

@@ -79,16 +79,21 @@ final class ShellChromeAndFloatingWindowsTests: XCTestCase {
         )
     }
 
-    func testWindowMoveSuppressionUsesNonDraggableHitRegionWithoutMutatingWindowIsMovable() {
+    func testHoveringTheSearchBoxHoldsTheWindowStillAndAlwaysReleasesIt() {
         let window = StubEligibleMainWindow()
         defer { window.close() }
-        XCTAssertTrue(window.isMovable)
-
         let suppression = PMWindowMoveSuppressionView(frame: NSRect(x: 100, y: 440, width: 240, height: 36))
-        XCTAssertFalse(suppression.mouseDownCanMoveWindow)
         window.contentView?.addSubview(suppression)
         XCTAssertTrue(window.isMovable)
+        XCTAssertNil(suppression.hitTest(NSPoint(x: 110, y: 450)))
 
+        suppression.setSuppressed(true)
+        XCTAssertFalse(window.isMovable)
+        suppression.setSuppressed(false)
+        XCTAssertTrue(window.isMovable)
+
+        // 指针还停在框上时标题栏被换掉，窗口也要能拖。
+        suppression.setSuppressed(true)
         suppression.removeFromSuperview()
         XCTAssertTrue(window.isMovable)
     }
@@ -512,27 +517,27 @@ final class ShellChromeAndFloatingWindowsTests: XCTestCase {
         // MenuBarPlayerView metadata parity across live radio, audiobook, podcast, and music.
         let radioMeta = MenuBarPlayerView.resolveDisplayMetadata(
             isLiveRadio: true,
-            radioStationName: "Jazz FM", radioMetadataTitle: "Miles Davis - So What",
+            radioStationName: "Nora FM", radioMetadataTitle: "Nora Sample - Paper Boats",
             spokenWordNames: nil,
             songTitle: "Fallback", artistName: nil, albumTitle: nil
         )
-        XCTAssertEqual(radioMeta, .init(title: "Jazz FM", subtitle: "Miles Davis - So What", detail: nil))
+        XCTAssertEqual(radioMeta, .init(title: "Nora FM", subtitle: "Nora Sample - Paper Boats", detail: nil))
 
         let bookMeta = MenuBarPlayerView.resolveDisplayMetadata(
             isLiveRadio: false,
             radioStationName: nil, radioMetadataTitle: nil,
-            spokenWordNames: SpokenWordPlayingNames(title: "Dune", part: "Chapter 3", author: "Frank Herbert"),
-            songTitle: "03.m4b", artistName: "Frank Herbert", albumTitle: "Dune"
+            spokenWordNames: SpokenWordPlayingNames(title: "纸船记", part: "第三章", author: "陈试声"),
+            songTitle: "03.m4b", artistName: "陈试声", albumTitle: "纸船记"
         )
-        XCTAssertEqual(bookMeta, .init(title: "Chapter 3", subtitle: "Dune", detail: "Frank Herbert"))
+        XCTAssertEqual(bookMeta, .init(title: "第三章", subtitle: "纸船记", detail: "陈试声"))
 
         let singleFileBookMeta = MenuBarPlayerView.resolveDisplayMetadata(
             isLiveRadio: false,
             radioStationName: nil, radioMetadataTitle: nil,
-            spokenWordNames: SpokenWordPlayingNames(title: "Dune", part: nil, author: "Frank Herbert", narrator: "Scott Brick"),
-            songTitle: "dune.m4b", artistName: "Scott Brick", albumTitle: "Dune"
+            spokenWordNames: SpokenWordPlayingNames(title: "纸船记", part: nil, author: "陈试声", narrator: "Nora Sample"),
+            songTitle: "paper-boats.m4b", artistName: "Nora Sample", albumTitle: "纸船记"
         )
-        XCTAssertEqual(singleFileBookMeta, .init(title: "Dune", subtitle: "Frank Herbert", detail: "Scott Brick"))
+        XCTAssertEqual(singleFileBookMeta, .init(title: "纸船记", subtitle: "陈试声", detail: "Nora Sample"))
 
         let podcastMeta = MenuBarPlayerView.resolveDisplayMetadata(
             isLiveRadio: false,
@@ -546,9 +551,9 @@ final class ShellChromeAndFloatingWindowsTests: XCTestCase {
             isLiveRadio: false,
             radioStationName: nil, radioMetadataTitle: nil,
             spokenWordNames: nil,
-            songTitle: "So What", artistName: "Miles Davis", albumTitle: "Kind of Blue"
+            songTitle: "Paper Boats", artistName: "Nora Sample", albumTitle: "Quiet Harbour"
         )
-        XCTAssertEqual(musicMeta, .init(title: "So What", subtitle: "Miles Davis", detail: "Kind of Blue"))
+        XCTAssertEqual(musicMeta, .init(title: "Paper Boats", subtitle: "Nora Sample", detail: "Quiet Harbour"))
 
         // Dynamic desktop lyrics lock hint & preset color accessibility labels.
         XCTAssertEqual(

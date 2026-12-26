@@ -30,11 +30,8 @@ enum MacPlaybackBarMenuController {
         defaults: UserDefaults = .standard,
         applyMode: @MainActor (MacPlaybackBarMode) -> Void = defaultApplyMode
     ) {
-        if mode.isInWindow {
-            rememberInWindowMode(mode, defaults: defaults)
-        } else if currentMode.isInWindow {
-            rememberInWindowMode(currentMode, defaults: defaults)
-        }
+        rememberInWindowMode(currentMode, defaults: defaults)
+        rememberInWindowMode(mode, defaults: defaults)
         applyMode(mode)
     }
 

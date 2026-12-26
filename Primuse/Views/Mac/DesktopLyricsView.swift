@@ -160,6 +160,7 @@ struct DesktopLyricsView: View {
 
     /// 顶部 chrome 显不显示。指针进没进面板由 controller 判定,穿透时 SwiftUI
     /// 压根收不到 hover,所以这里读 controller 的结论而不是自己的 .onHover。
+    /// 有弹窗开着时也得留着:弹窗锚在这一排按钮上,指针移到弹窗里就把它们收掉的话,弹窗跟着没。
     private var chromeVisible: Bool {
         !clickThrough && (interaction.engaged || settingsShown || colorPaletteShown)
     }
@@ -294,6 +295,7 @@ struct DesktopLyricsView: View {
         }
     }
 
+    /// 锁定状态下指针移上来才出现的解锁按钮,写着现在的解锁快捷键。
     private var lockedHoverOverlay: some View {
         let hintText = Self.lockedHintText(
             shortcutDisplay: shortcutStore.shortcut(for: .toggleDesktopLyricsLock)?.displayString
@@ -889,6 +891,7 @@ struct DesktopLyricsView: View {
         )
     }
 
+    /// 歌词还在加载。换歌时先清空歌词, 这段空窗期不写「暂无歌词」。
     private var isLoadingLyrics: Bool {
         !player.isLiveRadio && settledLyricsIdentity != lyricsLoadTaskIdentity
     }
