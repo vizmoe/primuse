@@ -260,10 +260,14 @@ final class SongSelectionModel {
     /// Shift 范围选的锚点。故意不参与 Observation：它只在点击回调里读写，
     /// 让它触发行重建纯属浪费。
     @ObservationIgnored private var anchorID: String?
+    /// 进入连续 Shift 范围选择前的基础选区，反向收缩时据此替换锚定区间而不丢失 ⌘ 选中的其它行。
+    @ObservationIgnored private var rangeBaseIDs: Set<String>?
 
     /// 页面的批量操作(`songBatchActions`)登记在这里:Mac 上右键点选中的行时,菜单直接调它,
     /// 作用于全部选中的歌(`SongSelectionBatchCommands.swift`)。
     @ObservationIgnored var batchCommandHandler: SongBatchCommandHandler?
+    /// 目录列表在异步加载或受物化上限约束时的「全选」异步解析回调，避免待加载态点全选静默无响应。
+    @ObservationIgnored var selectAllResolver: (@MainActor (@escaping @MainActor ([String]) -> Void) -> Void)?
 
     init(
         maxRetainedMemberships: Int = 512,
@@ -290,6 +294,8 @@ extension SongSelectionModel {
 
     var selectedIDs: Set<String> { selectedIDsStorage }
     var isEmpty: Bool { count == 0 }
+    var hasAnchor: Bool { anchorID != nil }
+    var anchorSongID: String? { anchorID }
     var retainedMembershipCount: Int { recentMemberships.count }
     var retainedGroupMembershipCount: Int { recentGroupMemberships.count }
     var registeredFolderGroupCount: Int { groupSelectionIndex.registeredGroupCount }
@@ -400,6 +406,7 @@ extension SongSelectionModel {
     /// `seed` 是长按/右键进入选择模式时那一行 —— 用户的意图显然是"先选中它"。
     func activate(seed songID: String? = nil) {
         isActive = true
+        rangeBaseIDs = nil
         if let songID {
             replaceSelection(with: [songID])
             anchorID = songID
@@ -409,6 +416,7 @@ extension SongSelectionModel {
 
     /// Mac 上单击一行:只选中这一首,不进入多选(不出批量操作栏)。已经在多选里时同 `selectOnly`。
     func selectQuietly(_ songID: String) {
+        rangeBaseIDs = nil
         replaceSelection(with: [songID])
         anchorID = songID
     }
@@ -422,6 +430,7 @@ extension SongSelectionModel {
 
     func deactivate() {
         isActive = false
+        rangeBaseIDs = nil
         replaceSelection(with: [])
         anchorID = nil
         releaseMembershipCaches()
@@ -429,6 +438,7 @@ extension SongSelectionModel {
     }
 
     func toggle(_ songID: String) {
+        rangeBaseIDs = nil
         if selectedIDsStorage.remove(songID) == nil {
             selectedIDsStorage.insert(songID)
         }
@@ -440,6 +450,7 @@ extension SongSelectionModel {
     /// Command-click toggles and Shift-click extends a range.
     func selectOnly(_ songID: String) {
         isActive = true
+        rangeBaseIDs = nil
         replaceSelection(with: [songID])
         anchorID = songID
     }
@@ -491,7 +502,7 @@ extension SongSelectionModel {
         publishSelectionChange(changedSongIDs: changedSongIDs)
     }
 
-    /// 锚点到目标之间整段纳入选中（不取消已选的其它行）。没有锚点时退化成单选。
+    /// 锚点到目标之间整段选中（替换本轮 Shift 锚定区间，保留此前非区间选中行），锚点保持固定不随目标漂移。
     func selectRange(to songID: String, in orderedIDs: [String]) {
         guard let anchorID,
               let start = orderedIDs.firstIndex(of: anchorID),
@@ -500,12 +511,24 @@ extension SongSelectionModel {
             toggle(songID)
             return
         }
+        let base = rangeBaseIDs ?? selectedIDsStorage
+        rangeBaseIDs = base
         let range = start <= end ? start...end : end...start
-        add(orderedIDs[range])
-        self.anchorID = songID
+        replaceSelection(with: base.union(orderedIDs[range]))
     }
 
     func selectAll(_ songIDs: [String]) {
+        if let resolver = selectAllResolver,
+           songIDs.isEmpty || Set(songIDs) == selectedIDsStorage {
+            resolver { [weak self] resolved in
+                guard let self, self.isActive else { return }
+                self.rangeBaseIDs = nil
+                self.replaceSelection(with: Set(resolved))
+                self.anchorID = resolved.last
+            }
+            return
+        }
+        rangeBaseIDs = nil
         replaceSelection(with: Set(songIDs))
         anchorID = songIDs.last
     }
@@ -515,6 +538,7 @@ extension SongSelectionModel {
     /// additional folder unions its descendants; selecting it again removes
     /// only that folder's songs.
     func toggleGroup(_ songIDs: [String]) {
+        rangeBaseIDs = nil
         let group = Set(songIDs)
         guard !group.isEmpty else { return }
         if group.isSubset(of: selectedIDsStorage) {
@@ -526,6 +550,7 @@ extension SongSelectionModel {
     }
 
     func clear() {
+        rangeBaseIDs = nil
         replaceSelection(with: [])
         anchorID = nil
         if !isActive {
@@ -541,6 +566,7 @@ extension SongSelectionModel {
         guard !selectedIDsStorage.isEmpty else { return }
         let kept = selectedIDsStorage.intersection(available)
         guard kept.count != selectedIDsStorage.count else { return }
+        rangeBaseIDs = nil
         replaceSelection(with: kept)
     }
 
