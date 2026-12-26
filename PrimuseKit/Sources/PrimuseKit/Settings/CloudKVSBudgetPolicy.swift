@@ -9,10 +9,24 @@ public enum CloudKVSBudgetPolicy {
     public static let safeAggregateByteBudget = 896 * 1024
     /// Apple's hard key-count ceiling across the entire store.
     public static let maximumKeyCount = 1_024
-    /// Estimated per-liked-episode JSON size for `PodcastLikeSync`.
-    public static let estimatedPodcastLikeEntryBytes = 70
     /// Reserved byte headroom for settings, layout keys, and sibling metadata.
     public static let settingsAndMetadataReserveBytes = 120 * 1024
+
+    /// Explicit allowlist of genuinely retired KVS base keys safe to remove
+    /// during quota recovery across all platforms and app versions.
+    ///
+    /// Never infer retirement from a key being unregistered on the current
+    /// device: iPhone, iPad, Mac, and Apple TV share one iCloud KVS store while
+    /// registering different subsets of keys, and older app versions do not
+    /// register keys introduced by newer versions.
+    public static let retiredKeys: Set<String> = [
+        // Replaced by `primuse.player.motionArtworkEndpoints.v1`; migrated once
+        // from local UserDefaults on upgrade and no longer synced via KVS.
+        "primuse.player.motionArtworkServiceEndpoint",
+        // Replaced by `primuse_scraper_settings_v3`; migrated once from local
+        // UserDefaults on upgrade and no longer synced via KVS.
+        "primuse_scraper_settings_v2",
+    ]
 
     public struct StoreBudget: Sendable, Equatable {
         public let name: String
@@ -33,7 +47,7 @@ public enum CloudKVSBudgetPolicy {
             StoreBudget(name: "spokenWord", bytes: SpokenWordSyncPolicy.uploadByteBudget),
             StoreBudget(name: "savedSongTransitions", bytes: SavedSongTransitionPolicy.uploadByteBudget),
             StoreBudget(name: "songPlaybackRanges", bytes: SongPlaybackRangeSyncPolicy.uploadByteBudget),
-            StoreBudget(name: "podcastLikedEpisodes", bytes: PodcastLikeSync.maximumLiked * estimatedPodcastLikeEntryBytes),
+            StoreBudget(name: "podcastLikedEpisodes", bytes: PodcastLikeSync.uploadByteBudget),
         ]
     }
 
@@ -79,15 +93,18 @@ public enum CloudKVSBudgetPolicy {
         }
     }
 
-    /// Returns retired/unregistered keys present in `storeKeys` that do not belong
-    /// to any active registration (or its `__updatedAt`/`__writerID` siblings).
-    public static func retiredKeys(
+    /// Returns store keys (including their `__updatedAt`/`__writerID` siblings)
+    /// whose base key is explicitly listed in `retiredKeys` and not currently
+    /// registered on this device. Unknown, cross-platform, and future-version
+    /// keys are never returned.
+    public static func prunableRetiredKeys(
         in storeKeys: some Sequence<String>,
-        registeredKeys: Set<String>
+        retiredKeys: Set<String> = Self.retiredKeys,
+        registeredKeys: Set<String> = []
     ) -> [String] {
         storeKeys.filter { rawKey in
             let base = baseKey(for: rawKey)
-            return !registeredKeys.contains(base)
+            return retiredKeys.contains(base) && !registeredKeys.contains(base)
         }.sorted()
     }
 

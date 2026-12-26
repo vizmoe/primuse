@@ -13,9 +13,10 @@ extension CloudKVSSync {
     }
 
     /// Ensures writing `incomingValue` for `key` stays within Apple's 1 MB KVS
-    /// limit BEFORE mutating `kvs`. Prunes retired/unregistered keys first if
-    /// needed; returns `false` if the projected store would still breach the
-    /// hard limit so callers never poison the store into permanent quota violation.
+    /// limit BEFORE mutating `kvs`. Prunes only explicitly retired legacy keys
+    /// first if needed (preserving unknown, cross-platform, and future-version
+    /// keys); returns `false` if the projected store would still breach the hard
+    /// limit so callers never poison the store into permanent quota violation.
     func ensureBudgetForWrite(key: String, incomingValue: Any?, in kvs: any CloudKeyValueStore) -> Bool {
         let incomingSize = CloudKVSBudgetPolicy.estimatedValueBytes(incomingValue)
         // Small scalar preferences (< 32 KB) skip full dictionary serialization on hot paths.
@@ -44,9 +45,10 @@ extension CloudKVSSync {
         return false
     }
 
-    /// Handles `NSUbiquitousKeyValueStoreQuotaViolationChange`: prunes retired
-    /// unregistered keys, invokes registered trimmers largest-first if still over
-    /// budget, and notifies observers without overwriting local `UserDefaults`.
+    /// Handles `NSUbiquitousKeyValueStoreQuotaViolationChange`: prunes only
+    /// explicitly retired legacy keys, invokes registered trimmers largest-first
+    /// if still over budget, and notifies observers without overwriting local
+    /// `UserDefaults`.
     func handleQuotaViolation(rejectedKeys: [String]) {
         guard let kvs else { return }
         let pruned = pruneRetiredKeys(in: kvs)
@@ -73,9 +75,13 @@ extension CloudKVSSync {
     }
 
     @discardableResult
-    func pruneRetiredKeys(in kvs: any CloudKeyValueStore) -> Int {
-        let retired = CloudKVSBudgetPolicy.retiredKeys(
+    func pruneRetiredKeys(
+        in kvs: any CloudKeyValueStore,
+        retiredKeys: Set<String> = CloudKVSBudgetPolicy.retiredKeys
+    ) -> Int {
+        let retired = CloudKVSBudgetPolicy.prunableRetiredKeys(
             in: kvs.dictionaryRepresentation.keys,
+            retiredKeys: retiredKeys,
             registeredKeys: Set(registrations.keys)
         )
         guard !retired.isEmpty else { return 0 }

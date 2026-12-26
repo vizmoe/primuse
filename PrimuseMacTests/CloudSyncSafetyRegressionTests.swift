@@ -550,7 +550,7 @@ final class CloudSyncSafetyRegressionTests: XCTestCase {
         XCTAssertEqual(system.string(forKey: mergeKey), "V2", "Final V2 edit must commit cleanly to system store")
     }
 
-    func testCloudKVSSyncQuotaViolationPrunesRetiredKeysInvokesTrimmerAndKeepsLocalDefaults() {
+    func testCloudKVSSyncQuotaViolationPrunesOnlyExplicitRetiredKeysAndPreservesCrossPlatformAndFutureKeys() {
         let suite = "CloudKVSQuota-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -558,14 +558,38 @@ final class CloudSyncSafetyRegressionTests: XCTestCase {
         defaults.set(true, forKey: CloudSyncChannel.settings.defaultsKey)
 
         let memoryStore = CloudKeyValueMemoryStore()
+        // Simulate a platform like Apple TV that registers only a small subset of KVS keys.
         let sync = CloudKVSSync(store: memoryStore, defaults: defaults, observing: nil)
         let activeKey = "active_blob"
         sync.register(key: activeKey) {}
 
         defaults.set("local-keep", forKey: activeKey)
         memoryStore.set(Data(repeating: 0xAA, count: 920_000), forKey: activeKey)
-        memoryStore.set("stale-retired", forKey: "retired_legacy_pref")
-        memoryStore.set(12.0, forKey: "retired_legacy_pref__updatedAt")
+
+        // Explicitly retired legacy keys listed in CloudKVSBudgetPolicy.retiredKeys.
+        let retiredEndpointKey = PlayerAppearancePreferences.motionArtworkServiceEndpointKey
+        let retiredScraperKey = "primuse_scraper_settings_v2"
+        memoryStore.set("https://legacy.example", forKey: retiredEndpointKey)
+        memoryStore.set(12.0, forKey: "\(retiredEndpointKey)__updatedAt")
+        memoryStore.set("old-phone", forKey: "\(retiredEndpointKey)__writerID")
+        memoryStore.set(Data([1, 2, 3]), forKey: retiredScraperKey)
+        memoryStore.set(15.0, forKey: "\(retiredScraperKey)__updatedAt")
+
+        // Unregistered cross-platform keys (owned by iOS/macOS, absent on Apple TV) and
+        // a future-version key: ALL of these MUST survive quota recovery untouched!
+        let preservedKeys: [String: Any] = [
+            CloudKVSKey.favoriteCollection: Data("favorites-blob".utf8),
+            "\(CloudKVSKey.favoriteCollection)__updatedAt": 20.0,
+            CloudKVSKey.releaseCategories: Data("release-types".utf8),
+            PlaylistServerLinkStore.cloudKey: Data("playlist-links".utf8),
+            CloudKVSKey.radioSubscriptions: "radio-subs",
+            HomeSectionConfiguration.orderKey: "home-order",
+            LibrarySectionLayoutPolicy.orderKey: "library-order",
+            "primuse_future_app_version_feature_v9": "future-value",
+            "primuse_future_app_version_feature_v9__updatedAt": 99.0,
+            "primuse_future_app_version_feature_v9__writerID": "future-device",
+        ]
+        for (k, v) in preservedKeys { memoryStore.set(v, forKey: k) }
 
         var trimmerCalled = false
         sync.registerQuotaTrimmer(key: activeKey) {
@@ -576,11 +600,37 @@ final class CloudSyncSafetyRegressionTests: XCTestCase {
         sync.handleExternalChange(changedKeys: [activeKey], reason: .quotaViolation)
 
         XCTAssertEqual(defaults.string(forKey: activeKey), "local-keep")
-        XCTAssertNil(memoryStore.object(forKey: "retired_legacy_pref"), "Retired KVS keys must be pruned")
+        // Explicitly retired legacy keys + siblings are pruned.
+        XCTAssertNil(memoryStore.object(forKey: retiredEndpointKey))
+        XCTAssertNil(memoryStore.object(forKey: "\(retiredEndpointKey)__updatedAt"))
+        XCTAssertNil(memoryStore.object(forKey: "\(retiredEndpointKey)__writerID"))
+        XCTAssertNil(memoryStore.object(forKey: retiredScraperKey))
+        XCTAssertNil(memoryStore.object(forKey: "\(retiredScraperKey)__updatedAt"))
+        // Every unregistered cross-platform and future-version key is preserved!
+        for key in preservedKeys.keys {
+            XCTAssertNotNil(
+                memoryStore.object(forKey: key),
+                "Unregistered cross-platform or future KVS key '\(key)' must NEVER be deleted during quota recovery"
+            )
+        }
         XCTAssertTrue(trimmerCalled, "Over-budget quotaViolation must invoke registered quota trimmers")
         XCTAssertEqual(sync.quotaViolationCount, 1)
 
-        // Pushing a payload that would breach the 1 MB hard limit must be blocked BEFORE mutating KVS.
+        // Ensure retired allowlist stays strictly disjoint from all active synced keys.
+        let activeSyncedKeys = Set(InterfaceLayoutSync.keys).union([
+            CloudKVSKey.favoriteCollection,
+            CloudKVSKey.releaseCategories,
+            CloudKVSKey.radioSubscriptions,
+            CloudKVSKey.podcastSubscriptions,
+            CloudKVSKey.podcastLikedEpisodes,
+            CloudKVSKey.scraperSettings,
+            CloudKVSKey.playbackSettings,
+            PlaylistServerLinkStore.cloudKey,
+        ])
+        XCTAssertTrue(CloudKVSBudgetPolicy.retiredKeys.isDisjoint(with: activeSyncedKeys))
+
+        // Pushing a payload that would breach the 1 MB hard limit must be blocked BEFORE mutating KVS,
+        // while still preserving unregistered cross-platform and future keys.
         let oversizedKey = "oversized_blob"
         sync.register(key: oversizedKey) {}
         let hugeData = Data(repeating: 0xCC, count: CloudKVSBudgetPolicy.totalByteLimit + 4_096)
@@ -588,7 +638,96 @@ final class CloudSyncSafetyRegressionTests: XCTestCase {
         sync.markChanged(key: oversizedKey)
         XCTAssertNil(memoryStore.object(forKey: oversizedKey),
                      "Oversized write must be blocked before writing to KVS store")
+        XCTAssertNotNil(memoryStore.object(forKey: CloudKVSKey.favoriteCollection))
+        XCTAssertNotNil(memoryStore.object(forKey: "primuse_future_app_version_feature_v9"))
         XCTAssertEqual(sync.quotaViolationCount, 2)
+    }
+
+    func testPodcastStoreMergeCloudLikesPreservesOver1500LocalLikesWithoutTruncation() async throws {
+        struct SeedLikedLibrary: Codable {
+            let document: PodcastLikeDocument
+            let snapshots: [PodcastLikedEpisode]
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PodcastLikes2000-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suite = "PodcastLikesDefaults-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        var liked: [String: Date] = [:]
+        var snapshots: [PodcastLikedEpisode] = []
+        liked.reserveCapacity(2_000)
+        snapshots.reserveCapacity(2_000)
+        let enclosureURL = URL(string: "https://example.test/episode.mp3")!
+        let idPrefix = "podcast:show-0001-feed-identifier:episode-guid-0000000000-"
+        for idx in 0..<2_000 {
+            let id = "\(idPrefix)\(String(format: "%06d", idx))"
+            let likedAt = base.addingTimeInterval(TimeInterval(idx))
+            liked[id] = likedAt
+            let ep = PodcastEpisode(
+                id: id,
+                showID: "show-0001",
+                guid: "guid-\(idx)",
+                title: "Episode \(idx)",
+                enclosureURL: enclosureURL,
+                firstSeenAt: likedAt
+            )
+            snapshots.append(PodcastLikedEpisode(
+                episode: ep,
+                showTitle: "Show",
+                showArtworkURL: nil,
+                likedAt: likedAt
+            ))
+        }
+        let localDoc = PodcastLikeDocument(liked: liked)
+        XCTAssertGreaterThan(localDoc.encoded().utf8.count, PodcastLikeSync.uploadByteBudget)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        let seedData = try encoder.encode(SeedLikedLibrary(document: localDoc, snapshots: snapshots))
+        try seedData.write(to: dir.appendingPathComponent("liked.json"))
+
+        let store = PodcastStore(defaults: defaults, directory: dir)
+        store.loadIfNeeded()
+        for _ in 0..<100 where !store.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(store.isLoaded)
+        XCTAssertEqual(store.likedEpisodeIDs.count, 2_000)
+
+        // Simulate a budget-trimmed KVS cloud document that only contains the newest subset
+        // that fits within `uploadByteBudget`, plus 1 brand-new like from another device.
+        var cloudDoc = PodcastLikeSync.uploadDocument(localDoc)
+        XCTAssertLessThan(cloudDoc.liked.count, 2_000)
+        XCTAssertLessThanOrEqual(cloudDoc.encoded().utf8.count, PodcastLikeSync.uploadByteBudget)
+        let remoteEpisodeID = "podcast:show-0002:episode-remote-new"
+        cloudDoc.liked[remoteEpisodeID] = base.addingTimeInterval(2_500)
+        defaults.set(cloudDoc.encoded(), forKey: CloudKVSKey.podcastLikedEpisodes)
+
+        store.mergeCloudLikes()
+        await store.persistenceTask?.value
+
+        // ALL 2,000 local liked episodes (including the oldest #0) PLUS the new remote episode
+        // must survive intact in memory and on disk!
+        XCTAssertEqual(store.likedEpisodeIDs.count, 2_001)
+        XCTAssertTrue(store.isLiked(episodeID: "\(idPrefix)000000"))
+        XCTAssertTrue(store.isLiked(episodeID: "\(idPrefix)001999"))
+        XCTAssertTrue(store.isLiked(episodeID: remoteEpisodeID))
+        XCTAssertEqual(store.likedEpisodes().count, 2_000)
+
+        let reloaded = PodcastStore(defaults: defaults, directory: dir)
+        reloaded.loadIfNeeded()
+        for _ in 0..<100 where !reloaded.isLoaded {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(reloaded.isLoaded)
+        XCTAssertEqual(reloaded.likedEpisodeIDs.count, 2_001)
+        XCTAssertTrue(reloaded.isLiked(episodeID: "\(idPrefix)000000"))
+        XCTAssertTrue(reloaded.isLiked(episodeID: remoteEpisodeID))
     }
 
     // MARK: - 01:P1-9 PalveniConnectService signOut vs restoreSession

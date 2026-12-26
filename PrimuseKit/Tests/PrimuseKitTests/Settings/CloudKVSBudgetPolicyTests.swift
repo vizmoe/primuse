@@ -11,27 +11,52 @@ struct CloudKVSBudgetPolicyTests {
         #expect(SpokenWordSyncPolicy.uploadByteBudget <= 200 * 1024)
         #expect(SongPlaybackRangeSyncPolicy.uploadByteBudget <= 96 * 1024)
         #expect(SavedSongTransitionPolicy.uploadByteBudget <= 112 * 1024)
-        #expect(PodcastLikeSync.maximumLiked <= 1500)
+        #expect(PodcastLikeSync.maximumLiked == 5_000)
+        #expect(PodcastLikeSync.uploadByteBudget <= 104 * 1024)
     }
 
-    @Test func retiredKeysExcludeActiveRegistrationsAndSiblings() {
+    @Test func prunableRetiredKeysDeletesOnlyExplicitRetiredKeysAndPreservesCrossPlatformAndFutureKeys() {
         let storeKeys = [
             "active_key",
             "active_key__updatedAt",
             "active_key__writerID",
-            "retired_legacy_key",
-            "retired_legacy_key__updatedAt",
-            "retired_legacy_key__writerID",
+            // Unregistered on Apple TV, but owned by iPhone/Mac: MUST be preserved!
+            "primuse_favorite_collection_sync_v1",
+            "primuse_favorite_collection_sync_v1__updatedAt",
+            "primuse_release_categories_sync_v1",
+            "primuse.playlistServerLinks.v1",
+            "primuse_radio_subscriptions_v1",
+            "primuse.home.sectionOrder",
+            "primuse.library.sectionOrder",
+            // Unregistered on older app versions, owned by newer app versions: MUST be preserved!
+            "primuse_future_version_feature_v9",
+            "primuse_future_version_feature_v9__updatedAt",
+            "primuse_future_version_feature_v9__writerID",
+            // Explicitly retired legacy KVS keys: safe to prune with siblings!
+            "primuse.player.motionArtworkServiceEndpoint",
+            "primuse.player.motionArtworkServiceEndpoint__updatedAt",
+            "primuse.player.motionArtworkServiceEndpoint__writerID",
+            "primuse_scraper_settings_v2",
+            "primuse_scraper_settings_v2__updatedAt",
         ]
-        let retired = CloudKVSBudgetPolicy.retiredKeys(
+        let retired = CloudKVSBudgetPolicy.prunableRetiredKeys(
             in: storeKeys,
             registeredKeys: ["active_key"]
         )
         #expect(retired == [
-            "retired_legacy_key",
-            "retired_legacy_key__updatedAt",
-            "retired_legacy_key__writerID",
+            "primuse.player.motionArtworkServiceEndpoint",
+            "primuse.player.motionArtworkServiceEndpoint__updatedAt",
+            "primuse.player.motionArtworkServiceEndpoint__writerID",
+            "primuse_scraper_settings_v2",
+            "primuse_scraper_settings_v2__updatedAt",
         ])
+
+        // Defense in depth: an explicitly registered key is never pruned even if listed in retiredKeys.
+        let defended = CloudKVSBudgetPolicy.prunableRetiredKeys(
+            in: ["primuse_scraper_settings_v2", "primuse_scraper_settings_v2__updatedAt"],
+            registeredKeys: ["primuse_scraper_settings_v2"]
+        )
+        #expect(defended.isEmpty)
     }
 
     @Test func trimOrderRanksLargestTrimmableBlobsFirstWhenOverTarget() {
