@@ -980,6 +980,7 @@
 /* Spoken word in widgets */
 "ext.widget.spokenWord.listening" = "正在收聽";
 "ext.widget.spokenWord.partFormat" = "第 %1$ld/%2$ld 章";
+"spoken_word_chapter_number_format" = "第 %ld 章";
 "ext.widget.spokenWord.remainingFormat" = "剩 %@";
 "ext.widget.spokenWord.bookProgress" = "本書進度";
 "ext.widget.spokenWord.skipBackFormat" = "倒退 %ld 秒";
@@ -1037,6 +1038,7 @@
 "error.audiobookshelf.authenticationFailed" = "Audiobookshelf 登入失敗，請檢查帳號、密碼或 API 金鑰。";
 "error.audiobookshelf.http" = "Audiobookshelf 伺服器回傳了 HTTP %@。";
 "error.audiobookshelf.invalidResponse" = "Audiobookshelf 回傳了無效資料：%@";
+"error.audiobookshelf.noBookReadable" = "Audiobookshelf 連得上，但連著很多本書都沒讀出來，掃描先停下了。";
 "src.subtitle.tingReader" = "自架有聲書伺服器 · 原生介面";
 "ext.tv.sources.hint.tingReader" = "Ting Reader 原生介面";
 "error.tingReader.missingCredential" = "Ting Reader 需要帳號和密碼。";
@@ -1069,6 +1071,12 @@
 "request.rateLimited" = "請求過於頻繁，請稍後重試。";
 "request.rateLimited.wait" = "請求過於頻繁，請在 %.0f 秒後重試。";
 "request.rateLimited.after" = "請求過於頻繁，請在 %@後重試。";
+"scan.paused.format" = "%@，掃描已暫停，稍後會自動繼續。";
+"scan.stopped.format" = "%@，試了幾次都沒成。掃描停在這裡，進度已儲存。";
+"scan.stopped.nothingRead.format" = "%@，試了幾次都沒成。";
+"scan.waiting.lowData" = "低數據模式已開啟，掃描先停著，關閉後會自動繼續。";
+"scan.waiting.thermal" = "裝置過熱，掃描先停著，降溫後會自動繼續。";
+"scan.reason.libraryBusy" = "資料庫正忙";
 
 "infinicloud_app_password_hint" = "請在 InfiniCLOUD「我的頁面」啟用外部應用程式連線，並填入產生的應用程式密碼。";
 "infinicloud_missing_api_key" = "此版本尚未設定 InfiniCLOUD 存取金鑰。";
@@ -1201,7 +1209,7 @@
 "ext.tv.comments.scroll.resume" = "繼續捲動";
 "ext.tv.comments.scroll.reducedMotion" = "已開啟「減少動態效果」或旁白，評論以列表顯示";
 "ext.tv.playlists.rated" = "星級精選";
-"ext.tv.playlists.collection" = "我的私藏";
+"ext.tv.playlists.collection" = "個性私藏";
 "ext.tv.dsp.limiter" = "限幅器";
 "ext.tv.dsp.frequency" = "頻率";
 "ext.tv.dsp.gain" = "增益";

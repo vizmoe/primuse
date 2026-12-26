@@ -1489,6 +1489,7 @@
 "gapless_desc" = "Płynne przejście między utworami, bez przerwy ciszy.";
 "auto_continue_similar" = "Odtwarzaj dalej podobne utwory";
 "auto_continue_similar_footer" = "Gdy kolejka się skończy, grają dalej utwory z biblioteki podobne do ostatnich. W kolejce pojawiają się w sekcji „Autoodtwarzanie”. Nie dotyczy audiobooków, radia ani powtarzania.";
+"auto_continue_server_radio_footer" = "Gdy „Źródło radia utworu” to „Tylko serwer” lub „Najpierw serwer”, dalsze utwory w radiu wybiera serwer.";
 "music_hold_seek" = "Przytrzymaj, aby przewijać utwór";
 "music_hold_seek_smooth" = "Płynnie";
 "music_hold_seek_accelerate" = "Z przyspieszeniem";
@@ -2453,6 +2454,14 @@
 "metadata_reread_resume" = "Wznów";
 "metadata_reread_paused_format" = "Wstrzymano: %1$lld / %2$lld";
 "metadata_reread_cancelled_format" = "Anulowano. Zachowano już odczytane utwory: %lld.";
+"tag_reread_counting" = "Liczenie utworów…";
+"tag_reread_confirm_message" = "Tytuły, wykonawcy, albumy i okładki zapisane w plikach zostaną odczytane ponownie. Twoje zmiany i wybrane przez Ciebie okładki pozostaną bez zmian.";
+"tag_reread_left_out_format" = "Pominięte (%@): ścieżki podzielone arkuszem CUE, linki do strumieni i utwory z serwerów muzycznych nie mają tagów pliku do odczytania.";
+"tag_reread_large_note" = "To może trochę potrwać. Możesz wstrzymać lub anulować na stronie źródła muzyki. Jeśli zamkniesz Primuse, odczyt będzie kontynuowany przy następnym otwarciu.";
+"tag_reread_server_tags_format" = "„%@” samo dostarcza tytuły, wykonawców i okładki, więc Primuse nie odczytuje ich z plików. Zmień je tam, a potem przeskanuj źródło ponownie.";
+"tag_reread_nothing_to_read" = "Nie ma tu tagów pliku do odczytania. Ścieżki podzielone arkuszem CUE i linki do strumieni nie mają własnych tagów.";
+"tag_reread_already_listed" = "Te tagi są już ponownie odczytywane";
+"tag_reread_stopped_note" = "Primuse dwa razy z rzędu nieoczekiwanie zamknął się podczas odczytu w tym miejscu, dlatego odczyt się zatrzymał. Wybierz „Wznów”, aby kontynuować.";
 "metadata_status_result_title" = "Wynik odczytu metadanych";
 "metadata_status_retry" = "Wymagana ponowna próba";
 "metadata_status_retry_failed" = "Spróbuj ponownie problematycznych utworów";
@@ -3543,6 +3552,12 @@
 "server_favorite_refresh_mismatch" = "Serwer zwrócił ulubiony stan, który nie pasował do żądania.";
 "server_favorite_unsupported" = "To źródło nie obsługuje ulubionych serwerów.";
 "server_favorite_update_failed_message" = "Nie można zaktualizować ulubionego serwera. Primuse ponownie zsynchronizował lub przywrócił poprzedni stan. \n%@";
+"server_song_liked" = "Polubiono";
+"server_song_unliked" = "Cofnięto polubienie";
+"server_song_like_failed_format" = "Nie udało się polubić „%1$@”: %2$@";
+"server_song_unlike_failed_format" = "Nie udało się cofnąć polubienia „%1$@”: %2$@";
+"server_song_removed_on_device" = "Ten utwór usunięto z tego urządzenia. Najpierw przywróć go na stronie źródła.";
+"server_song_removed_from_library" = "Ten utwór usunięto z biblioteki.";
 "server_favorite_update_failed_title" = "Nie można zaktualizować ulubionego";
 "server_play_count_label" = "Liczba odtworzeń serwera";
 "server_share_action" = "Utwórz łącze publiczne";
@@ -5796,7 +5811,12 @@
 "tv_spoken_word_rate_unavailable" = "Podczas odtwarzania na innym urządzeniu (np. przez AirPlay) dostępna jest tylko normalna prędkość.";
 "stats_spoken_word_time" = "Czas audiobooków";
 "directory_tag_menu_title" = "Zawartość tego folderu";
-"directory_tag_hint" = "Stuknij etykietę obok wybranego folderu i wybierz Audiobooki, aby jego zawartość trafiła na półkę z audiobookami zamiast do muzyki. Podfoldery dziedziczą etykietę folderu nadrzędnego i można je zmienić osobno.";
+"directory_tag_hint" = "Stuknij etykietę obok wybranego folderu i wybierz Audiobooki, aby jego zawartość trafiła na półkę z audiobookami zamiast do muzyki. Podfoldery dziedziczą etykietę folderu nadrzędnego i można je zmienić osobno. Wybierz Wykluczony, aby folder był poza biblioteką; jego pliki zostają na swoim miejscu.";
+"directory_tag_folder_only" = "Różne";
+"directory_tag_folder_only_caption" = "Widać tylko w folderach, nie w utworach ani w losowaniu";
+"directory_tag_excluded" = "Wykluczony";
+"directory_tag_excluded_caption" = "Nie widać go w bibliotece, pliki zostają";
+"directory_tag_excluded_drive_caption" = "Po zakończeniu skanowania nie widać go w bibliotece, pliki zostają";
 "directory_tag_follows_format" = "Jak w „%@”";
 "directory_tag_follows_parent" = "Jak w folderze nadrzędnym";
 "home_filter_clear_hint" = "Stuknij ponownie, aby pokazać wszystko";
@@ -5830,6 +5850,22 @@
 "home_spotlight_clear" = "Wyczyść";
 "home_spotlight_all_radio" = "Wszystkie stacje";
 "home_spotlight_all_books" = "Wszystkie audiobooki";
+"home_playlists_manage" = "Playlisty na stronie głównej";
+"home_playlists_title_header" = "Tytuł";
+"home_playlists_title_footer" = "Widoczny nad tą sekcją na stronie głównej. Zostaw puste, aby użyć zwykłego tytułu.";
+"home_playlists_scope" = "Pokaż";
+"home_playlists_scope_all" = "Wszystkie playlisty";
+"home_playlists_scope_chosen" = "Wybrane playlisty";
+"home_playlists_scope_all_footer" = "W tej samej kolejności co na stronie Playlisty. Liczbę ustawisz w edytorze strony głównej.";
+"home_playlists_scope_chosen_footer_format" = "Strona główna pokazuje je w kolejności poniżej, najwyżej %d. Przeciągnij, aby zmienić kolejność.";
+"home_playlists_none_title" = "Nie wybrano playlist";
+"home_playlists_none_message" = "Wybierz playlisty na stronę główną i ułóż je w dowolnej kolejności.";
+"home_playlists_unavailable_title" = "Wybrane playlisty są niedostępne";
+"home_playlists_unavailable_message" = "Mogą być ukryte lub usunięte, należeć do wyłączonego źródła muzyki albo nie być jeszcze zsynchronizowane z tym urządzeniem. Gdy będą dostępne, wrócą na stronę główną.";
+"home_playlists_choose" = "Wybierz playlisty";
+"home_playlists_unlisted_format" = "Playlisty, których nie można teraz pokazać: %d";
+"home_playlists_forget_title" = "Usunąć te playlisty ze strony głównej?";
+"home_playlists_forget_message" = "Gdy synchronizacja iCloud jest włączona, znikną też ze strony głównej na innych urządzeniach, nawet jeśli nadal można je tam pokazać. Same playlisty nie zostaną usunięte.";
 "menu_bar_lyrics" = "Tekst na pasku menu";
 "menu_bar_lyrics_description" = "Pokazuje śpiewany wers obok ikony Primuse na pasku menu. Bez zsynchronizowanego tekstu wyświetla tytuł utworu.";
 
@@ -5895,6 +5931,7 @@
 "server_playlist_append_partial_message %lld %lld" = "Dodano utwory: %1$lld. Utworów, których nie dopasowano do żadnego utworu na serwerze i nie dodano: %2$lld.";
 "server_playlist_removed_locally" = "Usunięto z tej playlisty tylko na tym urządzeniu.";
 "server_playlist_append_footer" = "Utwory są dodawane do playlisty na serwerze. Aby je usunąć, edytuj playlistę na serwerze.";
+"playlist_add_songs_server_scope_format" = "Ta playlista jest na serwerze „%@”. Można dodawać tylko utwory z tego serwera.";
 
 // MARK: - Apple TV scraping
 "tv_scrape_match_title" = "Pobierz metadane";
@@ -6122,7 +6159,7 @@
 "home_cover_size_small" = "Małe";
 "home_cover_size_large_label" = "Duże okładki";
 "home_cover_size_small_label" = "Małe okładki";
-"home_columns_format" = "%d kolumny";
+"home_columns_format" = "Kolumny: %d";
 "home_podcasts_open_all" = "Wszystkie podcasty";
 "podcast_add" = "Dodaj";
 "podcast_add_by_url" = "Dodaj przez adres RSS";
@@ -6796,6 +6833,9 @@
 "catalog_prune_held_format" = "Katalog serwera nie zawiera już utworów, które wcześniej w nim były: %1$d. Na wszelki wypadek pozostają zachowane; pozostałe pełne skanowania przed usunięciem: %2$d. Jeśli nie chcesz ich zachowywać, ustaw „Utwory usunięte na serwerze” na „Usuń od razu”.";
 "scan_prune_held_format" = "To skanowanie znalazło o %1$d utworów mniej niż poprzednio; dysk lub folder udostępniony może być teraz niezamontowany. Na wszelki wypadek zostają zachowane i zostaną usunięte, jeśli kolejne pełne skanowania (%2$d) również ich nie znajdą.";
 "scan_skipped_unreadable_folders_format" = "Skanowanie zakończone. Nie udało się odczytać folderów: %d — pominięto je; utwory z nich, które są już w bibliotece, zostają.";
+"scan_skipped_unreadable_book_format" = "Skanowanie zakończone. Serwer nie zwrócił zawartości „%@” — pominięto ją; to, co już jest w bibliotece, zostaje. Przeskanuj ją ponownie na serwerze, a pojawi się tu automatycznie.";
+"scan_skipped_unreadable_books_format" = "Skanowanie zakończone. Serwer nie zwrócił zawartości „%1$@” i innych pozycji (łącznie: %2$d) — pominięto je; to, co już jest w bibliotece, zostaje. Przeskanuj je ponownie na serwerze, a pojawią się tu automatycznie.";
+"scan_refused_cue_sheets_format" = "Skanowanie zakończone. Nie udało się odczytać plików CUE lub obrazów płyt: %d, więc tym razem nie zostały podzielone na utwory; utwory już w bibliotece zostają. Sprawdź, czy konto tego źródła może odczytać te pliki, a potem zeskanuj ponownie.";
 "scan_download_quota_deferred_reads_format" = "Skanowanie zakończone. %@: niewystarczający transfer pobierania, więc tym razem pliki CUE i obrazy płyt nie zostały podzielone na utwory; utwory już w bibliotece zostają. Dokup transfer lub pakiet, a potem zeskanuj ponownie, aby to dokończyć.";
 "catalog_prune_mode_title" = "Utwory usunięte na serwerze";
 "catalog_prune_mode_confirm" = "Usuń po potwierdzeniu";
@@ -7493,6 +7533,9 @@
 
 "home_show_library_sections" = "Pokazuj karty kategorii";
 
+"home_artist_style_title" = "Styl wykonawców";
+"home_artist_style_round" = "Okrągłe zdjęcia";
+"home_artist_style_portraitCard" = "Karty z portretem";
 "home_hero_style_title" = "Styl kart";
 "home_hero_style_carousel" = "Karuzela 3D";
 "home_hero_style_featured" = "Polecane karty";
@@ -7713,6 +7756,8 @@
 
 "library_song_row_swipe_actions" = "Akcje po przesunięciu wiersza utworu";
 "library_song_row_show_source" = "Pokaż źródło muzyki";
+"library_song_row_quality_badge" = "Etykieta jakości na listach";
+"library_song_row_quality_badge_help" = "Tylko w trybie minimalnym, w którym listy utworów oznaczają Hi-Res i DSD przed nazwą wykonawcy.";
 "library_song_row_show_dislike_icon" = "Pokaż ikonę Nie lubię";
 "library_song_row_playlist_more_button" = "Pokaż przycisk Więcej na playlistach";
 "library_song_row_more_button_style" = "Styl przycisku Więcej";
@@ -8069,6 +8114,8 @@
 "source_files_folder_count_format" = "W bibliotece: %d";
 "source_files_folder_outside" = "Nieskanowany";
 "source_files_not_in_library" = "Jeszcze nie w bibliotece";
+"source_files_excluded_hint" = "Ten folder jest poza biblioteką. Nadal możesz tu odtwarzać jego pliki. Zmień etykietę folderu, a utwory wrócą razem z playlistami i polubieniami.";
+"source_files_excluded_drive_hint" = "Utwory znalezione tu podczas skanowania znikają z biblioteki po jego zakończeniu.";
 "source_files_cue_songs_format" = "Utwory: %d";
 "source_files_other_files_format" = "Inne pliki: %d";
 "source_files_empty" = "Ten folder jest pusty";
@@ -8080,6 +8127,7 @@
 "source_file_in_library" = "W bibliotece";
 "source_file_in_library_count_format" = "W bibliotece · utwory: %d";
 "source_file_not_in_library_hint" = "Tego pliku nie ma jeszcze w bibliotece. Zeskanuj ten folder, a się pojawi.";
+"source_file_not_scanned_hint" = "Ten plik nie był jeszcze skanowany. Zeskanuj ten folder, aby zmienić jego nazwę lub tagi.";
 "source_file_outside_scope_hint" = "Ten folder jest poza zakresem skanowania. Najpierw dodaj go w „Zarządzaj katalogami”.";
 "source_file_scan_folder" = "Skanuj ten folder";
 "source_file_path" = "Ścieżka";
@@ -8519,6 +8567,13 @@
 "player_lyrics_syllable_glow_description" = "Dodaje miękką poświatę wokół śpiewanego słowa w trybie ciemnym. Płynne podświetlanie słów nadal działa po wyłączeniu.";
 "player_lyrics_syllable_wave" = "Fala słowo po słowie";
 "player_lyrics_syllable_wave_description" = "Każde słowo delikatnie unosi się podczas śpiewania i opada z powrotem, jak fala przechodząca przez wers, zamiast pozostawać uniesione. Tylko teksty synchronizowane słowo po słowie; zatrzymuje się przy „Ogranicz ruch” i w trybie niskiego zużycia energii.";
+"tv_lyrics_syllable_wave_description" = "Każde słowo delikatnie unosi się podczas śpiewania i opada z powrotem, jak fala przechodząca przez wers, zamiast pozostawać uniesione. Tylko teksty synchronizowane słowo po słowie; zatrzymuje się przy „Ogranicz ruch”.";
+"player_lyrics_wave_feel" = "Ruch fali";
+"player_lyrics_wave_feel_lively" = "Żywy";
+"player_lyrics_wave_feel_gentle" = "Łagodny";
+"player_lyrics_wave_feel_description" = "Żywy: każde słowo podskakuje w chwili śpiewania. Łagodny: słowa zaczynają się unosić nieco wcześniej i powoli opadają, tworząc jedną płynną falę.";
+"player_lyrics_line_spacing" = "Interlinia tekstu piosenki";
+"player_lyrics_line_spacing_description" = "Odstęp między jednym wersem tekstu a następnym.";
 "player_header_button_style_title" = "Styl przycisków nagłówka";
 "player_header_button_style_footer" = "Zmienia wygląd przycisków ulubionych i menu obok tytułu bez zmniejszania obszaru dotyku.";
 "player_header_button_style_plain" = "Prosty";
@@ -8527,6 +8582,7 @@
 "player_progress_opacity" = "Krycie paska postępu";
 "player_volume_opacity" = "Krycie paska głośności";
 "player_airplay_bluetooth_glyph_title" = "Ikona urządzenia Bluetooth";
+"player_airplay_output_glyph_title" = "Ikona urządzenia AirPlay";
 "player_airplay_bluetooth_glyph_footer" = "Tryb automatyczny rozróżnia słuchawki douszne, nauszne i głośniki po nazwie; możesz też wybrać domyślną ikonę dla zwykłych urządzeń Bluetooth.";
 "player_airplay_bluetooth_glyph_auto" = "Automatycznie";
 "player_airplay_bluetooth_glyph_earbuds" = "Douszne";
@@ -8550,6 +8606,12 @@
 "player_audio_info_detail_hidden" = "Brak";
 "player_audio_info_show_equalizer" = "Pokaż korektor";
 "player_audio_info_show_equalizer_footer" = "Wyświetla aktywne ustawienie korektora pod paskiem postępu, gdy korektor jest włączony i aktywny.";
+"audio_quality_badge_title" = "Etykieta jakości";
+"audio_quality_badge_words" = "Tekst";
+"audio_quality_badge_symbol_words" = "Ikona i tekst";
+"audio_quality_badge_symbol" = "Tylko ikona";
+"audio_quality_badge_mac_help" = "Oznacza Bezstratny, Hi-Res, DSD i Dolby Atmos nad tytułem w odtwarzaczu.";
+"audio_quality_badge_tv_help" = "Pokazuje etykietę jakości w odtwarzaczu jako tekst, ikonę lub jedno i drugie.";
 "now_playing_audio_eq_bypassed" = "%@ (pominięto w trybie Hi-Fi)";
 
 "source_address_reading_fnconnect_gateway %@" = "Brama FN Connect (%@)";
@@ -8587,6 +8649,9 @@
 "song_radio_building" = "Tworzenie radia utworu…";
 "song_radio_started_format" = "Radio uruchomione · następnych: %d";
 "song_radio_no_matches" = "Nie znaleziono więcej podobnych utworów";
+"song_radio_waiting_server" = "Serwer szuka podobnych utworów…";
+"song_radio_server_no_answer" = "Serwer nie odpowiedział na czas. Spróbuj ponownie za chwilę.";
+"song_radio_cancel" = "Anuluj radio utworu";
 "song_radio_source" = "Źródło radia utworu";
 "song_radio_source_automatic" = "Automatycznie";
 "song_radio_source_server_only" = "Tylko serwer";
@@ -8644,6 +8709,19 @@
 "varispeed_preset_nightcore" = "Nightcore";
 "varispeed_reset" = "Resetuj Varispeed";
 "varispeed_semitone_unit" = "półt.";
+"song_speed_pitch_only_this_song" = "Tylko dla tego utworu";
+"song_speed_pitch_only_this_song_note" = "Po włączeniu szybkość i tonacja stąd dotyczą tylko tego utworu. Pozostałe utwory grają jak dotąd.";
+"song_speed_pitch_only_this_song_menu_note" = "Pozostałe utwory grają jak dotąd";
+"song_speed_pitch_badge" = "Ten utwór";
+"song_speed_pitch_transition_note" = "Gdy dwa kolejne utwory mają inną szybkość lub tonację, zmieniają się bez przenikania i z krótką przerwą.";
+"song_speed_pitch_unavailable_casting" = "Podczas przesyłania dźwięk odtwarza drugie urządzenie, więc szybkość i tonacja nie działają. Ustawienia tego utworu zostają zapamiętane do odtwarzania na tym urządzeniu.";
+"song_speed_pitch_unavailable_high_fidelity" = "Bezpośrednie odtwarzanie Hi-Fi przesyła dźwięk do urządzenia wyjściowego bez zmian, więc szybkość i tonacja nie działają. Aby ich używać, przełącz na wyjście z efektami.";
+"song_speed_pitch_use_general" = "Użyj ustawienia ogólnego";
+"song_speed_pitch_settings_note" = "Odtwarzany teraz utwór ma własną szybkość i tonację, więc zmiany tutaj na niego nie wpływają.";
+"song_speed_pitch_list" = "Utwory z własną szybkością";
+"song_speed_pitch_list_footer" = "Te utwory mają własną szybkość i tonację zamiast ustawienia ogólnego. Aby dodać utwór, włącz w odtwarzaczu „Tylko dla tego utworu”.";
+"song_speed_pitch_list_empty" = "Na razie pusto. Podczas odtwarzania włącz „Tylko dla tego utworu” przy szybkości lub tonacji, a utwór pojawi się tutaj.";
+"song_speed_pitch_list_limit_format" = "Zapamiętywanych jest do %lld utworów, potem najpierw znikają najstarsze. Synchronizowane z innymi urządzeniami przez iCloud.";
 "music_haptics_title" = "Haptyka muzyczna";
 "music_haptics_enabled" = "Włącz haptykę muzyczną";
 "music_haptics_off" = "Wył.";
@@ -9258,4 +9336,13 @@
 "playlist_page_continue_eyebrow" = "Słuchaj dalej";
 "playlist_page_album_count_format" = "Z %lld albumów";
 "playlist_page_in_progress" = "Rozpoczęte playlisty";
+"playlist_page_liked_section" = "Ulubione";
+"playlist_card_style" = "Styl kart";
+"playlist_card_style_sleeve" = "Okładka płyty";
+"playlist_card_style_disc" = "Płyta CD";
+"playlist_card_style_mosaic" = "Kolaż okładek";
 "playlist_page_progress_format" = "Utwór %1$lld z %2$lld";
+
+"settings_precondition_enable_audio_cache" = "Włącz pamięć podręczną odtwarzania, aby zmienić to ustawienie.";
+"settings_precondition_default_home_layout" = "Przełącz układ ekranu głównego na Domyślny ekran główny, aby zmienić to ustawienie.";
+"recently_deleted_delete_item_confirm_format" = "Usunąć trwale „%@”? Tej operacji nie można cofnąć.";

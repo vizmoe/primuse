@@ -486,6 +486,7 @@
 "gapless_desc" = "曲目之間無縫銜接，消除靜音間隙。";
 "auto_continue_similar" = "播完後繼續播放相似歌曲";
 "auto_continue_similar_footer" = "佇列播完後，按最後幾首歌從資料庫裡接著播放相似的歌曲，它們在佇列裡排在「以下為自動續播」下面。有聲書、電台和循環播放不受影響。";
+"auto_continue_server_radio_footer" = "歌曲電台的來源選「僅伺服器」或「伺服器優先」時，快播完由伺服器接著推薦。";
 "music_hold_seek" = "音樂長按快轉與倒轉";
 "music_hold_seek_smooth" = "平順";
 "music_hold_seek_accelerate" = "逐漸加速";
@@ -1714,7 +1715,7 @@
 "source_cache_size_unknown_only_format" = "%d 首大小未知";
 "source_cache_size_known_plus_unknown_format" = "%@ + %d 首大小未知";
 "source_cache_stopped_title" = "下載已暫停";
-"source_cache_stopped_storage_format" = "「%@」已下載 %d/%d 首，新增 %@。手機剩餘空間不夠，剩下的先停下了；騰出空間後再點「下載」會接著下載。";
+"source_cache_stopped_storage_format" = "「%@」已下載 %d/%d 首，新增 %@。這台裝置剩餘空間不夠，剩下的先停下了；騰出空間後再點「下載」會接著下載。";
 "source_cache_stopped_network_format" = "「%@」已下載 %d/%d 首，新增 %@。網路中斷超過 10 分鐘，剩下的先停下了；連上網路後再點「下載」會接著下載，下載一半的不用重下。";
 "source_cache_stopped_unreachable_format" = "「%@」已下載 %d/%d 首，新增 %@。連續幾首都連不上這個音樂來源，剩下的先停下了；能連上之後再點「下載」會接著下載，下載一半的不用重下。";
 "source_cache_stopped_auth_format" = "「%@」已下載 %d/%d 首，新增 %@。帳號或密碼已失效，剩下的先停下了；到音樂來源裡重新登入後再點「下載」接著下載。";
@@ -3704,6 +3705,12 @@
 "server_favorite_missing_song_id" = "歌曲缺少可用的伺服器 ID。";
 "server_favorite_update_failed_title" = "無法更新收藏";
 "server_favorite_update_failed_message" = "未能更新伺服器收藏，已重新同步或還原先前狀態。\n%@";
+"server_song_liked" = "已標為喜歡";
+"server_song_unliked" = "已取消喜歡";
+"server_song_like_failed_format" = "沒能把「%1$@」標為喜歡：%2$@";
+"server_song_unlike_failed_format" = "沒能取消喜歡「%1$@」：%2$@";
+"server_song_removed_on_device" = "這首歌已從本機移除，請先在來源頁復原。";
+"server_song_removed_from_library" = "這首歌已從資料庫移除。";
 "lock_screen_lyrics" = "鎖定畫面歌詞";
 "lock_screen_lyrics_desc" = "在系統播放面板中以目前同步歌詞取代標題；控制中心、藍牙與車載畫面也可能顯示歌詞。只顯示 Primuse 播放頁中看得到的同步歌詞；Apple Music 不向其他 App 提供歌詞，這類歌曲需要先補上歌詞。";
 "lock_screen_controls_section" = "鎖定畫面與控制中心";
@@ -4114,6 +4121,14 @@
 "metadata_reread_resume" = "繼續";
 "metadata_reread_paused_format" = "已暫停：%1$lld / %2$lld";
 "metadata_reread_cancelled_format" = "已取消，讀完的 %lld 首已保留。";
+"tag_reread_counting" = "正在統計歌曲數量…";
+"tag_reread_confirm_message" = "會重新讀取檔案裡的歌名、藝人、專輯等標籤和內嵌封面。你自己改過的內容、自己選的封面都保持不變。";
+"tag_reread_left_out_format" = "不讀的（%@）：CUE 切出來的分軌、串流網址和音樂伺服器上的歌沒有可讀的檔案標籤。";
+"tag_reread_large_note" = "歌多時要讀一陣，可以在這個音樂來源的頁面上暫停或取消。中途關掉 Primuse，下次打開會接著讀。";
+"tag_reread_server_tags_format" = "「%@」自己提供歌名、藝人和封面，Primuse 不從檔案裡讀。請在那邊改好，再掃描一次這個音樂來源。";
+"tag_reread_nothing_to_read" = "這裡沒有能讀的檔案標籤。CUE 切出來的分軌和串流網址沒有自己的標籤。";
+"tag_reread_already_listed" = "這些歌的標籤已經在重新讀取了";
+"tag_reread_stopped_note" = "前兩次讀到這裡時，Primuse 都意外結束了，所以先停了下來。點「繼續」接著讀。";
 "metadata_status_filter" = "狀態篩選";
 "metadata_status_filter_all" = "全部";
 "metadata_status_filter_pending" = "待檢查";
@@ -5867,7 +5882,12 @@
 "tv_spoken_word_rate_unavailable" = "透過 AirPlay 等外部裝置輸出時，只能以原速播放。";
 "stats_spoken_word_time" = "聽書時長";
 "directory_tag_menu_title" = "資料夾裡的內容";
-"directory_tag_hint" = "點一下已選資料夾旁的標籤改成「有聲書」，裡面的內容會放進有聲書架，不和音樂混在一起。子資料夾跟著上層走，也能單獨改。";
+"directory_tag_hint" = "點一下已選資料夾旁的標籤改成「有聲書」，裡面的內容會放進有聲書架，不和音樂混在一起。子資料夾跟著上層走，也能單獨改。選「不放進資料庫」，裡面的歌就不出現在資料庫裡，檔案還在原處。";
+"directory_tag_folder_only" = "其他";
+"directory_tag_folder_only_caption" = "只在資料夾裡顯示，不進歌曲列表和隨機播放";
+"directory_tag_excluded" = "不放進資料庫";
+"directory_tag_excluded_caption" = "裡面的歌不出現在資料庫，檔案不刪";
+"directory_tag_excluded_drive_caption" = "掃描完成後，裡面的歌不出現在資料庫，檔案不刪";
 "directory_tag_follows_format" = "跟隨「%@」";
 "directory_tag_follows_parent" = "跟隨上層資料夾";
 "home_filter_clear_hint" = "再點一次回到全部";
@@ -5901,6 +5921,22 @@
 "home_spotlight_clear" = "清空";
 "home_spotlight_all_radio" = "全部電台";
 "home_spotlight_all_books" = "全部有聲書";
+"home_playlists_manage" = "首頁歌單";
+"home_playlists_title_header" = "標題";
+"home_playlists_title_footer" = "顯示在首頁這一區的上方，留空就用原來的標題。";
+"home_playlists_scope" = "顯示";
+"home_playlists_scope_all" = "全部歌單";
+"home_playlists_scope_chosen" = "選取的歌單";
+"home_playlists_scope_all_footer" = "先後和播放清單頁一樣，顯示幾個在首頁編輯中調整。";
+"home_playlists_scope_chosen_footer_format" = "首頁依下面的先後顯示，最多 %d 個，拖動可以調整。";
+"home_playlists_none_title" = "還沒有選歌單";
+"home_playlists_none_message" = "選幾個歌單放到首頁，先後也由你決定。";
+"home_playlists_unavailable_title" = "選取的歌單現在都無法顯示";
+"home_playlists_unavailable_message" = "可能被隱藏或刪除了，所在的音樂來源停用了，或者還沒同步到這台裝置。恢復後會自動回到首頁。";
+"home_playlists_choose" = "選擇歌單";
+"home_playlists_unlisted_format" = "現在無法顯示的歌單：%d 個";
+"home_playlists_forget_title" = "從首頁移除這些歌單？";
+"home_playlists_forget_message" = "開啟 iCloud 同步時，其他裝置的首頁也會移除這些歌單，即使在那裡還能顯示。歌單本身不會刪除。";
 "menu_bar_lyrics" = "選單列歌詞";
 "menu_bar_lyrics_description" = "在選單列 Primuse 圖像旁顯示正在唱的那一行；沒有同步歌詞時顯示歌名。";
 
@@ -5966,6 +6002,7 @@
 "server_playlist_append_partial_message %lld %lld" = "已加入 %1$lld 首；另有 %2$lld 首在伺服器上找不到對應曲目，沒有加入。";
 "server_playlist_removed_locally" = "已僅從此裝置的這份播放列表移除。";
 "server_playlist_append_footer" = "歌曲會加入伺服器上的這個播放列表；若要移除，請到伺服器上編輯。";
+"playlist_add_songs_server_scope_format" = "這個播放列表在「%@」上，只能加入這台伺服器裡的歌曲。";
 
 // MARK: - Apple TV 刮削
 "tv_scrape_match_title" = "刮取資料";
@@ -6867,6 +6904,9 @@
 "catalog_prune_held_format" = "伺服器目錄裡少了之前列出的 %1$d 首歌。為防誤刪先保留，再全量掃描 %2$d 次仍然不在才會移除；不需要保留的話，可以把「伺服器刪掉的歌」改成「立即移除」。";
 "scan_prune_held_format" = "這次掃描比上次少了 %1$d 首歌，可能是硬碟或共享資料夾暫時沒掛上。為防誤刪先保留，再全量掃描 %2$d 次仍然不在才會移除。";
 "scan_skipped_unreadable_folders_format" = "掃描完成，有 %d 個資料夾讀不出來，已略過；裡面原有的歌曲照舊保留。";
+"scan_skipped_unreadable_book_format" = "掃描完成。伺服器給不出《%@》的內容，已略過；原有的內容照舊保留。在伺服器上重新掃描它以後，這裡會自動補上。";
+"scan_skipped_unreadable_books_format" = "掃描完成。伺服器給不出《%1$@》等 %2$d 項的內容，已略過；原有的內容照舊保留。在伺服器上重新掃描它們以後，這裡會自動補上。";
+"scan_refused_cue_sheets_format" = "掃描完成，有 %d 個 CUE 分軌表或整盤映像讀不出來，這次沒有拆成單曲；原有的歌曲照舊保留。請確認這個音樂來源登入的帳號能讀取這些檔案，再掃描一次。";
 "scan_download_quota_deferred_reads_format" = "掃描完成。%@下載流量不足，分軌 CUE 和整盤映像這次沒有拆開，原有的歌曲照舊保留；補充下載流量或開通方案後再掃描一次即可補上。";
 "catalog_prune_mode_title" = "伺服器刪掉的歌";
 "catalog_prune_mode_confirm" = "確認後移除";
@@ -7564,6 +7604,9 @@
 
 "home_show_library_sections" = "顯示分類標籤";
 
+"home_artist_style_title" = "演出者樣式";
+"home_artist_style_round" = "圓形頭像";
+"home_artist_style_portraitCard" = "人像卡片";
 "home_hero_style_title" = "卡片樣式";
 "home_hero_style_carousel" = "立體輪播";
 "home_hero_style_featured" = "精選卡片";
@@ -7784,6 +7827,8 @@
 
 "library_song_row_swipe_actions" = "歌曲列左右滑動操作";
 "library_song_row_show_source" = "顯示音樂來源";
+"library_song_row_quality_badge" = "歌曲列的音質標籤";
+"library_song_row_quality_badge_help" = "只用在極簡模式：歌曲列表裡歌手前面的 Hi-Res 與 DSD 標籤。";
 "library_song_row_show_dislike_icon" = "顯示不喜歡標記";
 "library_song_row_playlist_more_button" = "在播放列表中顯示更多按鈕";
 "library_song_row_more_button_style" = "更多按鈕樣式";
@@ -8140,6 +8185,8 @@
 "source_files_folder_count_format" = "%d 首已入庫";
 "source_files_folder_outside" = "不掃描";
 "source_files_not_in_library" = "還沒入庫";
+"source_files_excluded_hint" = "這個資料夾標成了不放進資料庫，在這裡仍然可以播放。把標籤改回來，裡面的歌連同播放清單、喜歡和播放記錄都會回來。";
+"source_files_excluded_drive_hint" = "正在掃描時，這裡新找到的歌要等掃描完才會從資料庫裡隱藏。";
 "source_files_cue_songs_format" = "%d 首";
 "source_files_other_files_format" = "另有 %d 個其他檔案";
 "source_files_empty" = "這個資料夾是空的";
@@ -8151,6 +8198,7 @@
 "source_file_in_library" = "在曲庫中";
 "source_file_in_library_count_format" = "在曲庫中 · %d 首";
 "source_file_not_in_library_hint" = "這個檔案還沒入庫，掃描一次這個資料夾就會出現在曲庫裡。";
+"source_file_not_scanned_hint" = "這個檔案還沒掃描過，掃描一次這個資料夾就能改名、改標籤。";
 "source_file_outside_scope_hint" = "這個資料夾不在掃描範圍內，先在「管理目錄」裡勾選它。";
 "source_file_scan_folder" = "掃描此目錄";
 "source_file_path" = "路徑";
@@ -8590,6 +8638,13 @@
 "player_lyrics_syllable_glow_description" = "開啟後，深色外觀下正在演唱的字會帶有一圈柔和光暈。關閉後仍保留逐字掃光效果。";
 "player_lyrics_syllable_wave" = "逐字波浪";
 "player_lyrics_syllable_wave_description" = "唱到的字輕輕浮起再落回，像一道波浪從句首走到句尾，不再讓唱過的字一直浮著。只對逐字歌詞生效；開啟「減少動態效果」或低耗電模式時不動。";
+"tv_lyrics_syllable_wave_description" = "唱到的字輕輕浮起再落回，像一道波浪從句首走到句尾，不再讓唱過的字一直浮著。只對逐字歌詞生效；開啟「減少動態效果」時不動。";
+"player_lyrics_wave_feel" = "波浪起伏";
+"player_lyrics_wave_feel_lively" = "輕快";
+"player_lyrics_wave_feel_gentle" = "平緩";
+"player_lyrics_wave_feel_description" = "輕快：唱到的字一下浮起。平緩：字提前慢慢浮起，再慢慢落下，連成一道緩坡。";
+"player_lyrics_line_spacing" = "歌詞行距";
+"player_lyrics_line_spacing_description" = "歌詞頁裡一句和下一句之間的距離。";
 "player_header_button_style_title" = "頂列按鈕樣式";
 "player_header_button_style_footer" = "調整歌名旁喜歡、更多選單等按鈕的外觀，不影響點按範圍。";
 "player_header_button_style_plain" = "無底";
@@ -8598,6 +8653,7 @@
 "player_progress_opacity" = "進度條不透明度";
 "player_volume_opacity" = "音量條不透明度";
 "player_airplay_bluetooth_glyph_title" = "藍牙裝置圖示";
+"player_airplay_output_glyph_title" = "AirPlay 裝置圖示";
 "player_airplay_bluetooth_glyph_footer" = "自動模式會依裝置名稱區分常見入耳式耳機、頭戴式耳機與喇叭；也可手動指定一般藍牙裝置的預設圖示。";
 "player_airplay_bluetooth_glyph_auto" = "自動";
 "player_airplay_bluetooth_glyph_earbuds" = "入耳式";
@@ -8621,6 +8677,12 @@
 "player_audio_info_detail_hidden" = "不顯示";
 "player_audio_info_show_equalizer" = "顯示等化器資訊";
 "player_audio_info_show_equalizer_footer" = "等化器開啟且未直通時，在進度條下方顯示目前生效的等化器預設名稱。";
+"audio_quality_badge_title" = "音質標籤";
+"audio_quality_badge_words" = "文字";
+"audio_quality_badge_symbol_words" = "圖示加文字";
+"audio_quality_badge_symbol" = "只顯示圖示";
+"audio_quality_badge_mac_help" = "在播放頁歌名上方標出無損、Hi-Res、DSD 與杜比全景聲。";
+"audio_quality_badge_tv_help" = "播放頁的音質標籤顯示文字、圖示，還是兩樣都顯示。";
 "now_playing_audio_eq_bypassed" = "%@（高保真直通已略過）";
 
 "source_address_reading_fnconnect_gateway %@" = "FN Connect 閘道 (%@)";
@@ -8658,6 +8720,9 @@
 "song_radio_building" = "正在建立歌曲電台…";
 "song_radio_started_format" = "已啟動歌曲電台 · 接下來 %d 首";
 "song_radio_no_matches" = "目前找不到更多相似歌曲";
+"song_radio_waiting_server" = "伺服器正在找相似歌曲…";
+"song_radio_server_no_answer" = "伺服器沒有及時回應，請稍後再試。";
+"song_radio_cancel" = "取消建立歌曲電台";
 "song_radio_source" = "歌曲電台來源";
 "song_radio_source_automatic" = "自動";
 "song_radio_source_server_only" = "僅伺服器";
@@ -8715,6 +8780,19 @@
 "varispeed_preset_nightcore" = "夜核";
 "varispeed_reset" = "重設 Varispeed";
 "varispeed_semitone_unit" = "半音";
+"song_speed_pitch_only_this_song" = "只用於這首歌";
+"song_speed_pitch_only_this_song_note" = "開啟後，這裡的速度和音調只跟著這首歌，其他歌還用原來的。";
+"song_speed_pitch_only_this_song_menu_note" = "其他歌還用原來的速度和音調";
+"song_speed_pitch_badge" = "僅這首";
+"song_speed_pitch_transition_note" = "前後兩首歌的速度或音調不同時，換歌不用淡入淡出，中間會停一下。";
+"song_speed_pitch_unavailable_casting" = "投放到其他裝置時由對方裝置出聲，速度和音調不起作用。單獨的設定會留著，回到本機播放時再用。";
+"song_speed_pitch_unavailable_high_fidelity" = "高傳真直通會把音訊原樣送到輸出裝置，速度和音調不起作用。切換到音效輸出後就能用。";
+"song_speed_pitch_use_general" = "改回通用設定";
+"song_speed_pitch_settings_note" = "正在播放的這首歌單獨設過速度和音調，不跟著這裡變。";
+"song_speed_pitch_list" = "單獨設過速度的歌";
+"song_speed_pitch_list_footer" = "這些歌用自己的速度和音調，不跟著通用設定變。在播放頁開啟「只用於這首歌」就會加進來。";
+"song_speed_pitch_list_empty" = "還沒有。播放一首歌時，在播放速度或升降調那裡開啟「只用於這首歌」，它就會列在這裡。";
+"song_speed_pitch_list_limit_format" = "最多記住 %lld 首，再多時先去掉最早設的。透過 iCloud 同步到你的其他裝置。";
 "music_haptics_title" = "音樂觸感";
 "music_haptics_enabled" = "啟用音樂觸感";
 "music_haptics_off" = "已關閉";
@@ -9328,5 +9406,14 @@
 "playlist_open" = "打開播放清單";
 "playlist_page_continue_eyebrow" = "繼續聽";
 "playlist_page_album_count_format" = "來自 %lld 張專輯";
-"playlist_page_in_progress" = "聽到一半的播放清單";
+"playlist_page_in_progress" = "歌單續播";
+"playlist_page_liked_section" = "超讚歌單";
+"playlist_card_style" = "卡片樣式";
+"playlist_card_style_sleeve" = "封套";
+"playlist_card_style_disc" = "碟片";
+"playlist_card_style_mosaic" = "拼貼";
 "playlist_page_progress_format" = "第 %1$lld / %2$lld 首";
+
+"settings_precondition_enable_audio_cache" = "開啟播放快取後即可調整此設定。";
+"settings_precondition_default_home_layout" = "將首頁版面配置切換為預設首頁後即可調整此設定。";
+"recently_deleted_delete_item_confirm_format" = "要永久刪除「%@」嗎？此操作無法復原。";

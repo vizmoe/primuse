@@ -643,12 +643,12 @@ struct LibraryView: View {
     @Environment(\.minimalPageSwitchMotion) private var pageSwitchMotion
     @Environment(\.layoutDirection) private var layoutDirection
     @AppStorage(HomeFilterBarConfiguration.showsLibrarySectionsKey) private var showsStandardSectionTabs = false
-    #if os(iOS)
     @Environment(\.pmVerticalBarEdge) private var libraryVerticalBarEdge
-    #endif
     @State private var sectionHasBatchSelection = false
     @Environment(\.openLibraryDestination) private var openLibraryDestination
     @Environment(\.pmHeightClass) private var heightClass
+    @Environment(\.pmIsPhoneIdiom) private var isPhoneIdiom
+    @Environment(\.horizontalSizeClass) private var widthClass
     /// 极简导航没有首页:「开始听」那一行卡片放在「歌曲」页顶上,可在界面编辑里关。
     @AppStorage(ListeningIntentService.minimalSongsVisibilityKey) private var showsMinimalStartListening = true
     @AppStorage(LibrarySectionPagingPolicy.storageKey) private var sectionSwipeEnabled = true
@@ -659,6 +659,9 @@ struct LibraryView: View {
     private let targetMinimalSection: LibrarySection?
     private let onActiveSectionChange: (LibrarySection?) -> Void
     @State private var navigationPath = NavigationPath()
+    /// 点进去的文件夹、收藏的书这些不在 `navigationPath` 里的页:从外面换路径之前先退掉,见 `NavigationStackPages`。
+    @State private var stackPages = NavigationStackPages(item: "library")
+    @Environment(\.detailStackPages) private var detailPages
     @State private var activeSection: LibrarySection?
     /// 资料库这一层导航栈的 zoom 命名空间。
     @Namespace private var libraryZoomNamespace
@@ -844,6 +847,7 @@ struct LibraryView: View {
                 }
             }
             .overlay { sectionRail(selection: rootSection) }
+            .navigationStackDebugRoot("library")
             #endif
             .navigationTitle(rootSection?.title ?? "library_title")
             .toolbarTitleDisplayMode(.inlineLarge)
@@ -909,6 +913,8 @@ struct LibraryView: View {
             }
             .onChange(of: library.isUsable) { _, usable in
                 guard usable, rootSection == nil, deepLink == nil else { return }
+                // 等曲库的时候已经从总览点进去了(收藏的目录、书这些不在路径里的页):留在那一页。
+                if stackPages.coversRoot { didRestorePersistedPage = true }
                 restorePersistedPageIfNeeded()
             }
             #if DEBUG
@@ -926,6 +932,7 @@ struct LibraryView: View {
             }
             #endif
             .onChange(of: navigationPath.count) { _, count in
+                if count > 0 { didRestorePersistedPage = true } // 自己点进去过了,曲库读完也不再回到上次停的那一页。
                 if didRestorePersistedPage && count == 0 {
                     persistedPageID = ""; activeSection = nil; onActiveSectionChange(nil)
                 }
@@ -938,7 +945,7 @@ struct LibraryView: View {
         #if os(iOS)
         .onPreferenceChange(SongBatchSelectionActivePreferenceKey.self) { sectionHasBatchSelection = $0 }
         #endif
-        .mediaZoomNamespace(libraryZoomNamespace)
+        .mediaZoomNamespace(libraryZoomNamespace).navigationStackPages(stackPages)
     }
 
     @ViewBuilder
@@ -1070,7 +1077,6 @@ struct LibraryView: View {
 
     @ViewBuilder
     private func standardSectionTabs(selection: LibrarySection?) -> some View {
-        #if os(iOS)
         // iPhone Duo 竖栏时分类一律归入竖栏(`sectionRail`),顶上永不再冒出一排页签。
         if sectionRailEdge == nil {
             StandardLibrarySectionTabs(selection: selection) { section in
@@ -1078,15 +1084,8 @@ struct LibraryView: View {
                 selectMusicSection(section, from: selection)
             }
         }
-        #else
-        StandardLibrarySectionTabs(selection: selection) { section in
-            guard section != selection else { return }
-            selectMusicSection(section, from: selection)
-        }
-        #endif
     }
 
-    #if os(iOS)
     /// iPhone Duo 竖栏(普通导航模式、开着资料库分类页签)时,分类页签挪进竖栏中间。
     private var sectionRailEdge: HorizontalEdge? {
         guard let edge = libraryVerticalBarEdge, appNavigationMode == .standard,
@@ -1117,7 +1116,6 @@ struct LibraryView: View {
             }
         }
     }
-    #endif
 
     /// `current` 是点的时候停在哪个分类页上；在总览页上点（为空）照旧推入分类页。
     private func selectMusicSection(_ section: LibrarySection, from current: LibrarySection? = nil) {
@@ -1283,21 +1281,16 @@ struct LibraryView: View {
         }
     }
 
-    /// 手机横屏 (纵向紧凑) 下分类入口排两列。Mac 没有纵向尺寸等级, 恒为 false。
-    private var usesCompactBrowseLayout: Bool {
-        #if os(iOS)
-        heightClass.isCompact
-        #else
-        false
-        #endif
-    }
-
-    /// 分类入口的列数。竖屏与 iPad 仍是一列(与原来的竖排完全一致); 手机横屏下
-    /// 行宽有 700 多点, 一列只放得下一张 72pt 高的卡片, 右边整片空着。
+    /// 分类入口的列数。手机竖着拿与 iPad 是一列 (与原来的竖排完全一致); 手机横屏 (纵向紧凑) 和 iPhone Duo 展开后
+    /// 行宽有七八百点, 一列只放得下一张 72pt 高的卡片, 右边整片空着, 跟着宽度多排一列。
+    /// 展开后每张不窄于外屏上的样子, 内屏竖着拿仍是一列。
     private var browseCategoryColumns: [GridItem] {
-        usesCompactBrowseLayout
-            ? [GridItem(.adaptive(minimum: 300), spacing: 0, alignment: .top)]
-            : [GridItem(.flexible())]
+        #if os(iOS)
+        if heightClass.isCompact || (isPhoneIdiom && widthClass == .regular) {
+            return [GridItem(.adaptive(minimum: heightClass.isCompact ? 300 : 360), spacing: 0, alignment: .top)]
+        }
+        #endif
+        return [GridItem(.flexible())]
     }
 
     private var browseLibrarySection: some View {
@@ -1547,7 +1540,7 @@ struct LibraryView: View {
                     SpokenWordBookDetailView(bookID: favorite.book.id).mediaZoomDestination(.spokenWordBook, id: favorite.book.id)
                 } label: {
                     quickAccessLabel(
-                        title: favorite.book.title,
+                        title: SpokenWordBookSupport.title(of: favorite.book),
                         subtitle: SpokenWordBookSupport.subtitle(favorite.book)
                     ) { size in
                         FavoriteCollectionArtwork(entry: .book(favorite), size: size, usesZoomSource: true)
@@ -2254,41 +2247,50 @@ struct LibraryView: View {
     private func applyDeepLink(_ link: LibraryDeepLink?) {
         guard let link else { return }
         didRestorePersistedPage = true
+        // 要去哪一类当场记下:盖着的页退完才换路径,同一拍里跟着变的 `targetMinimalSection` 不能把这次跳转顶掉。
+        activeSection = link.landingSection
+        changePath(animated: !swapsInPlace(link)) { landingPath(for: link) }
+        deepLink = nil
+    }
+
+    /// 极简导航里分类页之间是同级换页（点顶上的去处、分类）：栈里只有一页分类时原地换掉，
+    /// 不要导航栈自己的推入动画，过渡交给外壳（`MinimalPageSwitchMotion`），同横滑翻页的 `pageToSection`。
+    /// 普通模式从首页顶上那排分类点过来时外壳也已经盖住旧页，同样原地换。
+    private func swapsInPlace(_ link: LibraryDeepLink) -> Bool {
+        #if os(iOS)
+        guard case .section(let section) = link, rootSection == nil else { return false }
+        return appNavigationMode == .minimal
+            ? navigationPath.count <= 1 : pageSwitchMotion?.isSwitching(to: .librarySection(section)) == true
+        #else
+        return false
+        #endif
+    }
+
+    /// 从外面换掉整条路径。点进去的文件夹这些不在路径里，换了路径照样盖在上面，先退掉再换（#658）。
+    private func changePath(animated: Bool, to target: @escaping @MainActor () -> NavigationPath) {
+        stackPages.changePath(from: { navigationPath.count }, in: detailPages) {
+            let path = target()
+            var still = Transaction(); still.disablesAnimations = true
+            if animated { navigationPath = path } else { withTransaction(still) { navigationPath = path } }
+        }
+    }
+
+    /// 这个跳转该停在哪几页上，顺带记下停在哪一类。
+    private func landingPath(for link: LibraryDeepLink) -> NavigationPath {
         var path = NavigationPath()
+        activeSection = link.landingSection
         switch link {
-        case .root:
-            songLocationRequest = nil; persistedPageID = ""; activeSection = nil; onActiveSectionChange(nil)
+        case .root: songLocationRequest = nil; persistedPageID = ""; onActiveSectionChange(nil)
         case .section(let section):
-            persistedPageID = "section:\(section.rawValue)"; path.append(section); activeSection = section; onActiveSectionChange(section)
-        case .album(let album):
-            activeSection = .albums; appendMinimalSectionBeneathDetail(.albums, to: &path); path.append(album)
-        case .artist(let artist):
-            activeSection = .artists; appendMinimalSectionBeneathDetail(.artists, to: &path); path.append(artist)
-        case .playlist(let playlist):
-            activeSection = .playlists; appendMinimalSectionBeneathDetail(.playlists, to: &path); path.append(playlist)
+            persistedPageID = "section:\(section.rawValue)"; path.append(section); onActiveSectionChange(section)
+        case .album(let album): appendMinimalSectionBeneathDetail(.albums, to: &path); path.append(album)
+        case .artist(let artist): appendMinimalSectionBeneathDetail(.artists, to: &path); path.append(artist)
+        case .playlist(let playlist): appendMinimalSectionBeneathDetail(.playlists, to: &path); path.append(playlist)
         case .song(let songID):
             songLocationRequest = SongLibraryLocationRequest(songID: songID)
-            persistedPageID = "section:\(LibrarySection.songs.rawValue)"; activeSection = .songs; path.append(LibrarySection.songs)
+            persistedPageID = "section:\(LibrarySection.songs.rawValue)"; path.append(LibrarySection.songs); onActiveSectionChange(.songs)
         }
-        #if os(iOS)
-        if case .section(let section) = link, rootSection == nil,
-           (appNavigationMode == .minimal
-               ? navigationPath.count <= 1
-               : pageSwitchMotion?.isSwitching(to: .librarySection(section)) == true) {
-            // 极简导航里分类页之间是同级换页（点顶上的去处、分类）：栈里只有一页分类时原地换掉，
-            // 不要导航栈自己的推入动画，过渡交给外壳（`MinimalPageSwitchMotion`），同横滑翻页的 `pageToSection`。
-            // 普通模式从首页顶上那排分类点过来时外壳也已经盖住旧页，同样原地换。
-            var transaction = Transaction(animation: nil)
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                navigationPath = path
-            }
-            deepLink = nil
-            return
-        }
-        #endif
-        navigationPath = path
-        deepLink = nil
+        return path
     }
 
     /// 极简模式的资料库没有总览页：从播放页「转到专辑」这类深链进来时，详情底下垫上对应的分类页，
@@ -2306,11 +2308,8 @@ struct LibraryView: View {
         #if os(iOS)
         if appNavigationMode == .minimal, rootSection == nil, let target = targetMinimalSection {
             if !library.isReady && !visibleLibrarySections.contains(target) { return }
-            didRestorePersistedPage = true; var path = NavigationPath(); path.append(target)
-            activeSection = target; persistedPageID = "section:\(target.rawValue)"; onActiveSectionChange(target)
-            var t = Transaction(); t.disablesAnimations = true
-            withTransaction(t) { navigationPath = path }
-            return
+            didRestorePersistedPage = true
+            return changePath(animated: false) { landingPath(for: .section(target)) }
         }
         #endif
         if !library.isReady {
@@ -2337,11 +2336,7 @@ struct LibraryView: View {
             } else { persistedPageID = ""; return }
         } else { persistedPageID = ""; return }
         // 恢复位置没有用户点击的封面来源，不启动卡片 zoom 转场。
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            navigationPath = path
-        }
+        changePath(animated: false) { [path] in path }
     }
 
     private func identifier(in value: String, after prefix: String) -> String? {

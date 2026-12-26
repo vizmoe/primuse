@@ -72,7 +72,8 @@ actor DaoLiYuSource: RefreshingMetadataSongConnector, ServerLyricsConnector, Ser
                 data: { try await TrustedHTTPTransport.data(for: $0, session: apiSession) },
                 mediaData: { try await TrustedHTTPTransport.mediaData(for: $0, session: mediaSession) },
                 download: { try await TrustedHTTPTransport.mediaDownload(for: $0, session: mediaSession) }
-            )
+            ),
+            sessionPersistence: transport == nil ? .localKeychain : .none
         )
         let root = FileManager.default.primuseDirectoryURL(for: .cachesDirectory)
         self.audioCacheDirectory = root
@@ -207,10 +208,12 @@ actor DaoLiYuSource: RefreshingMetadataSongConnector, ServerLyricsConnector, Ser
                     var walk = CatalogWalkDriftTracker()
                     while true {
                         try Task.checkCancellation()
-                        let page = try await self.client.trackPage(
-                            skip: skip,
-                            take: Self.pageSize
-                        )
+                        // 这个源停下就得从第一页重来，网络断一下先隔一会儿再翻，次数有限。
+                        let page = try await ScanRequestRetry.run(
+                            .catalogPage, sourceID: self.sourceID, pauses: ScanRequestRetryPolicy.pausesWithinWalk(hasReadSome: skip > 0)
+                        ) {
+                            try await self.client.trackPage(skip: skip, take: Self.pageSize)
+                        }
                         walk.observeTotal(page.total)
                         guard page.skip == skip,
                               page.rawCount == page.tracks.count,

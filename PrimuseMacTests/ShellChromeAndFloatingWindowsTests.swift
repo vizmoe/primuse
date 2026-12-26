@@ -509,22 +509,46 @@ final class ShellChromeAndFloatingWindowsTests: XCTestCase {
         XCTAssertTrue(radioOpenControls.showsLyricsIslandToggle)
         XCTAssertFalse(radioOpenControls.showsMenuBarLyricsToggle)
 
-        // MenuBarPlayerView metadata parity across live radio, audiobook, and music.
+        // MenuBarPlayerView metadata parity across live radio, audiobook, podcast, and music.
         let radioMeta = MenuBarPlayerView.resolveDisplayMetadata(
-            isLiveRadio: true, isSpokenWord: false,
+            isLiveRadio: true,
             radioStationName: "Jazz FM", radioMetadataTitle: "Miles Davis - So What",
-            spokenBookTitle: nil, spokenPartTitle: nil, spokenAuthor: nil,
+            spokenWordNames: nil,
             songTitle: "Fallback", artistName: nil, albumTitle: nil
         )
         XCTAssertEqual(radioMeta, .init(title: "Jazz FM", subtitle: "Miles Davis - So What", detail: nil))
 
         let bookMeta = MenuBarPlayerView.resolveDisplayMetadata(
-            isLiveRadio: false, isSpokenWord: true,
+            isLiveRadio: false,
             radioStationName: nil, radioMetadataTitle: nil,
-            spokenBookTitle: "Dune", spokenPartTitle: "Chapter 3", spokenAuthor: "Frank Herbert",
+            spokenWordNames: SpokenWordPlayingNames(title: "Dune", part: "Chapter 3", author: "Frank Herbert"),
             songTitle: "03.m4b", artistName: "Frank Herbert", albumTitle: "Dune"
         )
-        XCTAssertEqual(bookMeta, .init(title: "Dune", subtitle: "Chapter 3", detail: "Frank Herbert"))
+        XCTAssertEqual(bookMeta, .init(title: "Chapter 3", subtitle: "Dune", detail: "Frank Herbert"))
+
+        let singleFileBookMeta = MenuBarPlayerView.resolveDisplayMetadata(
+            isLiveRadio: false,
+            radioStationName: nil, radioMetadataTitle: nil,
+            spokenWordNames: SpokenWordPlayingNames(title: "Dune", part: nil, author: "Frank Herbert", narrator: "Scott Brick"),
+            songTitle: "dune.m4b", artistName: "Scott Brick", albumTitle: "Dune"
+        )
+        XCTAssertEqual(singleFileBookMeta, .init(title: "Dune", subtitle: "Frank Herbert", detail: "Scott Brick"))
+
+        let podcastMeta = MenuBarPlayerView.resolveDisplayMetadata(
+            isLiveRadio: false,
+            radioStationName: nil, radioMetadataTitle: nil,
+            spokenWordNames: SpokenWordPlayingNames(title: "Episode 12", part: nil, author: "Harbour Talks", host: "Mira Holt", isPodcast: true),
+            songTitle: "ep12.mp3", artistName: "Mira Holt", albumTitle: "Harbour Talks"
+        )
+        XCTAssertEqual(podcastMeta, .init(title: "Episode 12", subtitle: "Harbour Talks", detail: "Mira Holt"))
+
+        let musicMeta = MenuBarPlayerView.resolveDisplayMetadata(
+            isLiveRadio: false,
+            radioStationName: nil, radioMetadataTitle: nil,
+            spokenWordNames: nil,
+            songTitle: "So What", artistName: "Miles Davis", albumTitle: "Kind of Blue"
+        )
+        XCTAssertEqual(musicMeta, .init(title: "So What", subtitle: "Miles Davis", detail: "Kind of Blue"))
 
         // Dynamic desktop lyrics lock hint & preset color accessibility labels.
         XCTAssertEqual(

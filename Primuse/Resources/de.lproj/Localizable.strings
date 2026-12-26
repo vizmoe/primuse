@@ -779,6 +779,7 @@
 "gapless_desc" = "Nahtloser Übergang zwischen Titeln ohne stille Pause.";
 "auto_continue_similar" = "Ähnliche Titel weiterspielen";
 "auto_continue_similar_footer" = "Wenn die Warteschlange endet, laufen Titel aus deiner Mediathek weiter, die den letzten ähneln. Sie erscheinen in der Warteschlange unter „Autoplay“. Hörbücher, Radio und Wiederholen sind nicht betroffen.";
+"auto_continue_server_radio_footer" = "Steht „Quelle für Titelradio“ auf „Nur Server“ oder „Server bevorzugen“, wählt dein Server aus, wie ein Titelradio weitergeht.";
 "music_hold_seek" = "Gedrückt halten zum Spulen";
 "music_hold_seek_smooth" = "Gleichmäßig";
 "music_hold_seek_accelerate" = "Beschleunigen";
@@ -3714,6 +3715,12 @@
 "server_favorite_missing_song_id" = "Dem Titel fehlt eine verwendbare Server-ID.";
 "server_favorite_update_failed_title" = "Favorit konnte nicht aktualisiert werden";
 "server_favorite_update_failed_message" = "Der Serverfavorit konnte nicht aktualisiert werden. Primuse hat den Status neu synchronisiert oder wiederhergestellt.\n%@";
+"server_song_liked" = "Als „Gefällt mir“ markiert";
+"server_song_unliked" = "„Gefällt mir“ aufgehoben";
+"server_song_like_failed_format" = "„%1$@“ konnte nicht als „Gefällt mir“ markiert werden: %2$@";
+"server_song_unlike_failed_format" = "„Gefällt mir“ konnte für „%1$@“ nicht aufgehoben werden: %2$@";
+"server_song_removed_on_device" = "Dieser Titel wurde von diesem Gerät entfernt. Stelle ihn zuerst auf der Quellenseite wieder her.";
+"server_song_removed_from_library" = "Dieser Titel wurde aus der Mediathek entfernt.";
 "lock_screen_lyrics" = "Liedtext auf dem Sperrbildschirm";
 "lock_screen_lyrics_desc" = "Zeigt die aktuelle synchronisierte Liedzeile als Titel in der systemweiten Wiedergabeansicht. Auch Kontrollzentrum, Bluetooth- und Fahrzeuganzeigen können den Liedtext anzeigen. Es werden nur synchronisierte Liedtexte angezeigt, die auch im Primuse-Player zu sehen sind. Apple Music gibt seine Liedtexte nicht an andere Apps weiter – ergänze für diese Titel zuerst Liedtexte.";
 "lock_screen_controls_section" = "Sperrbildschirm & Kontrollzentrum";
@@ -4124,6 +4131,14 @@
 "metadata_reread_resume" = "Fortsetzen";
 "metadata_reread_paused_format" = "Pausiert: %1$lld / %2$lld";
 "metadata_reread_cancelled_format" = "Abgebrochen. %lld bereits gelesene Titel wurden behalten.";
+"tag_reread_counting" = "Titel werden gezählt…";
+"tag_reread_confirm_message" = "Titel, Künstler, Alben und das Cover in den Dateien werden neu gelesen. Deine eigenen Änderungen und die Cover, die du ausgewählt hast, bleiben, wie sie sind.";
+"tag_reread_left_out_format" = "Nicht dabei (%@): Durch ein CUE-Sheet geteilte Titel, Stream-Links und Titel von Musikservern haben keine lesbaren Datei-Tags.";
+"tag_reread_large_note" = "Das kann eine Weile dauern. Auf der Seite der Musikquelle kannst du es anhalten oder abbrechen. Wenn du Primuse schließt, geht es beim nächsten Öffnen weiter.";
+"tag_reread_server_tags_format" = "„%@“ liefert Titel, Künstler und Cover selbst, daher liest Primuse sie nicht aus den Dateien. Ändere sie dort und scanne die Quelle danach erneut.";
+"tag_reread_nothing_to_read" = "Hier gibt es keine lesbaren Datei-Tags. Durch ein CUE-Sheet geteilte Titel und Stream-Links haben keine eigenen.";
+"tag_reread_already_listed" = "Diese Tags werden bereits neu gelesen";
+"tag_reread_stopped_note" = "Primuse wurde beim Lesen an dieser Stelle zweimal hintereinander unerwartet beendet und hat deshalb angehalten. Mit „Fortsetzen“ geht es weiter.";
 "metadata_status_filter" = "Statusfilter";
 "metadata_status_filter_all" = "Alle";
 "metadata_status_filter_pending" = "Ausstehend";
@@ -5890,7 +5905,12 @@
 "tv_spoken_word_rate_unavailable" = "Bei Wiedergabe über ein anderes Gerät (z. B. AirPlay) ist nur normale Geschwindigkeit möglich.";
 "stats_spoken_word_time" = "Hörbuchzeit";
 "directory_tag_menu_title" = "Inhalt dieses Ordners";
-"directory_tag_hint" = "Tippe auf das Etikett neben einem ausgewählten Ordner und wähle „Hörbücher“, damit sein Inhalt ins Hörbuchregal statt zur Musik kommt. Unterordner übernehmen das Etikett des Ordners darüber und lassen sich einzeln ändern.";
+"directory_tag_hint" = "Tippe auf das Etikett neben einem ausgewählten Ordner und wähle „Hörbücher“, damit sein Inhalt ins Hörbuchregal statt zur Musik kommt. Unterordner übernehmen das Etikett des Ordners darüber und lassen sich einzeln ändern. Mit „Ausgeschlossen“ bleibt ein Ordner außerhalb der Mediathek, seine Dateien bleiben, wo sie sind.";
+"directory_tag_folder_only" = "Sonstiges";
+"directory_tag_folder_only_caption" = "Nur in Ordnern sichtbar, nicht bei Titeln oder Zufall";
+"directory_tag_excluded" = "Ausgeschlossen";
+"directory_tag_excluded_caption" = "Nicht in der Mediathek, Dateien bleiben erhalten";
+"directory_tag_excluded_drive_caption" = "Nach dem Scan nicht mehr in der Mediathek, Dateien bleiben erhalten";
 "directory_tag_follows_format" = "Folgt „%@“";
 "directory_tag_follows_parent" = "Folgt dem übergeordneten Ordner";
 "home_filter_clear_hint" = "Erneut tippen, um alles anzuzeigen";
@@ -5924,6 +5944,22 @@
 "home_spotlight_clear" = "Leeren";
 "home_spotlight_all_radio" = "Alle Sender";
 "home_spotlight_all_books" = "Alle Hörbücher";
+"home_playlists_manage" = "Playlists auf Start";
+"home_playlists_title_header" = "Titel";
+"home_playlists_title_footer" = "Steht auf Start über diesem Bereich. Lass das Feld leer, um den üblichen Titel zu verwenden.";
+"home_playlists_scope" = "Anzeigen";
+"home_playlists_scope_all" = "Alle Playlists";
+"home_playlists_scope_chosen" = "Ausgewählte Playlists";
+"home_playlists_scope_all_footer" = "In derselben Reihenfolge wie auf der Seite „Wiedergabelisten“. Die Anzahl stellst du im Start-Editor ein.";
+"home_playlists_scope_chosen_footer_format" = "Start zeigt sie in der Reihenfolge unten, höchstens %d. Zum Umsortieren ziehen.";
+"home_playlists_none_title" = "Keine Playlists ausgewählt";
+"home_playlists_none_message" = "Wähle die Playlists für Start aus, in beliebiger Reihenfolge.";
+"home_playlists_unavailable_title" = "Ausgewählte Playlists nicht verfügbar";
+"home_playlists_unavailable_message" = "Sie sind vielleicht ausgeblendet oder gelöscht, gehören zu einer deaktivierten Musikquelle oder wurden noch nicht mit diesem Gerät synchronisiert. Sobald sie verfügbar sind, erscheinen sie wieder auf Start.";
+"home_playlists_choose" = "Playlists auswählen";
+"home_playlists_unlisted_format" = "Derzeit nicht verfügbare Playlists: %d";
+"home_playlists_forget_title" = "Diese Playlists von Start entfernen?";
+"home_playlists_forget_message" = "Bei aktivierter iCloud-Synchronisierung verschwinden sie auch auf deinen anderen Geräten von Start, selbst wenn sie dort noch angezeigt werden können. Die Playlists selbst werden nicht gelöscht.";
 "menu_bar_lyrics" = "Liedtext in der Menüleiste";
 "menu_bar_lyrics_description" = "Zeigt die gerade gesungene Zeile neben dem Primuse-Symbol in der Menüleiste. Ohne synchronisierten Liedtext wird der Titel angezeigt.";
 
@@ -5989,6 +6025,7 @@
 "server_playlist_append_partial_message %lld %lld" = "%1$lld Titel hinzugefügt. %2$lld Titel konnten keinem Titel auf dem Server zugeordnet werden und wurden nicht hinzugefügt.";
 "server_playlist_removed_locally" = "Nur auf diesem Gerät aus der Playlist entfernt.";
 "server_playlist_append_footer" = "Titel werden der Playlist auf dem Server hinzugefügt. Zum Entfernen die Playlist auf dem Server bearbeiten.";
+"playlist_add_songs_server_scope_format" = "Diese Playlist liegt auf „%@“. Es können nur Titel von diesem Server hinzugefügt werden.";
 
 // MARK: - Apple TV scraping
 "tv_scrape_match_title" = "Metadaten abrufen";
@@ -6890,6 +6927,9 @@
 "catalog_prune_held_format" = "Im Serverkatalog fehlen %1$d Titel, die zuvor gelistet waren. Sie bleiben vorsichtshalber erhalten und werden entfernt, wenn %2$d weitere vollständige Scans sie ebenfalls nicht finden. Wenn du sie nicht behalten möchtest, stelle „Auf dem Server gelöschte Titel“ auf „Sofort entfernen“.";
 "scan_prune_held_format" = "Bei diesem Scan wurden %1$d Titel weniger gefunden als beim letzten Mal; möglicherweise ist ein Laufwerk oder freigegebener Ordner gerade nicht eingebunden. Sie bleiben vorsichtshalber erhalten und werden entfernt, wenn %2$d weitere vollständige Scans sie ebenfalls nicht finden.";
 "scan_skipped_unreadable_folders_format" = "Scan abgeschlossen. %d Ordner konnten nicht gelesen werden und wurden übersprungen; Titel daraus, die schon in der Mediathek sind, bleiben erhalten.";
+"scan_skipped_unreadable_book_format" = "Scan abgeschlossen. Der Server konnte „%@“ nicht liefern, der Eintrag wurde übersprungen; was davon schon in der Mediathek ist, bleibt erhalten. Scanne ihn auf dem Server neu, dann wird er hier automatisch ergänzt.";
+"scan_skipped_unreadable_books_format" = "Scan abgeschlossen. Der Server konnte „%1$@“ und weitere (insgesamt %2$d) nicht liefern, sie wurden übersprungen; was davon schon in der Mediathek ist, bleibt erhalten. Scanne sie auf dem Server neu, dann werden sie hier automatisch ergänzt.";
+"scan_refused_cue_sheets_format" = "Scan abgeschlossen. %d CUE-Dateien oder Disc-Images konnten nicht gelesen werden und wurden daher diesmal nicht in Titel aufgeteilt; Titel in der Mediathek bleiben erhalten. Prüfe, ob das Konto dieser Quelle die Dateien lesen darf, und scanne dann erneut.";
 "scan_download_quota_deferred_reads_format" = "Scan abgeschlossen. %@: Nicht genügend Download-Kontingent, daher wurden CUE-Dateien und Disc-Images diesmal nicht in Titel aufgeteilt; Titel in der Mediathek bleiben erhalten. Buche Download-Volumen oder ein Paket hinzu und scanne dann erneut.";
 "catalog_prune_mode_title" = "Auf dem Server gelöschte Titel";
 "catalog_prune_mode_confirm" = "Nach Bestätigung entfernen";
@@ -7587,6 +7627,9 @@
 
 "home_show_library_sections" = "Kategorie-Tabs anzeigen";
 
+"home_artist_style_title" = "Darstellung der Künstler";
+"home_artist_style_round" = "Runde Bilder";
+"home_artist_style_portraitCard" = "Porträtkarten";
 "home_hero_style_title" = "Kartenstil";
 "home_hero_style_carousel" = "3D-Karussell";
 "home_hero_style_featured" = "Empfehlungskarten";
@@ -7807,6 +7850,8 @@
 
 "library_song_row_swipe_actions" = "Streichaktionen für Titelzeilen";
 "library_song_row_show_source" = "Musikquelle anzeigen";
+"library_song_row_quality_badge" = "Qualitätsplakette in Titelzeilen";
+"library_song_row_quality_badge_help" = "Nur im Minimalmodus: Titellisten kennzeichnen dort Hi-Res und DSD vor dem Interpreten.";
 "library_song_row_show_dislike_icon" = "„Gefällt mir nicht“ anzeigen";
 "library_song_row_playlist_more_button" = "Mehr-Taste in Playlists";
 "library_song_row_more_button_style" = "Stil der Mehr-Taste";
@@ -8163,6 +8208,8 @@
 "source_files_folder_count_format" = "%d Titel in der Mediathek";
 "source_files_folder_outside" = "Wird nicht gescannt";
 "source_files_not_in_library" = "Noch nicht in der Mediathek";
+"source_files_excluded_hint" = "Dieser Ordner bleibt außerhalb deiner Mediathek. Hier kannst du seine Dateien weiterhin abspielen. Ändere das Etikett des Ordners, dann kommen die Titel samt Wiedergabelisten und „Gefällt mir“ zurück.";
+"source_files_excluded_drive_hint" = "Titel, die ein laufender Scan hier findet, werden ausgeblendet, sobald er fertig ist.";
 "source_files_cue_songs_format" = "%d Titel";
 "source_files_other_files_format" = "%d weitere Dateien";
 "source_files_empty" = "Dieser Ordner ist leer";
@@ -8174,6 +8221,7 @@
 "source_file_in_library" = "In deiner Mediathek";
 "source_file_in_library_count_format" = "In deiner Mediathek · %d Titel";
 "source_file_not_in_library_hint" = "Diese Datei ist noch nicht in der Mediathek. Scanne den Ordner einmal, dann erscheint sie.";
+"source_file_not_scanned_hint" = "Diese Datei wurde noch nicht gescannt. Scanne den Ordner einmal, dann kannst du sie umbenennen und ihre Tags bearbeiten.";
 "source_file_outside_scope_hint" = "Dieser Ordner liegt nicht im Scan-Bereich. Füge ihn zuerst unter „Verzeichnisse verwalten“ hinzu.";
 "source_file_scan_folder" = "Diesen Ordner scannen";
 "source_file_path" = "Pfad";
@@ -8613,6 +8661,13 @@
 "player_lyrics_syllable_glow_description" = "Zeigt im Dunkelmodus einen sanften Schein um das gerade gesungene Wort. Der Wort-für-Wort-Verlauf bleibt auch deaktiviert erhalten.";
 "player_lyrics_syllable_wave" = "Wortweise Welle";
 "player_lyrics_syllable_wave_description" = "Jedes Wort hebt sich beim Singen leicht an und sinkt wieder zurück – wie eine Welle, die über die Zeile läuft –, statt angehoben zu bleiben. Nur für wortweise synchronisierte Liedtexte; ruht bei „Bewegung reduzieren“ und im Stromsparmodus.";
+"tv_lyrics_syllable_wave_description" = "Jedes Wort hebt sich beim Singen leicht an und sinkt wieder zurück – wie eine Welle, die über die Zeile läuft –, statt angehoben zu bleiben. Nur für wortweise synchronisierte Liedtexte; ruht bei „Bewegung reduzieren“.";
+"player_lyrics_wave_feel" = "Wellenbewegung";
+"player_lyrics_wave_feel_lively" = "Lebhaft";
+"player_lyrics_wave_feel_gentle" = "Sanft";
+"player_lyrics_wave_feel_description" = "Lebhaft: Jedes Wort springt beim Singen kurz hoch. Sanft: Die Wörter heben sich etwas früher und sinken langsam zurück, sodass eine weiche Welle entsteht.";
+"player_lyrics_line_spacing" = "Zeilenabstand der Liedtexte";
+"player_lyrics_line_spacing_description" = "Der Abstand zwischen einer Liedtextzeile und der nächsten.";
 "player_header_button_style_title" = "Stil der Kopftasten";
 "player_header_button_style_footer" = "Ändert das Aussehen der Favoriten- und Menütasten neben dem Titel, ohne die Tippfläche zu verkleinern.";
 "player_header_button_style_plain" = "Schlicht";
@@ -8621,6 +8676,7 @@
 "player_progress_opacity" = "Deckkraft der Fortschrittsleiste";
 "player_volume_opacity" = "Deckkraft des Lautstärkereglers";
 "player_airplay_bluetooth_glyph_title" = "Bluetooth-Gerätesymbol";
+"player_airplay_output_glyph_title" = "AirPlay-Gerätesymbol";
 "player_airplay_bluetooth_glyph_footer" = "Automatisch unterscheidet gängige In-Ears, Kopfhörer und Lautsprecher anhand des Namens, oder wähle ein Standardsymbol für generische Bluetooth-Geräte.";
 "player_airplay_bluetooth_glyph_auto" = "Automatisch";
 "player_airplay_bluetooth_glyph_earbuds" = "Ohrhörer";
@@ -8644,6 +8700,12 @@
 "player_audio_info_detail_hidden" = "Keine";
 "player_audio_info_show_equalizer" = "Equalizer-Info anzeigen";
 "player_audio_info_show_equalizer_footer" = "Zeigt das aktive Equalizer-Preset unter der Fortschrittsleiste an, wenn der EQ aktiv und nicht umgangen ist.";
+"audio_quality_badge_title" = "Qualitätsplakette";
+"audio_quality_badge_words" = "Text";
+"audio_quality_badge_symbol_words" = "Symbol und Text";
+"audio_quality_badge_symbol" = "Nur Symbol";
+"audio_quality_badge_mac_help" = "Kennzeichnet Verlustfrei, Hi-Res, DSD und Dolby Atmos im Player über dem Titel.";
+"audio_quality_badge_tv_help" = "Zeigt die Qualitätsplakette im Player als Text, als Symbol oder beides.";
 "now_playing_audio_eq_bypassed" = "%@ (Im Hi-Fi-Direktmodus umgangen)";
 
 "source_address_reading_fnconnect_gateway %@" = "FN Connect-Gateway (%@)";
@@ -8681,6 +8743,9 @@
 "song_radio_building" = "Song-Radio wird erstellt…";
 "song_radio_started_format" = "Song-Radio gestartet · %d Titel als Nächstes";
 "song_radio_no_matches" = "Keine weiteren ähnlichen Titel gefunden";
+"song_radio_waiting_server" = "Dein Server sucht ähnliche Titel…";
+"song_radio_server_no_answer" = "Dein Server hat nicht rechtzeitig geantwortet. Versuche es gleich noch einmal.";
+"song_radio_cancel" = "Titelradio abbrechen";
 "song_radio_source" = "Quelle für Titelradio";
 "song_radio_source_automatic" = "Automatisch";
 "song_radio_source_server_only" = "Nur Server";
@@ -8738,6 +8803,19 @@
 "varispeed_preset_nightcore" = "Nightcore";
 "varispeed_reset" = "Varispeed zurücksetzen";
 "varispeed_semitone_unit" = "HT";
+"song_speed_pitch_only_this_song" = "Nur für diesen Song";
+"song_speed_pitch_only_this_song_note" = "Wenn aktiviert, gelten Tempo und Tonart hier nur für diesen Song. Andere Songs behalten ihre bisherigen Werte.";
+"song_speed_pitch_only_this_song_menu_note" = "Andere Songs behalten Tempo und Tonart";
+"song_speed_pitch_badge" = "Dieser Song";
+"song_speed_pitch_transition_note" = "Unterscheiden sich zwei aufeinanderfolgende Songs in Tempo oder Tonart, wechseln sie ohne Überblenden und mit einer kurzen Pause.";
+"song_speed_pitch_unavailable_casting" = "Beim Übertragen gibt das andere Gerät den Ton aus, daher wirken Tempo und Tonart nicht. Die eigenen Werte dieses Songs bleiben für die Wiedergabe auf diesem Gerät erhalten.";
+"song_speed_pitch_unavailable_high_fidelity" = "Die Hi-Fi-Direktausgabe leitet den Ton unverändert an das Ausgabegerät, daher wirken Tempo und Tonart nicht. Wechsle zur Effektausgabe, um sie zu nutzen.";
+"song_speed_pitch_use_general" = "Allgemeine Einstellung verwenden";
+"song_speed_pitch_settings_note" = "Der aktuelle Song hat ein eigenes Tempo und eine eigene Tonart. Änderungen hier wirken sich nicht auf ihn aus.";
+"song_speed_pitch_list" = "Songs mit eigenem Tempo";
+"song_speed_pitch_list_footer" = "Diese Songs laufen mit eigenem Tempo und eigener Tonart statt mit der allgemeinen Einstellung. Aktiviere „Nur für diesen Song“ im Player, um einen hinzuzufügen.";
+"song_speed_pitch_list_empty" = "Noch keine. Aktiviere während der Wiedergabe bei Geschwindigkeit oder Tonart „Nur für diesen Song“, dann erscheint der Song hier.";
+"song_speed_pitch_list_limit_format" = "Bis zu %lld Songs werden gemerkt, danach fallen die ältesten zuerst weg. Wird über iCloud mit deinen anderen Geräten synchronisiert.";
 "music_haptics_title" = "Musik-Haptik";
 "music_haptics_enabled" = "Musik-Haptik aktivieren";
 "music_haptics_off" = "Aus";
@@ -9352,4 +9430,13 @@
 "playlist_page_continue_eyebrow" = "Weiterhören";
 "playlist_page_album_count_format" = "Aus %lld Alben";
 "playlist_page_in_progress" = "Angefangene Playlists";
+"playlist_page_liked_section" = "Favoriten";
+"playlist_card_style" = "Kartenstil";
+"playlist_card_style_sleeve" = "Plattenhülle";
+"playlist_card_style_disc" = "CD";
+"playlist_card_style_mosaic" = "Cover-Collage";
 "playlist_page_progress_format" = "Titel %1$lld von %2$lld";
+
+"settings_precondition_enable_audio_cache" = "Aktiviere den Wiedergabe-Cache, um diese Einstellung anzupassen.";
+"settings_precondition_default_home_layout" = "Wechsle das Startseiten-Layout zu „Standard-Startseite“, um diese Einstellung anzupassen.";
+"recently_deleted_delete_item_confirm_format" = "„%@“ dauerhaft löschen? Dies kann nicht rückgängig gemacht werden.";

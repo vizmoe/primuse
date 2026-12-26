@@ -26,6 +26,9 @@ struct BaiduPanStreamResolverTests {
         // Simulate CFNetwork stripping User-Agent and Referer on cross-origin redirect.
         var strippedCFNetworkRequest = URLRequest(url: cdnURL)
         strippedCFNetworkRequest.setValue("PrimuseTV/1.0 CFNetwork/3826.500", forHTTPHeaderField: "User-Agent")
+        // 自定义的头系统照样带过去;经 FN Connect 打开的源会有网关的访问码。
+        let accessCode = FnMusicAPIProtocol.accessCodeHeaders("4321")
+        for (name, value) in accessCode { strippedCFNetworkRequest.setValue(value, forHTTPHeaderField: name) }
 
         let redirected = try #require(
             BaiduPanStreamResolver.redirectedRequest(
@@ -40,6 +43,8 @@ struct BaiduPanStreamResolverTests {
         #expect(redirected.value(forHTTPHeaderField: "Range") == "bytes=0-1023")
         #expect(redirected.value(forHTTPHeaderField: "Authorization") == nil)
         #expect(redirected.value(forHTTPHeaderField: "Cookie") == nil)
+        #expect(!accessCode.isEmpty)
+        for name in accessCode.keys { #expect(redirected.value(forHTTPHeaderField: name) == nil) }
     }
 
     @Test("Multi-hop Baidu dispatcher 302 redirect preserves User-Agent and Referer until CDN target")
@@ -204,6 +209,43 @@ struct BaiduPanStreamResolverTests {
             if mode == "dlink" { #expect(box.joined.contains("empty dlink")) }
             if mode == "location" { #expect(box.joined.contains("Location")) }
         }
+    }
+
+    @Test("A file replaced under the same name is found again although the folder's listing was kept")
+    func aReplacedFileIsListedAgain() async throws {
+        final class Server: @unchecked Sendable {
+            private let lock = NSLock()
+            private var id = 101, lists = 0
+            func replace() { lock.withLock { id = 202 } }
+            func list() -> Int { lock.withLock { lists += 1; return id } }
+            var current: Int { lock.withLock { id } }
+            var listCalls: Int { lock.withLock { lists } }
+        }
+        let server = Server()
+        let fixtureID = UUID().uuidString
+        BaiduRedirectTestProtocol.register(id: fixtureID) { request in
+            let url = request.url!
+            if request.httpMethod == "HEAD" { return (302, ["Location": "https://cdn.baidupcs.com\(url.path)"], Data()) }
+            if url.path.contains("multimedia") {
+                let asked = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "fsids" }?.value
+                guard asked == "[\(server.current)]" else { return (200, [:], Data(#"{"errno":0,"list":[]}"#.utf8)) }
+                return (200, [:], Data(#"{"errno":0,"list":[{"dlink":"https://d.pcs.baidu.com/file/\#(server.current)"}]}"#.utf8))
+            }
+            return (200, [:], Data(#"{"errno":0,"list":[{"server_filename":"01.flac","fs_id":\#(server.list())}]}"#.utf8))
+        }
+        defer { BaiduRedirectTestProtocol.unregister(id: fixtureID) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [BaiduRedirectTestProtocol.self]
+        config.httpAdditionalHeaders = ["X-Baidu-Fixture": fixtureID]
+        let source = MusicSource(id: UUID().uuidString, name: "Baidu", type: .baiduPan)
+        let resolver = BaiduPanStreamResolver(session: URLSession(configuration: config), quotaRegistry: RequestQuotaRegistry())
+        let song = Song(id: "01", title: "01", fileFormat: .flac, filePath: "/Album/01.flac", sourceID: source.id)
+        let first = try await resolver.resolve(for: song, source: source, credential: SourceCredential(token: "tok"))
+        #expect(first.url.path == "/file/101")
+        server.replace()
+        let second = try await resolver.resolve(for: song, source: source, credential: SourceCredential(token: "tok"))
+        #expect(second.url.path == "/file/202")
+        #expect(server.listCalls == 2)
     }
 
     @Test("Sibling audio and cover.jpg reuse cached directory listing and refresh once on cache miss")

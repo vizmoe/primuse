@@ -204,7 +204,7 @@ private final class MetadataBackfillWorkerWaitLatch {
 @MainActor
 @Observable
 final class MetadataBackfillService {
-    @ObservationIgnored private let artworkStore: MetadataAssetStore
+    @ObservationIgnored let artworkStore: MetadataAssetStore
 
     /// Persisted IDs whose bytes were read successfully but the expected
     /// metadata parser still produced no usable details.
@@ -224,14 +224,14 @@ final class MetadataBackfillService {
     /// 这次启动里发现不认 Range 的源(回 200 整个文件、或者连接器直说服务器忽略了 Range)。
     /// 之后它的歌只读首段, 尾部和离开头 16 MB 以外的读取不再发请求。不落盘: 服务器或代理的
     /// 配置会变, 下次启动再撞一次也只是一个不读响应体的请求; 已经记成「读不全」的行本来就不再自动重读。
-    @ObservationIgnored private var rangeIgnoringSourceIDs: Set<String> = []
+    @ObservationIgnored private(set) var rangeIgnoringSourceIDs: Set<String> = []
 
     /// Songs that parsed fine (have a usable duration) but yielded no
     /// extractable embedded artwork. Kept SEPARATE from `failedSongIDs`:
     /// a missing cover must not mark a song permanently failed (that dropped
     /// its duration update at flush and stuck it bare). These songs stay
     /// playable & recoverable; we only stop re-fetching them *for artwork*.
-    @ObservationIgnored private var artworkGivenUpIDs: MetadataBackfillFlagSet
+    @ObservationIgnored private(set) var artworkGivenUpIDs: MetadataBackfillFlagSet
 
     /// Songs whose embedded title has been checked under the metadata-title
     /// policy. Older builds intentionally kept the filename even after parsing
@@ -272,7 +272,7 @@ final class MetadataBackfillService {
     /// 用上别的设备读好标签的歌,封面按那台设备给的内容哈希分组:一组只让代表去读
     /// 文件,其余的先记进 `artworkGivenUpIDs` 等着,代表读到封面后全组指到同一份内容。
     @ObservationIgnored private var peerCoverGroups: [String: PeerCoverGroup] = [:]
-    @ObservationIgnored private var peerCoverKeyBySongID: [String: String] = [:]
+    @ObservationIgnored private(set) var peerCoverKeyBySongID: [String: String] = [:]
     /// 那台设备有内嵌歌词、本机没有缓存的歌。不为它们单独排队,播放时读一次文件。
     @ObservationIgnored private var peerLyricsPendingIDs: MetadataBackfillFlagSet
     /// 内嵌封面等露面时读一次首段的歌(见 `DeferredEmbeddedArtworkState.awaitingDisplay`)。
@@ -287,7 +287,9 @@ final class MetadataBackfillService {
     @ObservationIgnored private var deferredFLACPictureHeaders: [String: Int] = [:]
     /// 这次启动里露面读取已经读过的歌(不论结果), 滑来滑去不再读。
     @ObservationIgnored private var displayArtworkAttemptedIDs: Set<String> = []
-    @ObservationIgnored private var displayArtworkReadingIDs: Set<String> = []
+    @ObservationIgnored var displayArtworkReadingIDs: Set<String> = []
+    /// 封面文件不在本机了的歌,露面时把封面找回来(见 `recoverMissingCover`)。
+    @ObservationIgnored let missingCovers = MissingCoverRecovery()
     /// 正在放、封面等播放缓存写完的歌。缓存文件一变就看一眼, 整首到了就从里面取封面。
     @ObservationIgnored private var artworkAwaitingCacheIDs: Set<String> = []
     @ObservationIgnored private var playbackCacheArtworkObserver: NSObjectProtocol?
@@ -380,7 +382,7 @@ final class MetadataBackfillService {
     @ObservationIgnored private var cellularPromptDismissedThisSession = false
 
     let library: MusicLibrary
-    private let sourceManager: SourceManager
+    let sourceManager: SourceManager
     /// 到点的发布遇上用户在滑动时往后压, 见 `LibraryPublishTimingPolicy`。
     private let scrollActivityMonitor: UserScrollActivityMonitor
     let backfillableSourceIDs: () -> Set<String>
@@ -402,7 +404,7 @@ final class MetadataBackfillService {
     /// 集合的区别在于它跨平台、也不参与 CPU/网络预算: 那两个各自按平台裁剪过,
     /// iOS 上的文件夹书签源两边都不在, 用它们判断「能不能白读一次完整文件」
     /// 会漏掉整整一类本地源。
-    private let directFileSourceIDs: () -> Set<String>
+    let directFileSourceIDs: () -> Set<String>
     let manuallyReadableSourceIDs: () -> Set<String>
     var catalogProvidesOriginalMedia: (String) -> Bool = { _ in false }
     /// 标签读取走 URLSession 每主机连接池的源。只有一轮里的源全在这个集合里,
@@ -456,7 +458,7 @@ final class MetadataBackfillService {
     private(set) var activeSourceIDs: Set<String> = []
     // crash-pattern: allow song-id-collection-property bounded by active manual tag reread chunk (userTagRereadChunkSize = 48)
     private(set) var manuallyReadingSongIDs: Set<String> = []
-    private(set) var batchRereadingSourceIDs: Set<String> = []
+    var batchRereadingSourceIDs: Set<String> = []
     // crash-pattern: allow song-id-collection-property bounded by concurrent worker slots (executionLimits.workerCount)
     @ObservationIgnored private var activeReadSongIDs: Set<String> = []
 
@@ -496,17 +498,32 @@ final class MetadataBackfillService {
     @ObservationIgnored private var workerWaitLatches: [MetadataBackfillWorkerWaitLatch] = []
     @ObservationIgnored private(set) var executionMode: MetadataBackfillExecutionMode = .standard
     @ObservationIgnored private var activeScheduler: MetadataReadScheduler<Song, BackfillOutcome>?
-    @ObservationIgnored private var batchSchedulers: [String: MetadataReadScheduler<String, MetadataTagRereadBatch.Outcome>] = [:]
-    /// 标签读取状态页对筛选结果发起的批量重读, 按音乐源各一批。页面只看这里的进度,
-    /// 离开页面、切到别的标签页、关掉弹出页都不影响读取; 见 `MetadataTagRereadQueue`。
-    private(set) var userTagRereads: [String: MetadataTagRereadQueue] = [:]
+    @ObservationIgnored var batchSchedulers: [String: MetadataReadScheduler<String, MetadataTagRereadBatch.Outcome>] = [:]
+    /// 用户点的批量重读, 按音乐源各一批(见 `MetadataBackfillService+TagRereads`)。页面经 `userTagReread(forSource:)`
+    /// 看进度, 离开页面、切到别的标签页、关掉弹出页都不影响读取。
+    @ObservationIgnored var userTagRereads: [String: MetadataTagRereadQueue] = [:]
+    /// 页面跟着它重画: 阶段变了立刻变, 只是又读完一首时至多半秒一次。
+    var userTagRereadRevision = 0
+    @ObservationIgnored var userTagRereadPublishedAt: TimeInterval = 0
     /// 每个源当前那一趟的任务。暂停 / 取消只取消它、不摘掉, 接着读的新任务先等它收尾。
-    @ObservationIgnored private var userTagRereadTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var userTagRereadGenerations: [String: Int] = [:]
-    /// 状态页那一批此刻占着(`batchRereadingSourceIDs` 里由它放进去)的源。
-    @ObservationIgnored private var userTagRereadHolderSourceIDs: Set<String> = []
-    /// 整批接口(文件夹重读、恢复文件标签)在等状态页那一批让出这个源的个数。
-    @ObservationIgnored private var tagRereadYieldRequests: [String: Int] = [:]
+    @ObservationIgnored var userTagRereadTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var userTagRereadGenerations: [String: Int] = [:]
+    /// 用户点的那一批此刻占着(`batchRereadingSourceIDs` 里由它放进去)的源。
+    @ObservationIgnored var userTagRereadHolderSourceIDs: Set<String> = []
+    /// 整批接口(文件夹扫描里的重读、恢复文件标签)在等用户点的那一批让出这个源的个数。
+    @ObservationIgnored var tagRereadYieldRequests: [String: Int] = [:]
+    @ObservationIgnored var tagRereadFeeds: [String: TagRereadFeed] = [:]
+    /// 大名单的重读和自动补读怎么分读取位。
+    @ObservationIgnored var tagRereadSlots = TagRereadSlotShare()
+    @ObservationIgnored var tagRereadRows: [String: TagRereadRows] = [:]
+    /// 停着等的那几批各在等什么。
+    var tagRereadHolds: [String: TagRereadHold] = [:]
+    @ObservationIgnored let tagRereadJournal: TagRereadJournal
+    @ObservationIgnored var hasRestoredTagRereads = false
+    /// 一张专辑、一个文件夹或整个源读完了(状态页交来的批由那一页自己说)。
+    @ObservationIgnored var tagRereadFinishedHandler: ((_ sourceID: String, _ batch: MetadataTagRereadQueue) -> Void)?
+    /// 测试替换: 「仅在 Wi-Fi 下」此刻拦不拦。
+    @ObservationIgnored var tagRereadNetworkIsBlocked: (@MainActor () -> Bool)?
     @ObservationIgnored nonisolated(unsafe) private var configurationObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var playbackIsActive: () -> Bool
     /// Playback is starting or resuming a song from this source and is still
@@ -541,10 +558,10 @@ final class MetadataBackfillService {
     // crash-pattern: allow song-id-collection-property exact ID mirror of bounded pendingFlush batch
     @ObservationIgnored private var pendingFlushSongIDs: Set<String> = []
     /// 资料库发布的 CPU 不属于"这一首标签有多贵"——见 MetadataReadCPUSamplePolicy。
-    @ObservationIgnored private var libraryPublishGeneration: UInt64 = 0
+    @ObservationIgnored var libraryPublishGeneration: UInt64 = 0
     /// 用深度而不是布尔: 发布中间有 await, 期间到达的完成回调可能再进来一次,
     /// 布尔会被内层提前清掉, 把外层那次发布的代价重新算进读取成本。
-    @ObservationIgnored private var libraryPublishDepth = 0
+    @ObservationIgnored var libraryPublishDepth = 0
 
     /// Session-scoped explicit user intent. Scene transitions may suspend the
     /// worker, but returning active resumes this source until its normal queue
@@ -593,10 +610,10 @@ final class MetadataBackfillService {
     @ObservationIgnored private var continuedProcessingSession: (any MetadataBackgroundContinuation)?
     @ObservationIgnored private var systemProcessingSessions: Set<UUID> = []
     @ObservationIgnored private var backgroundExecutionExpired = false
-    /// 状态页那批重读退到后台时, 把手上在读的几首读完用的后台时间。和上面回填自己的
+    /// 用户点的重读退到后台时, 把手上在读的几首读完、写进曲库用的后台时间。和上面回填自己的
     /// 断言分开: 两边各自开始、各自交还, 谁到期都不连累另一边。
-    @ObservationIgnored private var tagRereadBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
-    @ObservationIgnored private var tagRereadBackgroundGeneration: UUID?
+    @ObservationIgnored var tagRereadBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored var tagRereadBackgroundGeneration: UUID?
     #endif
 
     init(
@@ -651,6 +668,7 @@ final class MetadataBackfillService {
         self.sourceRetryCountsURL = directory.appendingPathComponent("backfill-source-retry-counts.json")
         self.queueStateURL = directory.appendingPathComponent("backfill-queue-state.json")
         self.peerSeedStateURL = directory.appendingPathComponent("backfill-peer-seeds.json")
+        self.tagRereadJournal = TagRereadJournal(directory: directory.appendingPathComponent("tag-rereads", isDirectory: true))
         // 账存在哪:曲库带目录、而且旧 JSON 已经迁走(或者从来没有)时在目录;否则照旧在内存。
         let legacyFilesExist = [
             failedURL, incompleteURL, sourceIssueURL, artworkGivenUpURL, titleCheckedURL, albumArtistCheckedURL,
@@ -690,6 +708,7 @@ final class MetadataBackfillService {
             queueNeedsRefresh = state.needsRefresh
                 || (defaults.object(forKey: Self.queueDirtyDefaultsKey) as? Bool ?? true)
                 || state.reconciledGeneration != queueMutationGeneration
+                || state.program != RemainingRowsTracking.program // 换了程序,判法可能变了:记着的「一首不剩」不作数
             cachedRemainingCount = state.remainingCount
             cachedFailedCount = state.failedCount
             cachedDeferredRetryCount = state.deferredRetryCount
@@ -821,6 +840,8 @@ final class MetadataBackfillService {
     @ObservationIgnored private var detailsStatusUseClock: UInt64 = 0
 
     @ObservationIgnored private var completedRemainingCounts: (RemainingCountsState, RemainingCountsComputation)?
+    /// 还有事的是哪几行(见 `RemainingRowsTracking`):数剩余、选批只读它们。
+    @ObservationIgnored var remainingRows = RemainingRowsTracking()
     @ObservationIgnored private var pendingRemainingCounts: (RemainingCountsState, Task<RemainingCountsComputation, Never>)?
     @ObservationIgnored private(set) var remainingCountsComputationCount = 0
     /// 其中在主 actor 上同步算的次数(`refreshRemainingCounts`)。起补读的路上不许走到它,测试据此核对。
@@ -884,10 +905,6 @@ extension MetadataBackfillService {
     private static let mergedLyricsRepairDoneKey = "primuse.lyrics.mergedSYLTRepair.v1"
     private static let mergedLyricsRepairAttemptsKey = "primuse.lyrics.mergedSYLTRepair.attempts"
 
-    /// 分段读: 每段交给调度器的首数有上限。新并进来的歌下一段就能读到, 要借用这个源的
-    /// 文件夹重读或「恢复文件标签」最多等一段。
-    private static let userTagRereadChunkSize = 48
-
     // MARK: - Worker
 
     /// Flush cadence, batch size and worker count all come from
@@ -896,7 +913,7 @@ extension MetadataBackfillService {
     /// Hard cap for a single song's metadata backfill. Some SMB/NAS stacks can
     /// leave a READ or AVFoundation metadata load suspended indefinitely for a
     /// damaged or locked file. Let that file go and keep the queue moving.
-    private static let perSongTimeout: TimeInterval = 45
+    static let perSongTimeout: TimeInterval = 45
     /// A manual reread may materialize and probe one complete file after the
     /// bounded ranges prove insufficient.
     private static let explicitRereadTimeout: TimeInterval = 180
@@ -976,6 +993,7 @@ extension MetadataBackfillService {
         let remainingCountBySourceID: [String: Int]
         let deferredRetryCountBySourceID: [String: Int]
         let statusCountBySourceID: [String: Int]
+        var program: String? // 哪个程序对的账,见 `RemainingRowsTracking.program`
     }
     private struct PlaybackTagReadIdentity: Hashable, Sendable {
         let songID: String
@@ -1002,33 +1020,70 @@ extension MetadataBackfillService {
         .init(publishGeneration: libraryPublishGeneration, publishInFlight: libraryPublishDepth > 0)
     }
 
-    private var executionLimits: MetadataBackfillExecutionLimits {
-        let budget = MetadataBackfillExecutionPolicy.limits(
+    /// 自动补读自己的预算, 没算用户点的重读占着的。
+    var automaticReadingBudget: MetadataBackfillExecutionLimits {
+        MetadataBackfillExecutionPolicy.limits(
             for: executionMode,
             preference: readingMode,
             environment: readingEnvironment(),
             continuedProcessing: hasContinuedProcessingTime,
             recentProcessingDuration: recentProcessingDuration
         )
+    }
+
+    /// 用户点的重读在这个音乐源上自己的预算, 没算别人占着的。
+    func tagRereadBudget(sourceID: String) -> MetadataBackfillExecutionLimits {
+        MetadataBackfillExecutionPolicy.limits(
+            for: .userInitiated,
+            preference: readingMode,
+            environment: readingEnvironment(sourceID: sourceID),
+            recentProcessingDuration: recentProcessingDuration
+        )
+    }
+
+    var executionLimits: MetadataBackfillExecutionLimits {
+        let budget = automaticReadingBudget
         // Explicit batches temporarily own the shared budget. In-flight
         // automatic reads drain normally before those slots become available.
         // Hand-off in the other direction: while a batch is registered but
         // cannot run (app not active), its already-dispatched reads are still
         // in flight, so the automatic queue only takes the slots they leave
         // free instead of the full budget.
-        let manualInFlight = batchSchedulers.values.reduce(0) { $0 + $1.inFlightCount }
-        let automaticWorkerCount = Self.automaticWorkerCount(
-            budgetWorkerCount: budget.workerCount,
-            hasRegisteredManualBatch: !batchSchedulers.isEmpty,
-            applicationIsActive: Self.applicationIsActive,
-            manualInFlightCount: manualInFlight
-        )
+        // 读大名单的重读不独占: 自动补读分到一个, 轮没轮到它见 `automaticLimitsNow`。
+        let automaticWorkerCount = Self.applicationIsActive && sharesReadingSlotsWithTagRereads
+            ? min(1, budget.workerCount)
+            : Self.automaticWorkerCount(
+                budgetWorkerCount: budget.workerCount,
+                hasRegisteredManualBatch: !batchSchedulers.isEmpty,
+                applicationIsActive: Self.applicationIsActive,
+                manualInFlightCount: batchSchedulers.values.reduce(0) { $0 + $1.inFlightCount }
+            )
         return budget.withWorkerCount(
             MetadataBackfillSceneTransitionPolicy.workerCount(
                 base: automaticWorkerCount,
                 isPaused: isSceneTransitionPaused
             )
         )
+    }
+
+    /// 自动补读此刻能不能再排一首: 和读大名单的重读分着用时, 看轮到谁、还空着几个。
+    private var automaticLimitsNow: MetadataBackfillExecutionLimits {
+        let limits = executionLimits
+        guard limits.workerCount > 0, Self.applicationIsActive, sharesReadingSlotsWithTagRereads else { return limits }
+        let rereadsInFlight = batchSchedulers.values.reduce(0) { $0 + $1.inFlightCount }
+        return limits.withWorkerCount(
+            tagRereadSlots.automaticWorkers(slots: sharedReadingSlots, rereadsInFlight: rereadsInFlight)
+        )
+    }
+
+    /// 自动补读手上有一批在读。占着几个读取位另说。
+    var isReadingAutomatically: Bool { activeScheduler != nil }
+    var automaticReadsInFlight: Int { activeScheduler?.inFlightCount ?? 0 }
+
+    /// 读取位空了、轮到的换了一边: 各边都再看一眼自己能不能排。
+    func wakeReaders() {
+        activeScheduler?.configurationChanged()
+        for scheduler in batchSchedulers.values { scheduler.configurationChanged() }
     }
 
     /// A registered manual/explicit reread batch owns the shared worker budget
@@ -1112,8 +1167,8 @@ extension MetadataBackfillService {
             if !library.isUsable { library.onUsable { [weak self] in Task { await self?.clearEvictedArtworkReferences(refs) } } }
             return
         }
-        let ids = await replaceMatchingSongsInCatalog(using: stream) { song in
-            guard let ref = song.coverArtFileName, !ref.isEmpty, refs.contains(ref) else { return nil }
+        let ids = await replaceMatchingSongsInCatalog(using: stream) { [chosen = missingCovers.songsWithChosenCovers()] song in
+            guard let ref = song.coverArtFileName, !ref.isEmpty, refs.contains(ref), StoredArtworkOrigin.resolve(ref) != nil || !chosen.contains(song.id) else { return nil }
             var copy = song
             copy.coverArtFileName = nil
             return copy
@@ -1189,8 +1244,7 @@ extension MetadataBackfillService {
             }
         }
         readingConfigurationRevision += 1
-        activeScheduler?.configurationChanged()
-        for scheduler in batchSchedulers.values { scheduler.configurationChanged() }
+        wakeReaders()
         // 从暂停切回读取档位要真的重新开工; 只通知调度器不够, 暂停期间根本
         // 没有 worker 在跑。放在通知之后, 这样新 worker 看到的已经是新预算。
         if resumesFromPause { start() }
@@ -1201,10 +1255,7 @@ extension MetadataBackfillService {
         // React immediately to expensive parsing and recover gradually after
         // cheap reads; a single easy file cannot erase a heavy recent sample.
         recentProcessingDuration = max(duration, recentProcessingDuration * 0.8 + duration * 0.2)
-        if readingEnvironment().thermalState == .serious {
-            activeScheduler?.configurationChanged()
-            for scheduler in batchSchedulers.values { scheduler.configurationChanged() }
-        }
+        if readingEnvironment().thermalState == .serious { wakeReaders() }
     }
 
     private func recordReadCompletion(sourceID: String) {
@@ -1867,7 +1918,8 @@ extension MetadataBackfillService {
         let readable = backfillableSourceIDs().intersection(manuallyReadableSourceIDs())
         guard !readable.isEmpty, let stream = makeCatalogSongStream(extraSourceIDs: readable) else { return nil }
         return ArtworkFilterInput(stream: stream, store: maintenance, readable: readable,
-                                  peerCovers: peerCoverKeyBySongID, workReasons: makeRowWorkReasons())
+                                  peerCovers: peerCoverKeyBySongID, workReasons: makeRowWorkReasons(),
+                                  rows: unfinishedRows(ofSources: readable, in: stream.catalog, pending: stream.pending))
     }
 
     static func observeReadingConfigurationChanges(
@@ -2340,20 +2392,22 @@ extension MetadataBackfillService {
         sourceRecoveryQueue.enqueue(sourceID: sourceID) { [weak self] in
             guard let self else { return }
             while !self.automaticWorkIsAllowed() {
-                try await Task.sleep(for: .milliseconds(250))
+                try await Task.sleep(for: AppBackgroundFlag.pollInterval)
             }
             await self.recoverBackfillAfterScan(sourceID: sourceID)
         }
     }
 
     private func recoverBackfillAfterScan(sourceID: String) async {
-        guard let stream = makeCatalogSongStream(extraSourceIDs: [sourceID]) else { return }
+        guard let stream = makeCatalogSongStream(extraSourceIDs: [sourceID], skipsExcluded: true) else { return }
         let reasons = makeRowWorkReasons()
         let store = maintenance
         let excludedFlags: MetadataBackfillMaintenanceFlags = [.failed, .sourceIssue, .sessionStallParked]
+        // 什么都没变的扫描也走到这里:只看还有事的那几行,不把整个源再读一遍。
+        let rows = unfinishedRows(ofSources: [sourceID], in: stream.catalog, pending: stream.pending)
         let worker = Task.detached(priority: .utility) {
             var ids: Set<String> = []
-            try? stream.forEachSongWithMaintenance(scope: .source(sourceID), store: store) { song, row in
+            try? stream.forEachSongWithMaintenance(scope: .source(sourceID), store: store, plan: rows.plan()) { song, row in
                 if row.flags.isDisjoint(with: excludedFlags), !reasons(song, row).isEmpty {
                     ids.insert(song.id)
                 }
@@ -2503,6 +2557,7 @@ extension MetadataBackfillService {
             resumeReadingAfterSourceRemoval()
         }
         automaticForegroundSourceIDs.subtract(sourceIDs)
+        dropUserTagRereads(forSourceIDs: sourceIDs)
 
         if let activeSourceID = userInitiatedSourceID,
            sourceIDs.contains(activeSourceID) {
@@ -2729,8 +2784,7 @@ extension MetadataBackfillService {
     private func pauseForSceneTransition() {
         guard !isSceneTransitionPaused else { return }
         isSceneTransitionPaused = true
-        activeScheduler?.configurationChanged()
-        for other in batchSchedulers.values { other.configurationChanged() }
+        wakeReaders()
         plog("📥 Backfill: paused for scene transition (gen=\(workerGeneration))")
     }
 
@@ -2739,8 +2793,7 @@ extension MetadataBackfillService {
     private func resumeAfterSceneTransition() {
         guard isSceneTransitionPaused else { return }
         isSceneTransitionPaused = false
-        activeScheduler?.configurationChanged()
-        for other in batchSchedulers.values { other.configurationChanged() }
+        wakeReaders()
         plog("📥 Backfill: resumed after scene transition (gen=\(workerGeneration))")
     }
 
@@ -2982,7 +3035,7 @@ extension MetadataBackfillService {
                 sourceID: song.sourceID,
                 sourceRetryCounts: sourceTransientFailureCounts
             )
-            || library.disabledSourceIDs.contains(song.sourceID)
+            || !library.isVisibleOutsideTheModel(song)
             || (isWaitingForWiFi && needsBackfill(song, row))
         let confirmedFailure = row.flags.contains(.failed)
         let incomplete = row.flags.contains(.incomplete)
@@ -3064,33 +3117,13 @@ extension MetadataBackfillService {
         var input = makeRemainingCountsInput()
         input.sourceIDs = [sourceID]
         input.displaySourceID = sourceID
+        input.tracking = nil
         return input
     }
 
     /// 本次启动对过账了(状态页第一次打开时据此决定要不要先强制对一次账)。
     func hasStatusDisplaySnapshot(forSource sourceID: String) -> Bool {
         completedRemainingCounts != nil && backfillableSourceIDs().contains(sourceID)
-    }
-
-    struct RemainingCountsInput: Sendable {
-        var sourceIDs: Set<String>
-        let bareOnlySourceIDs: Set<String>
-        let containerCodecOnlySourceIDs: Set<String>
-        // crash-pattern: allow library-array-property populated only by bounded status-page batch (<= LibraryScale.maxMaterializedRows) or test fixtures; live whole-library counts pass [] and stream catalog
-        let songs: [Song]
-        let disabledSourceIDs: Set<String>
-        /// 逐首的账按块从这里取(`.memory` 下是那几套集合,`.catalog` 下是目录)。
-        let maintenance: MetadataBackfillMaintenanceStore
-        let sourceTransientFailureCounts: [String: Int]
-        let isWaitingForWiFi: Bool
-        /// 有声内容只是缺时长、缺内嵌信息时不进标签检查(`MetadataBackfillItemStatePolicy.isListed`)。
-        // crash-pattern: allow song-id-collection-property bounded spoken-word/podcast episode ID subset maintained by MusicLibrary
-        let spokenWordSongIDs: Set<String>
-        /// 只为这个源收展示行(状态页);nil 时只算计数与展示行指纹。
-        var displaySourceID: String?
-        /// 目录可读时歌连同记账行从目录流式读(`forEachSongMaintenance`,叠上在途按 id 改动),不逐首点查。
-        var catalog: CatalogRemainingCountsSource?
-        var requiresCatalog = false
     }
 
     private struct RemainingCountsState: Equatable {
@@ -3126,25 +3159,7 @@ extension MetadataBackfillService {
         }
     }
 
-    struct RemainingCountsComputation: Sendable {
-        let remainingBySource: [String: Int]
-        let deferredBySource: [String: Int]
-        let statusBySource: [String: Int]
-        let summaries: [String: MetadataBackfillSourceSummary]
-        /// 只有 `displaySourceID` 那个源的展示行。
-        let displayItems: [MetadataBackfillStatusDisplayItem]
-        /// 在这趟(通常在后台执行器上的)遍历里顺带折出的展示行指纹。主 actor
-        /// 只比较这一个值, 不再对成千上万条带字符串的展示行做字典相等比较。
-        let displayItemsSignature: MetadataBackfillStatusSignature
-        let remainingTotal: Int
-        let deferredTotal: Int
-        let statusTotal: Int
-        let failedTotal: Int
-        /// 目录读到一半出错时这一份答不了,不落地、不套用。
-        var catalogUnanswered = false
-    }
-
-    private func makeRemainingCountsInput() -> RemainingCountsInput {
+    func makeRemainingCountsInput() -> RemainingCountsInput {
         RemainingCountsInput(
             sourceIDs: backfillableSourceIDs(),
             bareOnlySourceIDs: bareOnlySourceIDs(),
@@ -3157,7 +3172,8 @@ extension MetadataBackfillService {
             spokenWordSongIDs: library.spokenWordSongIDs,
             displaySourceID: nil,
             catalog: catalogRemainingCountsSource(),
-            requiresCatalog: true
+            requiresCatalog: true,
+            tracking: maintenance.usesCatalog ? remainingRows : nil
         )
     }
 
@@ -3181,11 +3197,12 @@ extension MetadataBackfillService {
         }
         remainingCountsComputationCount += 1
         mainActorRemainingCountsComputationCount += 1
-        let result = Self.computeRemainingCounts(input)
+        let result = Self.countRemainingRowsNow(input)
         guard !result.catalogUnanswered else {
             lastRemainingCountRefreshAt = .distantPast
             return
         }
+        remainingRows.adopt(result.tracking)
         completedRemainingCounts = (state, result)
         applyRemainingCounts(result)
     }
@@ -3220,12 +3237,14 @@ extension MetadataBackfillService {
                 task = pending.1
             } else {
                 remainingCountsComputationCount += 1
-                task = Task.detached(priority: .utility) { Self.computeRemainingCounts(input) }
+                let earlier = pendingRemainingCounts?.1
+                task = Task.detached(priority: .utility) { await Self.countRemainingRows(input, after: earlier) }
                 pendingRemainingCounts = (state, task)
             }
             computation = await task.value
             if pendingRemainingCounts?.0 == state { pendingRemainingCounts = nil }
             completedRemainingCounts = (state, computation)
+            if !computation.catalogUnanswered { remainingRows.adopt(computation.tracking) }
         }
         guard libraryAnswersForBackfill, !computation.catalogUnanswered else {
             lastRemainingCountRefreshAt = .distantPast
@@ -3265,7 +3284,13 @@ extension MetadataBackfillService {
             lastRemainingCountRefreshAt = .distantPast
             applyRemainingCounts(computation, precedesLibraryPublication: true)
         case .apply:
-            applyRemainingCounts(computation, precedesLibraryPublication: false)
+            // 数的途中账又改过,可能正好放开了一首:一首不剩就不作数,数字照发,队列留着脏的等下一次再数。
+            let mayHaveReopened = computation.remainingTotal == 0 && maintenance.revision != state.maintenanceRevision
+            applyRemainingCounts(computation, precedesLibraryPublication: mayHaveReopened)
+            if mayHaveReopened {
+                queueNeedsRefresh = true
+                lastRemainingCountRefreshAt = .distantPast
+            }
         }
         return RemainingCountLanding(applied: true, remainingInSnapshot: computation.remainingTotal)
     }
@@ -3397,11 +3422,10 @@ extension MetadataBackfillService {
             return true
         }
         var streamedFromCatalog = false
+        var tracking = input.tracking
         if let catalog = input.catalog {
             do {
-                try Self.streamRemainingCounts(
-                    from: catalog, sourceIDs: input.sourceIDs, maintenance: input.maintenance, visit: visit
-                )
+                try Self.streamRemainingCounts(from: catalog, input: input, tracking: &tracking, visit: visit)
                 streamedFromCatalog = true
             } catch {
                 // 读到一半出错:已经数进去的作废,整轮改数内存里的整库。
@@ -3425,7 +3449,8 @@ extension MetadataBackfillService {
             summaries: summaries, displayItems: displayItems, displayItemsSignature: displayItemsSignature,
             remainingTotal: total, deferredTotal: deferredTotal, statusTotal: statusTotal, failedTotal: failedTotal,
             // 歌曲模型不在内存里而目录没数成:答不了,不是「什么都不剩」(S7f)。
-            catalogUnanswered: input.requiresCatalog && !streamedFromCatalog
+            catalogUnanswered: input.requiresCatalog && !streamedFromCatalog,
+            tracking: tracking
         )
     }
 
@@ -3520,7 +3545,8 @@ extension MetadataBackfillService {
             statusCount: cachedStatusCount,
             remainingCountBySourceID: remainingCountBySourceID,
             deferredRetryCountBySourceID: deferredRetryCountBySourceID,
-            statusCountBySourceID: statusCountBySourceID
+            statusCountBySourceID: statusCountBySourceID,
+            program: RemainingRowsTracking.program
         )
         guard persistedQueueState != state else { return }
         persistedQueueState = state
@@ -3588,14 +3614,16 @@ extension MetadataBackfillService {
         startImmediately: Bool = true
     ) async -> Int {
         guard hasBlockedInspectionRows,
-              let stream = makeCatalogSongStream(extraSourceIDs: sourceID.map { [$0] } ?? []) else { return 0 }
+              let stream = makeCatalogSongStream(extraSourceIDs: sourceID.map { [$0] } ?? [], skipsExcluded: true) else { return 0 }
         let reasons = makeRowWorkReasons()
         let sourceRetryCounts = sourceTransientFailureCounts
         let scope: LibrarySongScope = sourceID.map { .source($0) } ?? .everything
         let store = maintenance
+        // 不限源时照旧整库走:账上没有停用着的源的全部。
+        let rows = sourceID.map { unfinishedRows(ofSources: [$0], in: stream.catalog, pending: stream.pending) }
         let (retryIDs, sourceIDs) = await Task.detached(priority: .userInitiated) { () -> (Set<String>, Set<String>) in
             var retryIDs = Set<String>(), sourceIDs = Set<String>()
-            try? stream.forEachSongWithMaintenance(scope: scope, store: store) { song, row in
+            try? stream.forEachSongWithMaintenance(scope: scope, store: store, plan: rows?.plan()) { song, row in
                 if MetadataBackfillRetrySelectionPolicy.shouldReopen(
                     needsInspection: !reasons(song, row).isEmpty,
                     hasConfirmedFailure: row.flags.contains(.failed),
@@ -3770,9 +3798,7 @@ extension MetadataBackfillService {
     private func needsNetworkPlaybackTagRead(_ song: Song) -> Bool {
         needsBackfill(song) || peerLyricsPendingIDs.contains(song.id)
             || deferredArtworkIDs.contains(song.id)
-            || song.coverArtFileName.map {
-                artworkStore.isCoverContentEvicted(named: $0)
-            } == true
+            || song.coverArtFileName.map { artworkStore.isCoverContentEvicted(named: $0) && !keepsChosenCover($0, of: song) } == true
     }
 
     /// Playback uses the same bounded single-file reader as the explicit menu
@@ -3867,9 +3893,9 @@ extension MetadataBackfillService {
     }
 
     /// 这首歌的内嵌封面眼下在等什么, 见 `DeferredEmbeddedArtworkState`。
-    private func deferredArtworkState(for song: Song) -> DeferredEmbeddedArtworkState {
+    func deferredArtworkState(for song: Song, hasCover: Bool? = nil) -> DeferredEmbeddedArtworkState {
         DeferredEmbeddedArtworkPolicy.state(
-            hasCover: !(song.coverArtFileName?.isEmpty ?? true),
+            hasCover: hasCover ?? !(song.coverArtFileName?.isEmpty ?? true),
             formatSupportsEmbeddedArtwork: MetadataBackfillEligibilityPolicy.embeddedArtworkFormats
                 .contains(song.fileFormat),
             awaitingDisplay: deferredArtworkIDs.contains(song.id),
@@ -3880,14 +3906,14 @@ extension MetadataBackfillService {
 
     /// 封面会延后的源: 按文件读标签的远端源。服务端曲库的封面走服务器的封面接口, 本机文件
     /// 整读没有网络代价, 都不在内。
-    private func sourceDefersEmbeddedArtwork(_ song: Song) -> Bool {
+    func sourceDefersEmbeddedArtwork(_ song: Song) -> Bool {
         canRereadTags(for: song)
             && backfillableSourceIDs().contains(song.sourceID)
             && !directFileSourceIDs().contains(song.sourceID)
     }
 
     /// 有界读取没找到封面: 记下是等播放缓存, 还是看全了没有。
-    private func noteArtworkMissDisposition(songID: String, awaitsPlayback: Bool, flacPictureHeader: Int? = nil) {
+    func noteArtworkMissDisposition(songID: String, awaitsPlayback: Bool, flacPictureHeader: Int? = nil) {
         deferredArtworkIDs.remove(songID)
         if awaitsPlayback {
             playbackArtworkIDs.insert(songID)
@@ -3900,7 +3926,7 @@ extension MetadataBackfillService {
         scheduleStatePersistence()
     }
 
-    private func displayArtworkReadAllowed() -> Bool {
+    func displayArtworkReadAllowed() -> Bool {
         DeferredEmbeddedArtworkPolicy.displayReadAllowed(
             onUnmeteredNetwork: NetworkMonitor.shared.isOnUnmeteredNetwork,
             lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
@@ -4252,7 +4278,7 @@ extension MetadataBackfillService {
         expectedSourceID: String,
         progress: @escaping (MetadataTagRereadProgress) -> Void
     ) async -> MetadataTagRereadProgress {
-        // 状态页那一批离开页面后还会一直读下去。它占着这个源时, 请它读完手上这一段就
+        // 用户点的那一批离开页面后还会一直读下去。它占着这个源时, 请它读完正在读的几首就
         // 让出来, 等它让出来再读; 不等的话「恢复文件标签」和文件夹重读会整批算成跳过。
         await waitForUserTagRereadToYield(sourceID: expectedSourceID)
         guard batchRereadingSourceIDs.insert(expectedSourceID).inserted else {
@@ -4284,12 +4310,13 @@ extension MetadataBackfillService {
         }
     }
 
-    /// 显式批量重读登记进共享预算: 调度器与读速统计。整批接口与状态页那一批共用这几段,
+    /// 显式批量重读登记进共享预算: 调度器与读速统计。整批接口与用户点的那一批共用这几段,
     /// 两条路的并发上限、非前台不放新读取和节流因此始终一样。
-    private func beginRegisteredTagReread(
+    func beginRegisteredTagReread(
         sourceID: String
     ) -> MetadataReadScheduler<String, MetadataTagRereadBatch.Outcome> {
         let scheduler = MetadataReadScheduler<String, MetadataTagRereadBatch.Outcome>()
+        scheduler.slotReleased = { [weak self] in self?.wakeReaders() }
         batchSchedulers[sourceID] = scheduler
         activeScheduler?.configurationChanged()
         readProgressAccumulator[sourceID] = MetadataReadingRate(startedAt: Date())
@@ -4297,15 +4324,14 @@ extension MetadataBackfillService {
         return scheduler
     }
 
-    private func endRegisteredTagReread(sourceID: String) {
+    func endRegisteredTagReread(sourceID: String) {
         batchSchedulers[sourceID] = nil
         readingProgress[sourceID] = nil
         readProgressAccumulator[sourceID] = nil
-        activeScheduler?.configurationChanged()
-        for other in batchSchedulers.values { other.configurationChanged() }
+        wakeReaders()
     }
 
-    private func runTagRereadPass(
+    func runTagRereadPass(
         songIDs: [String],
         sourceID expectedSourceID: String,
         scheduler: MetadataReadScheduler<String, MetadataTagRereadBatch.Outcome>,
@@ -4321,35 +4347,15 @@ extension MetadataBackfillService {
         ) { [self] value in
             if value.processed > lastProcessed {
                 recordReadCompletion(sourceID: expectedSourceID)
+                tagRereadSlots.rereadReadOne()
             }
             lastProcessed = value.processed
             progress(value)
-            for other in batchSchedulers.values { other.configurationChanged() }
+            wakeReaders()
         }
     }
 
-    private func tagRereadLimits(sourceID expectedSourceID: String) -> MetadataBackfillExecutionLimits {
-        let budget = MetadataBackfillExecutionPolicy.limits(
-            for: .userInitiated,
-            preference: readingMode,
-            environment: readingEnvironment(sourceID: expectedSourceID),
-            recentProcessingDuration: recentProcessingDuration
-        )
-        #if os(iOS)
-        if UIApplication.shared.applicationState != .active {
-            return MetadataBackfillExecutionLimits(
-                workerCount: 0, snapshotLimit: budget.snapshotLimit,
-                interRequestDelay: budget.interRequestDelay, flushInterval: budget.flushInterval
-            )
-        }
-        #endif
-        let occupied = (activeScheduler?.inFlightCount ?? 0)
-            + batchSchedulers.filter { $0.key != expectedSourceID }
-                .values.reduce(0) { $0 + $1.inFlightCount }
-        return budget.withWorkerCount(max(0, budget.workerCount - occupied))
-    }
-
-    /// 整批接口要用的源正被状态页那一批占着: 登记一个让路请求, 等那一批读完手上这一段
+    /// 整批接口要用的源正被用户点的那一批占着: 登记一个让路请求, 等那一批读完正在读的几首
     /// 让出来。请求在拿到源的同一拍撤掉, 那一批看到源已被占就接着等。
     private func waitForUserTagRereadToYield(sourceID: String) async {
         guard userTagRereadHolderSourceIDs.contains(sourceID) else { return }
@@ -4364,286 +4370,18 @@ extension MetadataBackfillService {
         }
     }
 
-    // MARK: - User tag reread batches
-
-    func userTagReread(forSource sourceID: String) -> MetadataTagRereadQueue? {
-        userTagRereads[sourceID]
-    }
-
-    /// 状态页「重新读取筛选结果」。这个源已有一批没结束就并进去(去重), 暂停着的顺带接着读;
-    /// 否则另起一批。返回新加入的首数。
-    @discardableResult
-    func enqueueUserTagReread(songIDs: [String], sourceID: String) -> Int {
-        if var queue = userTagRereads[sourceID], queue.isActive {
-            let added = queue.merge(songIDs)
-            var resumed = false
-            if queue.phase == .paused { resumed = queue.resume() }
-            userTagRereads[sourceID] = queue
-            plog("Tag reread batch merged source=\(sourceID.prefix(8)) added=\(added) total=\(queue.total) processed=\(queue.processed) resumed=\(resumed)")
-            launchUserTagRereadRunner(sourceID: sourceID)
-            return added
-        }
-        let queue = MetadataTagRereadQueue(songIDs: songIDs)
-        guard queue.isActive else { return 0 }
-        userTagRereads[sourceID] = queue
-        plog("Tag reread batch started source=\(sourceID.prefix(8)) total=\(queue.total)")
-        launchUserTagRereadRunner(sourceID: sourceID)
-        return queue.total
-    }
-
-    func pauseUserTagReread(sourceID: String) {
-        guard var queue = userTagRereads[sourceID], queue.pause() else { return }
-        userTagRereads[sourceID] = queue
-        userTagRereadTasks[sourceID]?.cancel()
-        plog("Tag reread batch paused source=\(sourceID.prefix(8)) processed=\(queue.processed)/\(queue.total)")
-    }
-
-    func resumeUserTagReread(sourceID: String) {
-        guard var queue = userTagRereads[sourceID], queue.resume() else { return }
-        userTagRereads[sourceID] = queue
-        plog("Tag reread batch resumed source=\(sourceID.prefix(8)) remaining=\(queue.remainingCount)")
-        launchUserTagRereadRunner(sourceID: sourceID)
-    }
-
-    func cancelUserTagReread(sourceID: String) {
-        guard var queue = userTagRereads[sourceID], queue.cancel() else { return }
-        userTagRereads[sourceID] = queue
-        userTagRereadTasks[sourceID]?.cancel()
-        plog("Tag reread batch cancelled source=\(sourceID.prefix(8)) processed=\(queue.processed)/\(queue.total)")
-    }
-
-    /// 完成提示已经给过: 页面重建或再次打开时不再弹。
-    func markUserTagRereadResultAnnounced(sourceID: String) {
-        guard userTagRereads[sourceID]?.shouldAnnounceResult == true else { return }
-        userTagRereads[sourceID]?.markResultAnnounced()
-    }
-
-    /// 收起已经结束或取消的那一批的结果卡片。
-    func dismissUserTagReread(sourceID: String) {
-        guard let queue = userTagRereads[sourceID], !queue.isActive else { return }
-        userTagRereads[sourceID] = nil
-    }
-
-    private func launchUserTagRereadRunner(sourceID: String) {
-        guard userTagRereads[sourceID]?.phase == .running else { return }
-        // 这一趟还在读: 新并进来的歌由它读完这一趟后接着读。
-        if let current = userTagRereadTasks[sourceID], !current.isCancelled { return }
-        // 被暂停 / 取消的那一趟可能还在等在读的几首收尾; 新的一趟等它退出再取剩下的,
-        // 同一首不会被两趟同时读。
-        let previous = userTagRereadTasks[sourceID]
-        let generation = (userTagRereadGenerations[sourceID] ?? 0) &+ 1
-        userTagRereadGenerations[sourceID] = generation
-        userTagRereadTasks[sourceID] = Task { [weak self] in
-            await previous?.value
-            guard !Task.isCancelled else { return }
-            await self?.runUserTagReread(sourceID: sourceID, generation: generation)
-        }
-    }
-
-    private func runUserTagReread(sourceID: String, generation: Int) async {
-        // 这一趟占着源时的调度器; 段与段之间不放源, 有人请它让路时才放。
-        var scheduler: MetadataReadScheduler<String, MetadataTagRereadBatch.Outcome>?
-        defer {
-            if scheduler != nil { releaseUserTagRereadSource(sourceID) }
-            if userTagRereadGenerations[sourceID] == generation {
-                userTagRereadTasks[sourceID] = nil
-            }
-            endTagRereadBackgroundTimeIfDrained()
-        }
-        while !Task.isCancelled {
-            guard var queue = userTagRereads[sourceID], queue.phase == .running else { return }
-            let batchID = queue.id
-            let songIDs = queue.takeNextRun(limit: Self.userTagRereadChunkSize)
-            guard !songIDs.isEmpty else {
-                if scheduler != nil {
-                    releaseUserTagRereadSource(sourceID)
-                    scheduler = nil
-                }
-                if var drained = userTagRereads[sourceID], drained.id == batchID,
-                   drained.finishIfDrained() {
-                    userTagRereads[sourceID] = drained
-                    announceUserTagRereadFinished(drained)
-                }
-                return
-            }
-            userTagRereads[sourceID] = queue
-            if scheduler == nil {
-                // 文件夹重读或「恢复文件标签」正占着这个源, 或刚请这一批让过路: 等它们读完再
-                // 接着读, 不在同一个源上叠两批, 也不把整批算成跳过。
-                while !Task.isCancelled,
-                      batchRereadingSourceIDs.contains(sourceID)
-                        || (tagRereadYieldRequests[sourceID] ?? 0) > 0 {
-                    try? await Task.sleep(for: .milliseconds(200))
-                }
-                guard !Task.isCancelled, batchRereadingSourceIDs.insert(sourceID).inserted else {
-                    if userTagRereads[sourceID]?.id == batchID {
-                        userTagRereads[sourceID]?.returnUnfinished()
-                    }
-                    return
-                }
-                userTagRereadHolderSourceIDs.insert(sourceID)
-                scheduler = beginRegisteredTagReread(sourceID: sourceID)
-            }
-            guard let chunkScheduler = scheduler else { return }
-            let pass = await runTagRereadPass(
-                songIDs: songIDs,
-                sourceID: sourceID,
-                scheduler: chunkScheduler
-            ) { [weak self] songID in
-                guard let self else { return .skipped }
-                return await self.readForUserTagReread(
-                    songID: songID,
-                    sourceID: sourceID,
-                    batchID: batchID
-                )
-            } progress: { [weak self] _ in
-                self?.endTagRereadBackgroundTimeIfDrained()
-            }
-            if userTagRereads[sourceID]?.id == batchID {
-                userTagRereads[sourceID]?.returnUnfinished()
-            }
-            if pass.isCancelled { return }
-            if (tagRereadYieldRequests[sourceID] ?? 0) > 0 {
-                plog("Tag reread batch yielding source=\(sourceID.prefix(8)) to another reread")
-                releaseUserTagRereadSource(sourceID)
-                scheduler = nil
-            }
-        }
-    }
-
-    private func releaseUserTagRereadSource(_ sourceID: String) {
-        endRegisteredTagReread(sourceID: sourceID)
-        userTagRereadHolderSourceIDs.remove(sourceID)
-        batchRereadingSourceIDs.remove(sourceID)
-        library.flushDeferredLibraryMaintenance()
-        refreshStatusSnapshot()
-    }
-
-    /// 结果当场记进这一批, 不等调度器回调: 暂停或取消时已经写进资料库的那一首也算读完。
-    /// 被暂停 / 取消 / 后台到期打断的读取不算失败, 留在待读里, 接着读时再读。
-    private func readForUserTagReread(
-        songID: String,
-        sourceID: String,
-        batchID: UUID
-    ) async -> MetadataTagRereadBatch.Outcome {
-        let result = await rereadTags(songID: songID, expectedSourceID: sourceID)
-        let outcome: MetadataTagRereadBatch.Outcome
-        switch result {
-        case .completed:
-            outcome = .completed
-        case .failed:
-            if Task.isCancelled { return .failed }
-            outcome = .failed
-        case .alreadyReading, .unsupported:
-            outcome = .skipped
-        }
-        if userTagRereads[sourceID]?.id == batchID {
-            userTagRereads[sourceID]?.record(songID, outcome: outcome)
-        }
-        return outcome
-    }
-
-    private func announceUserTagRereadFinished(_ queue: MetadataTagRereadQueue) {
-        plog("Tag reread batch finished total=\(queue.total) completed=\(queue.completed) failed=\(queue.failed) skipped=\(queue.skipped)")
-        // 页面不在前台时这一批也会读完; App 不在前台就照整源读取的做法发一条完成通知,
-        // 回到页面时页面自己再给一次结果提示。
-        NoticeCenter.shared.post(NoticeDrafts.tagRereadFinished(
-            completed: queue.completed, failed: queue.failed, skipped: queue.skipped, processed: queue.processed
-        ))
-    }
-
-    private func applyUserTagRereadScenePhase(_ phase: ScenePhaseKind) {
-        switch phase {
-        case .inactive:
-            // 非前台时批的预算是 0, 在读的照常读完, 不用另做什么。
-            break
-        case .background:
-            beginTagRereadBackgroundTimeIfNeeded()
-        case .active:
-            resumeUserTagRereadsInForeground()
-        }
-    }
-
-    /// 回到前台: 被系统打断的批接着读, 停在 0 预算上的那一趟重新放行。
-    private func resumeUserTagRereadsInForeground() {
-        endTagRereadBackgroundTimeIfDrained()
-        for sourceID in Array(userTagRereads.keys) {
-            guard var queue = userTagRereads[sourceID], queue.phase == .suspended,
-                  queue.resume() else { continue }
-            userTagRereads[sourceID] = queue
-            plog("Tag reread batch resumed in foreground source=\(sourceID.prefix(8)) remaining=\(queue.remainingCount)")
-            launchUserTagRereadRunner(sourceID: sourceID)
-        }
-        for scheduler in batchSchedulers.values { scheduler.configurationChanged() }
-    }
-
-    private var userTagRereadInFlightCount: Int {
-        userTagRereads.keys.reduce(0) { $0 + (batchSchedulers[$1]?.inFlightCount ?? 0) }
-    }
-
-    /// 退到后台时手上还有在读的: 申请一段后台时间把它们读完。不再发起新的读取 —— 批的预算
-    /// 在非前台时是 0。到期还没读完就停在这里, 剩下的记着, 回到前台接着读。
-    private func beginTagRereadBackgroundTimeIfNeeded() {
-        #if os(iOS)
-        guard tagRereadBackgroundTaskID == .invalid,
-              UIApplication.shared.applicationState != .active else { return }
-        let inFlight = userTagRereadInFlightCount
-        guard inFlight > 0 else { return }
-        let generation = UUID()
-        tagRereadBackgroundGeneration = generation
-        tagRereadBackgroundTaskID = UIApplication.shared.beginBackgroundTask(
-            withName: "primuse.tag-reread"
-        ) { [weak self] in
-            // 到期回调在主线程上; 返回之前必须把断言交还。
-            MainActor.assumeIsolated {
-                guard let self, self.tagRereadBackgroundGeneration == generation else { return }
-                if UIApplication.shared.applicationState != .active {
-                    self.suspendUserTagRereadsForBackground()
-                }
-                self.endTagRereadBackgroundTimeIfHeld()
-            }
-        }
-        plog("Tag reread: beginBackgroundTask id=\(tagRereadBackgroundTaskID.rawValue) inFlight=\(inFlight)")
-        #endif
-    }
-
-    /// 后台时间到期: 在读的取消, 剩下的(连同被取消的)记着等回到前台。
-    private func suspendUserTagRereadsForBackground() {
-        for sourceID in Array(userTagRereads.keys) {
-            guard var queue = userTagRereads[sourceID], queue.suspend() else { continue }
-            userTagRereads[sourceID] = queue
-            userTagRereadTasks[sourceID]?.cancel()
-            plog("Tag reread batch suspended (background time expired) source=\(sourceID.prefix(8)) remaining=\(queue.remainingCount)")
-        }
-    }
-
-    private func endTagRereadBackgroundTimeIfDrained() {
-        #if os(iOS)
-        guard tagRereadBackgroundTaskID != .invalid else { return }
-        guard UIApplication.shared.applicationState == .active
-                || userTagRereadInFlightCount == 0 else { return }
-        endTagRereadBackgroundTimeIfHeld()
-        #endif
-    }
-
-    private func endTagRereadBackgroundTimeIfHeld() {
-        #if os(iOS)
-        guard tagRereadBackgroundTaskID != .invalid else { return }
-        let id = tagRereadBackgroundTaskID
-        tagRereadBackgroundGeneration = nil
-        tagRereadBackgroundTaskID = .invalid
-        UIApplication.shared.endBackgroundTask(id)
-        plog("Tag reread: endBackgroundTask id=\(id.rawValue)")
-        #endif
-    }
-
     /// Immediately reads only the selected file. File-oriented remote sources
     /// reuse the bounded Range parser; local sources read their real file URL.
     /// This deliberately bypasses the whole-library queue so the action cannot
     /// disappear behind an older fixed snapshot.
+    ///
+    /// `writesWithBatch`: 用户点的一批里的一首。读好的行攒着和别的一起写, 走到哪里有批自己的账, 不逐首记「待重试」。
+    /// `takesEmbeddedCover`: 用户自己点的「重新读取文件标签」。见 `mergeSong`。
     func rereadTags(
         songID: String,
-        expectedSourceID: String? = nil
+        expectedSourceID: String? = nil,
+        writesWithBatch: Bool = false,
+        takesEmbeddedCover: Bool = false
     ) async -> SingleSongTagReadResult {
         guard !Task.isCancelled else {
             return .failed(reason: String(localized: "reread_song_tags_failure_cancelled"))
@@ -4675,11 +4413,11 @@ extension MetadataBackfillService {
         }
 
         if backfillableSourceIDs().contains(song.sourceID) {
-            guard reopenInspection(for: songID) else {
+            guard reopenInspection(for: songID, marksForRetry: !writesWithBatch) else {
                 return .failed(reason: String(localized: "reread_song_tags_failure_song_changed"))
             }
-            let outcome = await processOne(song, isExplicitReread: true)
-            return await applySingleSongTagReadOutcome(outcome, original: song)
+            let outcome = await processOne(song, isExplicitReread: true, takesEmbeddedCover: takesEmbeddedCover)
+            return await applySingleSongTagReadOutcome(outcome, original: song, writesWithBatch: writesWithBatch)
         }
         // 下面这条打开整个文件读。只给文件就在本机的源: 远端源要整首下载, 服务端曲库的
         // 标签和封面以服务器为准, 都不走这里。
@@ -4735,7 +4473,7 @@ extension MetadataBackfillService {
                   live.filePath == song.filePath else {
                 return .failed(reason: String(localized: "reread_song_tags_failure_song_changed"))
             }
-            let merged = mergeSong(bare: live, metadata: metadata)
+            let merged = mergeSong(bare: live, metadata: metadata, takesEmbeddedCover: takesEmbeddedCover)
             if batchRereadingSourceIDs.contains(song.sourceID) {
                 await library.replaceSongsPreparedOffMain([merged], maintenance: .deferred)
             } else {
@@ -4751,7 +4489,7 @@ extension MetadataBackfillService {
     }
 
     @discardableResult
-    private func reopenInspection(for songID: String) -> Bool {
+    private func reopenInspection(for songID: String, marksForRetry: Bool = true) -> Bool {
         guard library.storedSong(id: songID) != nil else { return false }
         failedSongIDs.remove(songID)
         incompleteSongIDs.remove(songID)
@@ -4760,7 +4498,7 @@ extension MetadataBackfillService {
         sessionNetworkParkedIDs.remove(songID)
         sessionStallParkedIDs.remove(songID)
         lastProcessedSnapshotIDs.remove(songID)
-        mutateDeferredRetries { $0.insert(songID) }
+        if marksForRetry { mutateDeferredRetries { $0.insert(songID) } }
         artworkGivenUpIDs.remove(songID)
         // 手动重读重新判断封面去向: 读完再按这次看到的记回「等露面」「等播放」或「没有」。
         deferredArtworkIDs.remove(songID)
@@ -4786,7 +4524,8 @@ extension MetadataBackfillService {
 
     private func applySingleSongTagReadOutcome(
         _ outcome: BackfillOutcome,
-        original song: Song
+        original song: Song,
+        writesWithBatch: Bool = false
     ) async -> SingleSongTagReadResult {
         let songID = song.id
         guard !outcome.cancelled else {
@@ -4852,7 +4591,9 @@ extension MetadataBackfillService {
         var applied = false
         if let updated = outcome.song,
            let validated = backfillResultForApply(updated) {
-            if batchRereadingSourceIDs.contains(song.sourceID) {
+            if writesWithBatch {
+                holdTagRereadRow(validated)
+            } else if batchRereadingSourceIDs.contains(song.sourceID) {
                 await library.replaceSongsPreparedOffMain([validated], maintenance: .deferred)
             } else {
                 library.replaceSongs([validated])
@@ -4891,8 +4632,9 @@ extension MetadataBackfillService {
         saveDeferredRetries()
         saveInspectionState()
         saveRetryCounts()
-        await refreshRemainingCountsOffMain(force: true)
-        if applied || verifiedWithoutMutation
+        // 攒着写的那一批: 剩余数和「读完了」等写进曲库时一起报(`storeTagRereadRows`)。
+        if !writesWithBatch { await refreshRemainingCountsOffMain(force: true) }
+        if applied && !writesWithBatch || verifiedWithoutMutation
             || outcome.markFailed || outcome.detailsIncomplete || outcome.sourceIssue {
             tagReadsConcludedHandler?([songID])
         }
@@ -4924,7 +4666,7 @@ extension MetadataBackfillService {
         var previousSnapshotWasAllMusic = false
         while !Task.isCancelled {
             if userInitiatedSourceID == nil, !automaticWorkIsAllowed() {
-                do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
+                do { try await Task.sleep(for: AppBackgroundFlag.pollInterval) } catch { break }
                 continue
             }
             let (canAnswer, limits, allowedSourceIDs) = await MainActor.run { [self] in
@@ -5041,6 +4783,7 @@ extension MetadataBackfillService {
         }
 
         let scheduler = MetadataReadScheduler<Song, BackfillOutcome>()
+        scheduler.slotReleased = { [weak self] in self?.wakeReaders() }
         activeScheduler = scheduler
         defer {
             if activeScheduler === scheduler { activeScheduler = nil }
@@ -5052,9 +4795,10 @@ extension MetadataBackfillService {
         }
         await scheduler.run(
             items: snapshot,
-            limits: { [self] in executionLimits },
+            limits: { [self] in automaticLimitsNow },
             shouldRead: { [self] song in
                 !manuallyReadingSongIDs.contains(song.id)
+                    && tagRereadRows[song.sourceID]?.songIDs.contains(song.id) != true
                     && isStillEligible(song)
                     && canDispatchUnderCurrentNetworkPolicy(song)
             },
@@ -5072,6 +4816,7 @@ extension MetadataBackfillService {
                     continuedProcessingSession?.advance()
                     #endif
                 }
+                tagRereadSlots.automaticReadOne()
                 for other in batchSchedulers.values { other.configurationChanged() }
                 processedTotal += 1
                 logReadThroughputIfDue(totalCompleted: processedTotal)
@@ -5417,7 +5162,7 @@ extension MetadataBackfillService {
         }
     }
 
-    private func shouldBlockForCellular() -> Bool {
+    func shouldBlockForCellular() -> Bool {
         let wifiOnly = UserDefaults.standard.object(forKey: Self.wifiOnlyDefaultsKey) as? Bool ?? true
         // 用户本次会话已明确同意蜂窝 → 不再拦。
         return wifiOnly && !cellularAllowedThisSession && !NetworkMonitor.shared.isOnUnmeteredNetwork
@@ -5426,7 +5171,7 @@ extension MetadataBackfillService {
     /// 网络策略拦着（仅 Wi-Fi 遇上蜂窝，或者根本没网）时还能读的源：沙盒里的导入副本，加上
     /// 本机文件夹这类直接读文件的源。后者不是每首都在本机，开读前一首首看，见
     /// `localFileAwaitsNetwork`。
-    private func networkGateExemptSourceIDs() -> Set<String> {
+    func networkGateExemptSourceIDs() -> Set<String> {
         offlineReadableSourceIDs().union(directFileSourceIDs())
     }
 
@@ -5460,10 +5205,11 @@ extension MetadataBackfillService {
     /// sent while playback waits for its first audio from the same source
     /// lengthens that wait. Hold the read until playback has its audio, up to a
     /// minute; playback that takes longer is failing for its own reasons.
-    private func yieldWhilePlaybackLoads(from sourceID: String) async {
+    func yieldWhilePlaybackLoads(from sourceID: String, unless isNoLongerNeeded: () -> Bool = { false }) async {
         guard playbackIsLoadingFromSource(sourceID) else { return }
         let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         while !Task.isCancelled,
+              !isNoLongerNeeded(),
               ContinuousClock.now < deadline,
               playbackIsLoadingFromSource(sourceID) {
             try? await Task.sleep(for: .milliseconds(500))
@@ -5587,7 +5333,7 @@ extension MetadataBackfillService {
     }
 
     /// 记下这个源这次启动里不认 Range。STRM 不记: 每个文件可能指向不同的主机。
-    private func noteRangeIgnoringSource(_ song: Song) {
+    func noteRangeIgnoringSource(_ song: Song) {
         guard !song.isStreamDescriptor,
               rangeIgnoringSourceIDs.insert(song.sourceID).inserted else { return }
         plog("📥 Backfill: source \(song.sourceID) ignores Range; reading only the head of its files until relaunch")
@@ -5798,7 +5544,8 @@ extension MetadataBackfillService {
     /// (artist, album) but never expose duration.
     private func processOne(
         _ song: Song,
-        isExplicitReread: Bool = false
+        isExplicitReread: Bool = false,
+        takesEmbeddedCover: Bool = false
     ) async -> BackfillOutcome {
         guard !Task.isCancelled else {
             return BackfillOutcome(song: nil, markFailed: false, cancelled: true)
@@ -5835,7 +5582,9 @@ extension MetadataBackfillService {
                 ? Self.explicitRereadTimeout
                 : Self.perSongTimeout
             let outcome: BackfillOutcome
-            if let request = tagReadRequest(for: song, started: started, isExplicitReread: isExplicitReread) {
+            if let request = tagReadRequest(
+                for: song, started: started, isExplicitReread: isExplicitReread, takesEmbeddedCover: takesEmbeddedCover
+            ) {
                 activeTagReadCount += 1
                 defer { activeTagReadCount -= 1 }
                 var concurrentReads = activeTagReadCount
@@ -5939,6 +5688,7 @@ extension MetadataBackfillService {
     private struct TagReadRequest: Sendable {
         let song: Song
         let isExplicitReread: Bool
+        let takesEmbeddedCover: Bool
         let started: Date
         let optionalDeadline: OptionalRangeDeadline
         let metadataService: MetadataService
@@ -5982,7 +5732,8 @@ extension MetadataBackfillService {
     private func tagReadRequest(
         for song: Song,
         started: Date,
-        isExplicitReread: Bool
+        isExplicitReread: Bool,
+        takesEmbeddedCover: Bool
     ) -> TagReadRequest? {
         let remainsReadable = isExplicitReread
             ? isStillReadable(song)
@@ -6002,13 +5753,14 @@ extension MetadataBackfillService {
         }
         var inputSong = song
         if let reference = song.coverArtFileName,
-           artworkStore.isCoverContentEvicted(named: reference) {
+           artworkStore.isCoverContentEvicted(named: reference), !keepsChosenCover(reference, of: song) {
             inputSong.coverArtFileName = nil
         }
         let directFile = directFileSourceIDs().contains(sourceID)
         return TagReadRequest(
             song: inputSong,
             isExplicitReread: isExplicitReread,
+            takesEmbeddedCover: takesEmbeddedCover,
             started: started,
             optionalDeadline: OptionalRangeDeadline(directFile: directFile, explicitReread: isExplicitReread,
                                                     songTimeout: Self.perSongTimeout),
@@ -6146,7 +5898,8 @@ extension MetadataBackfillService {
                 bare: bare,
                 metadata: metadata,
                 restrictsToBareRows: request.restrictsToBareRows,
-                sourceFileName: request.sourceFileName
+                sourceFileName: request.sourceFileName,
+                takesEmbeddedCover: request.takesEmbeddedCover
             )
         }
         func completionKind(
@@ -7297,20 +7050,24 @@ extension MetadataBackfillService {
         )
     }
 
-    private func mergeSong(bare: Song, metadata: MetadataService.SongMetadata) -> Song {
+    private func mergeSong(bare: Song, metadata: MetadataService.SongMetadata, takesEmbeddedCover: Bool) -> Song {
         Self.mergeSong(
             bare: bare,
             metadata: metadata,
             restrictsToBareRows: restrictsToBareRows(bare),
-            sourceFileName: sourceFileName(bare)
+            sourceFileName: sourceFileName(bare),
+            takesEmbeddedCover: takesEmbeddedCover
         )
     }
 
+    /// `takesEmbeddedCover`: 用户自己点的「重新读取文件标签」。本地文件夹和群晖平时以扫描时找到的图为准, 这时文件里
+    /// 有内嵌封面就用它, 和别的文件源一样: 文件夹里那张可能和这首歌不相干, 用户就是为这个来重读的。
     nonisolated static func mergeSong(
         bare: Song,
         metadata: MetadataService.SongMetadata,
         restrictsToBareRows isBareOnlySource: Bool,
-        sourceFileName: String?
+        sourceFileName: String?,
+        takesEmbeddedCover: Bool = false
     ) -> Song {
         let identity = resolvedIdentity(for: bare, metadata: metadata, sourceFileName: sourceFileName)
         let mergedTitle = identity.title.value ?? bare.title
@@ -7349,7 +7106,9 @@ extension MetadataBackfillService {
         // fill only missing embedded fields; CUE and local inventory references
         // stay authoritative because they already identify the exact sibling.
         // 封面例外: 扫描在歌旁边找到的同名图片先用。
-        let coverRef = bare.isCueTrack || isBareOnlySource
+        let keepsListedCover = isBareOnlySource
+            && !(takesEmbeddedCover && StoredArtworkOrigin.resolve(metadata.coverArtFileName) == .embedded)
+        let coverRef = bare.isCueTrack || keepsListedCover
             || SourceImageCoverPrecedencePolicy.isSongNamedImage(bare.coverArtFileName, songFilePath: bare.filePath)
             ? (bare.coverArtFileName ?? metadata.coverArtFileName)
             : (metadata.coverArtFileName ?? bare.coverArtFileName)
@@ -7367,7 +7126,7 @@ extension MetadataBackfillService {
 
         let mergedDuration: TimeInterval = if bare.isCueTrack,
                                               let start = bare.cueStartTime {
-            max(0, (bare.cueEndTime ?? metadata.duration) - start)
+            AudioDurationPolicy.cueTrackDuration(of: bare, start: start, fileDuration: metadata.duration, bitRateKbps: metadata.bitRate)
         } else if bare.isCueTrack {
             bare.duration
         } else {
@@ -7540,7 +7299,7 @@ extension MetadataBackfillService {
             containerCodecOnlySourceIDs: containerCodecOnlySourceIDs(),
             disabledSourceIDs: library.disabledSourceIDs,
             manuallyReadingSongIDs: manuallyReadingSongIDs,
-            pendingFlushSongIDs: pendingFlushSongIDs,
+            pendingFlushSongIDs: pendingFlushSongIDs.union(unwrittenTagRereadSongIDs),
             failedSongIDs: [],
             sourceIssueSongIDs: [],
             sessionGivenUpIDs: [],
@@ -7693,7 +7452,7 @@ extension MetadataBackfillService {
             retryCounts: transientFailureCounts,
             sourceRetryCounts: sourceTransientFailureCounts
         ) else { return false }
-        guard isStillReadable(song) else { return false }
+        guard library.isVisibleOutsideTheModel(song), isStillReadable(song) else { return false }
         // 这里和下面各处取的都是库里存着的那一行, 不是可见集里的: 扫描提交后可见集
         // 延后发布, 期间可见集还是提交前读过标签的旧行。拿它判断, 重扫刚退回裸行的
         // 歌会被当成已读完逐首跳过, 选批却按整库数组一次次选回同一批, 两轮一样就整批挂起;
@@ -7722,7 +7481,7 @@ extension MetadataBackfillService {
     /// Validate that an in-flight result still belongs to the live file. This
     /// deliberately ignores failedSongIDs: a partial result is marked failed
     /// before the coalesced flush, but its already-parsed tags must still land.
-    private func backfillResultForApply(
+    func backfillResultForApply(
         _ song: Song,
         backfillableSourceIDs readableSourceIDs: Set<String>? = nil
     ) -> Song? {
@@ -7739,7 +7498,15 @@ extension MetadataBackfillService {
         if live.fileSize > 0, song.fileSize > 0 {
             guard live.fileSize == song.fileSize else { return nil }
         }
-        return SongUserMetadataPolicy.preservingUserEdits(from: live, in: song)
+        // 读好之后、写进去之前用户恢复了文件标签: 这一行还带着他刚撤掉的改动, 写回去就白恢复了。
+        guard song.userMetadataEditedAt == nil || live.userMetadataEditedAt != nil else { return nil }
+        var applied = SongUserMetadataPolicy.preservingUserEdits(from: live, in: song)
+        // 自己选的封面同样: 这一会儿里撤掉了的(别的设备上改回去的)不带回来。
+        if StoredArtworkOrigin.preservesLocalChoice(applied.coverArtFileName),
+           !StoredArtworkOrigin.preservesLocalChoice(live.coverArtFileName) {
+            applied.coverArtFileName = live.coverArtFileName
+        }
+        return applied
     }
 
     /// A song still needs backfill if it's bare (no duration), or its supported
@@ -7790,7 +7557,7 @@ extension MetadataBackfillService {
         )
     }
 
-    private nonisolated static func workReasons(
+    nonisolated static func workReasons(
         _ song: Song,
         restrictToBareRows: Bool,
         row: LibraryCatalogMaintenanceRow,
@@ -8539,8 +8306,8 @@ extension MetadataBackfillService {
               var group = peerCoverGroups[key] else { return }
         if group.representative == songID {
             group.representative = nil
-        } else if group.waiting.remove(songID) != nil {
-            artworkGivenUpIDs.remove(songID)
+        } else if group.waiting.remove(songID) != nil, artworkGivenUpIDs.remove(songID) != nil {
+            markQueueDirty()
         }
         storePeerCoverGroup(group, key: key)
     }
@@ -8605,7 +8372,7 @@ extension MetadataBackfillService {
         guard let next = candidates.min() ?? group.waiting.min() else { return }
         group.waiting.remove(next)
         group.representative = next
-        artworkGivenUpIDs.remove(next)
+        if artworkGivenUpIDs.remove(next) != nil { markQueueDirty() }
     }
 
     /// 这一批发布里有组代表带着封面:把同组等着的歌指到同一份内容,返回要一起发布的行。

@@ -466,9 +466,9 @@ struct PlayerMoreMenu<MenuLabel: View>: View {
                 menuHeader(song)
                 divider()
             }
+            let playAction = PlaybackGlyph.Action(isPlaying: player.isPlaying, isLive: player.isLiveRadio, isConnecting: player.isLoading)
             menuRow(
-                title: player.isPlaying ? "pause" : "play",
-                symbol: player.isPlaying ? "pause.fill" : "play.fill",
+                title: playAction.titleKey, symbol: playAction.symbol,
                 disabled: player.currentSong == nil && !player.isLiveRadio
             ) {
                 player.togglePlayPause()
@@ -560,10 +560,7 @@ struct PlayerMoreMenu<MenuLabel: View>: View {
                 ) {
                     guard let seed = player.currentSong else { return }
                     menuShown = false
-                    Task { @MainActor in
-                        let radio = await SongRadioBuilder.queueForPlayback(from: seed, in: library)
-                        await radio?.play(on: player)
-                    }
+                    SongRadioStarter.shared.start(from: seed, in: library, on: player)
                 }
             }
             // 相似歌曲 —— 悬停侧边展开二级浮层,点外部自动消失。
@@ -979,7 +976,7 @@ struct PlayerMoreMenu<MenuLabel: View>: View {
         }
         if !player.isAppleMusicMode, !player.isLiveRadio, player.currentSong != nil {
             if MacPlaybackPitchPanel.isVarispeed(player), MacPlaybackPitchPanel.availability(player) == .available {
-                let rate = player.playbackSettings.varispeedRate
+                let rate = player.speedPitch.varispeedRate
                 if VarispeedPolicy.isActiveRate(rate) {
                     parts.append(VarispeedText.menuTitle(mode: .varispeed, rate: rate))
                 }
@@ -989,8 +986,8 @@ struct PlayerMoreMenu<MenuLabel: View>: View {
                     if abs(rate - 1) >= 0.001 { parts.append(MacPlaybackRatePanel.valueLabel(rate)) }
                 }
                 if MacPlaybackPitchPanel.availability(player) == .available,
-                   player.playbackSettings.pitchSemitones != 0 {
-                    parts.append(PlaybackPitchText.valueLabel(player.playbackSettings.pitchSemitones))
+                   player.speedPitch.pitchSemitones != 0 {
+                    parts.append(PlaybackPitchText.valueLabel(player.speedPitch.pitchSemitones))
                 }
             }
         }
@@ -1081,12 +1078,12 @@ struct PlayerMoreMenu<MenuLabel: View>: View {
             )
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(song.title)
+                Text(verbatim: player.nowPlayingItemText.title)
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(PMColor.text)
                     .lineLimit(1)
                 Text(
-                    library.artistDisplayName(for: song)
+                    player.spokenWordNames?.itemSubtitle ?? library.artistDisplayName(for: song)
                         ?? String(localized: "unknown_artist")
                 )
                     .font(.caption)
@@ -1289,7 +1286,7 @@ struct PlayerMoreMenu<MenuLabel: View>: View {
         let isUnavailable = !MacPlaybackRatePanel.canChangeRate(player)
         return submenuRow(
             id: "playbackRate", symbol: "speedometer", title: "playback_rate",
-            value: MacPlaybackRatePanel.valueLabel(MacPlaybackRatePanel.currentRate(player)),
+            value: SongSpeedPitchText.rowValue(MacPlaybackRatePanel.valueLabel(MacPlaybackRatePanel.currentRate(player)), player),
             unavailableReason: isUnavailable ? String(localized: "eq_menu_high_fidelity_unavailable") : nil
         ) { MacPlaybackRatePanel(player: player) { submenuCoordinator.closeSubmenus(from: 1) } }
     }
@@ -1309,16 +1306,16 @@ struct PlayerMoreMenu<MenuLabel: View>: View {
         let availability = MacPlaybackPitchPanel.availability(player)
         return submenuRow(
             id: "pitch", symbol: PlaybackPitchText.symbol, title: "karaoke_key",
-            value: MacPlaybackPitchPanel.displayedValue(player),
+            value: SongSpeedPitchText.rowValue(MacPlaybackPitchPanel.displayedValue(player), player),
             unavailableReason: PlaybackPitchText.shortReason(availability)
         ) { MacPlaybackPitchPanel(player: player) }
     }
 
     private var varispeedRow: some View {
         let availability = player.varispeedAvailability
-        let settings = player.playbackSettings
-        let value = settings.speedPitchMode == .varispeed
-            ? VarispeedPolicy.signedPercentLabel(forRate: settings.varispeedRate)
+        let speedPitch = player.speedPitch
+        let value = speedPitch.speedPitchMode == .varispeed
+            ? VarispeedPolicy.signedPercentLabel(forRate: speedPitch.varispeedRate)
             : VarispeedText.modeTitle(.independent)
         return submenuRow(
             id: "varispeed", symbol: VarispeedText.symbol, title: "varispeed_title",
@@ -1975,8 +1972,8 @@ struct MacSimilarSongsPopover: View {
     // library.songs 时 body 又频繁重算 → 滚动时一帧算一次全库, 极卡。
     @State private var localRows: [MacSimilarSongsPopoverRows.Row] = []
     @State private var displayRows: [MacSimilarSongsPopoverRows.Row] = []
-    /// 「播放相似电台」要等 Last.fm(最多几秒),按钮先转圈。
-    @State private var isBuildingRadio = false
+    /// 「播放相似电台」要等服务器和 Last.fm,头一次可能几十秒:按钮上转圈,再点一下就不等了。
+    private let radio = SongRadioStarter.shared
 
     private typealias Row = MacSimilarSongsPopoverRows.Row
 
@@ -2157,7 +2154,8 @@ struct MacSimilarSongsPopover: View {
     }
 
     private var footer: some View {
-        Button {
+        let isBuildingRadio = radio.isBuilding(from: seed)
+        return Button {
             playRadio()
         } label: {
             HStack(spacing: 6) {
@@ -2169,7 +2167,7 @@ struct MacSimilarSongsPopover: View {
                     Image(systemName: "dot.radiowaves.left.and.right")
                         .font(.system(size: 11, weight: .semibold))
                 }
-                Text("play_similar_radio")
+                Text(isBuildingRadio ? "cancel" : "play_similar_radio")
                     .font(.system(size: 12.5, weight: .semibold))
             }
             .foregroundStyle(.white)
@@ -2178,7 +2176,7 @@ struct MacSimilarSongsPopover: View {
             .background(PMColor.brand, in: .rect(cornerRadius: 8))
         }
         .buttonStyle(.plain)
-        .disabled(displayRows.isEmpty || isBuildingRadio)
+        .disabled(displayRows.isEmpty)
         .opacity(displayRows.isEmpty ? 0.5 : 1)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -2200,16 +2198,7 @@ struct MacSimilarSongsPopover: View {
     }
 
     private func playRadio() {
-        guard !isBuildingRadio else { return }
-        isBuildingRadio = true
-        Task { @MainActor in
-            await Task.yield()
-            let radio = await SongRadioBuilder.queueForPlayback(from: seed, in: library)
-            isBuildingRadio = false
-            guard let radio else { return }
-            onClose()
-            await radio.play(on: player)
-        }
+        radio.toggle(from: seed, in: library, on: player, willPlay: { onClose() })
     }
 
     private func loadLastFm() async {

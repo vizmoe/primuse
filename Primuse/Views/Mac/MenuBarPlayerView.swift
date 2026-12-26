@@ -66,12 +66,9 @@ struct MenuBarPlayerView: View {
 
     static func resolveDisplayMetadata(
         isLiveRadio: Bool,
-        isSpokenWord: Bool,
         radioStationName: String?,
         radioMetadataTitle: String?,
-        spokenBookTitle: String?,
-        spokenPartTitle: String?,
-        spokenAuthor: String?,
+        spokenWordNames: SpokenWordPlayingNames?,
         songTitle: String?,
         artistName: String?,
         albumTitle: String?
@@ -85,12 +82,12 @@ struct MenuBarPlayerView: View {
                 detail: nil
             )
         }
-        if isSpokenWord {
-            let title = (spokenBookTitle?.isEmpty == false ? spokenBookTitle : songTitle) ?? "—"
-            let part = (spokenPartTitle?.isEmpty == false) ? spokenPartTitle : nil
-            let author = (spokenAuthor?.isEmpty == false) ? spokenAuthor : nil
-            let subtitle = part ?? author ?? ""
-            let detail = (part != nil && author != nil && author != part) ? author : nil
+        if let spoken = spokenWordNames {
+            let title = spoken.itemTitle.isEmpty ? (songTitle ?? "—") : spoken.itemTitle
+            let subtitle = (spoken.itemSubtitle?.isEmpty == false ? spoken.itemSubtitle : nil)
+                ?? artistName
+                ?? ""
+            let detail = (spoken.detailLine?.isEmpty == false) ? spoken.detailLine : nil
             return DisplayMetadata(title: title, subtitle: subtitle, detail: detail)
         }
         let album = (albumTitle?.isEmpty == false) ? albumTitle : nil
@@ -229,15 +226,11 @@ struct MenuBarPlayerView: View {
     // MARK: - Cover row
 
     private var coverRow: some View {
-        let isSpokenWord = player.currentItemIsSpokenWord && !player.isLiveRadio
         let meta = Self.resolveDisplayMetadata(
             isLiveRadio: player.isLiveRadio,
-            isSpokenWord: isSpokenWord,
             radioStationName: player.currentRadioStation?.name,
             radioMetadataTitle: player.radioMetadataTitle,
-            spokenBookTitle: isSpokenWord ? SpokenWordPlayerText.bookTitle(player) : nil,
-            spokenPartTitle: isSpokenWord ? SpokenWordPlayerText.partTitle(player) : nil,
-            spokenAuthor: isSpokenWord ? SpokenWordPlayerText.author(player) : nil,
+            spokenWordNames: player.spokenWordNames,
             songTitle: player.currentSong?.title,
             artistName: player.currentSong.flatMap { library.artistDisplayName(for: $0) },
             albumTitle: player.currentSong?.albumDisplayTitle
@@ -249,18 +242,18 @@ struct MenuBarPlayerView: View {
             // 专辑行是 if let 插入的, 它一进一出会改 NSPopover 的高度, 而 SwiftUI
             // 的过渡跟 popover 自己的尺寸动画不同步, 会出现「字先变、框后变」。
             VStack(alignment: .leading, spacing: 2) {
-                Text(meta.title)
+                Text(verbatim: meta.title)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(PMColor.text)
                     .lineLimit(1)
                     .pmAnimation(.trackChange, value: player.currentSong?.id)
-                Text(meta.subtitle)
+                Text(verbatim: meta.subtitle)
                     .font(.system(size: 11.5))
                     .foregroundStyle(PMColor.textMuted)
                     .lineLimit(1)
                     .pmAnimation(.trackChange, value: player.currentSong?.id)
                 if let detail = meta.detail, !detail.isEmpty {
-                    Text(detail)
+                    Text(verbatim: detail)
                         .font(.system(size: 10.5))
                         .foregroundStyle(PMColor.textFaint)
                         .lineLimit(1)

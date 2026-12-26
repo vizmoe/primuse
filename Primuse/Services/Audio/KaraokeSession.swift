@@ -435,7 +435,7 @@ extension KaraokeSession {
             hasSong: song != nil,
             isAppleMusic: player.isAppleMusicMode,
             isCasting: player.isCastingMode,
-            isHighFidelityOutput: player.playbackSettings.outputMode == .highFidelity
+            isHighFidelityOutput: player.outputMode(for: song) == .highFidelity
         )
         if song?.id != songID {
             songDidChange(to: song)
@@ -470,7 +470,7 @@ extension KaraokeSession {
 
     private func applyRenderSettings() {
         let control = engine.karaokeControl
-        let processes = isActive && availability == .available && engine.supportsKaraokeVocalReduction
+        let processes = isActive && playbackPassesThroughKaraokeGraph
         let reduces = processes && !bypassesVocalReduction
         // With an AI stem loaded the graph subtracts it instead.
         control.isActive = reduces && !isStemActive
@@ -648,8 +648,7 @@ extension KaraokeSession {
         let wanted = aiSeparationEnabled
             && embeddedAudio.selected == nil
             && separation.modelState == .ready
-            && availability == .available
-            && engine.supportsKaraokeVocalReduction
+            && playbackPassesThroughKaraokeGraph
             && !bypassesVocalReduction
             ? song : nil
         guard let wanted else {
@@ -657,7 +656,7 @@ extension KaraokeSession {
             return
         }
         let graphRate = engine.outputFormat?.sampleRate ?? 0
-        if stemSongID == wanted.id, stemTrack.map({ abs($0.sampleRate - graphRate) < 0.5 }) ?? true {
+        if stemSongID == wanted.id, stemTrack.map({ $0.matches(graphSampleRate: graphRate) }) ?? true {
             return
         }
         if stemSongID != wanted.id || stemTrack != nil {
@@ -679,7 +678,10 @@ extension KaraokeSession {
                 self.engine.karaokeControl.installStem(track)
                 self.isStemActive = true
                 plog("🎤 Karaoke: AI stem loaded frames=\(track.frames) rate=\(Int(track.sampleRate))")
-                self.lockPolicy.reset()
+                let tolerance = abs(track.graphSampleRate - track.sampleRate) < 0.5
+                    ? 0
+                    : max(2, Int(ceil(track.graphSampleRate / track.sampleRate)) * 2)
+                self.lockPolicy = KaraokeStemLockPolicy(tolerance: tolerance)
             }
         case .idle:
             if let sourceManager = player.sourceManager {
@@ -744,7 +746,7 @@ extension KaraokeSession {
     /// Correlates the newest playback with the stem off the main actor and
     /// publishes the offset once two matches agree.
     private func alignStemIfIdle() {
-        guard !isAligning, let track = stemTrack, player.isPlaying else { return }
+        guard !isAligning, playbackPassesThroughKaraokeGraph, let track = stemTrack, player.isPlaying else { return }
         let control = engine.karaokeControl
         let epoch = control.currentEpoch
         if epoch != lockPolicyEpoch {
@@ -752,20 +754,29 @@ extension KaraokeSession {
             lockPolicyEpoch = epoch
         }
         isStemLocked = control.isStemLocked
-        let window = 8_192
-        guard let live = control.inputRing.latestWindow(window) else { return }
+        let targetWindow = 8_192
+        let graphRate = track.graphSampleRate
+        let liveWindow = abs(graphRate - track.sampleRate) < 0.5
+            ? targetWindow
+            : min(control.inputRing.capacity / 2, max(targetWindow, Int((Double(targetWindow) * graphRate / track.sampleRate).rounded())))
+        guard let live = control.inputRing.latestWindow(liveWindow) else { return }
         let rate = track.sampleRate
-        // The window ends at what was just rendered, roughly the song time.
-        let predicted = Int(player.interpolatedTime() * rate) - window
-        let radius = Int(0.3 * rate)
+        let search = KaraokeStemAligner.searchWindow(
+            playbackTime: player.interpolatedTime(),
+            outputPresentationLatency: engine.outputPresentationLatency,
+            sampleRate: rate,
+            windowLength: targetWindow,
+            isLocked: control.isStemLocked
+        )
         isAligning = true
         Task { @MainActor [weak self] in
             let result = await KaraokeStemAlignmentResult.compute(
                 track: track,
                 live: live.samples,
-                windowLength: window,
-                predictedIndex: predicted,
-                radius: radius
+                liveSampleRate: graphRate,
+                windowLength: targetWindow,
+                predictedIndex: search.predictedIndex,
+                radius: search.radius
             )
             guard let self else { return }
             self.isAligning = false
@@ -774,7 +785,10 @@ extension KaraokeSession {
                   let result,
                   result.match.confidence >= KaraokeStemAligner.lockConfidence else { return }
             let match = result.match
-            let delta = match.stemIndex - (live.endIndex - window)
+            let matchedGraphIndex = abs(graphRate - rate) < 0.5
+                ? match.stemIndex
+                : Int((Double(match.stemIndex) * graphRate / rate).rounded())
+            let delta = matchedGraphIndex - (live.endIndex - liveWindow)
             if let adopted = self.lockPolicy.record(delta: delta) {
                 control.publishLock(delta: adopted, epoch: epoch)
                 plog("🎤 Karaoke: stem locked delta=\(adopted) confidence=\(String(format: "%.2f", match.confidence))")
@@ -967,7 +981,7 @@ extension KaraokeSession {
     private func record(_ reading: KaraokePitchAnalyzer.Reading, at time: TimeInterval, microphoneLag: TimeInterval) {
         // The reference comes from before the key change; the singer follows
         // the shifted key — the global one next to the speed included.
-        let shift = Double(availability == .available ? heardKeyShift : 0)
+        let shift = Double(playbackPassesThroughKaraokeGraph ? heardKeyShift : 0)
         referenceTrack.append(time: time, midiNote: reading.reference.map { $0 + shift })
         // The voice heard now answers audio rendered `lag` earlier.
         let sungTime = time - microphoneLag
@@ -1091,7 +1105,7 @@ extension KaraokeSession {
     // MARK: - Recording
 
     var canRecord: Bool {
-        microphoneState == .on && availability == .available && engine.karaokeRecordingTapNode != nil
+        microphoneState == .on && playbackPassesThroughKaraokeGraph && engine.karaokeRecordingTapNode != nil
             && !isPracticing
     }
 
@@ -1201,6 +1215,7 @@ extension KaraokeSession {
         } catch {
             plog("⚠️ Karaoke: recording failed to start: \(error.localizedDescription)")
             _ = microphone.finishTake()
+            Self.removeTemporaryRecordingFiles(accompanimentURL: accompanimentURL, voiceURL: voiceURL)
             recordingFailed = true
         }
     }
@@ -1215,6 +1230,7 @@ extension KaraokeSession {
         accompanimentWriter = nil
         let voice = microphone.finishTake()
         guard let accompanimentURL, let accompanimentFirst, let voice else {
+            Self.removeTemporaryRecordingFiles(accompanimentURL: accompanimentURL, voiceURL: voice?.url)
             plog("⚠️ Karaoke: recording missing take accompaniment=\(accompanimentFirst != nil) voice=\(voice != nil)")
             recordingFailed = true
             return
@@ -1227,9 +1243,11 @@ extension KaraokeSession {
         let inputLatency = microphone.inputLatency
         isMixingRecording = true
         Task { @MainActor [weak self] in
-            let result: URL?
-            do {
-                result = try await KaraokeMixdown.mix(
+            let result = await Self.mixAndCleanUpRecording(
+                accompanimentURL: accompanimentURL,
+                voiceURL: voice.url
+            ) {
+                try await KaraokeMixdown.mix(
                     accompaniment: .init(url: accompanimentURL, firstHostSeconds: accompanimentFirst),
                     voice: .init(url: voice.url, firstHostSeconds: voice.firstHostSeconds),
                     outputLatency: outputLatency,
@@ -1237,13 +1255,6 @@ extension KaraokeSession {
                     voiceGain: 1,
                     destination: destination
                 )
-            } catch {
-                plog("⚠️ Karaoke: mixdown failed: \(error.localizedDescription)")
-                result = nil
-            }
-            if result != nil {
-                try? FileManager.default.removeItem(at: accompanimentURL)
-                try? FileManager.default.removeItem(at: voice.url)
             }
             guard let self else { return }
             self.isMixingRecording = false
@@ -1273,53 +1284,5 @@ extension KaraokeSession {
         if completedPerformance?.recordingURL == url {
             completedPerformance?.recordingURL = nil
         }
-    }
-}
-
-// MARK: - 对齐(卡拉OK舞台与伴唱共用)
-
-/// 一次对齐的结果:人声轨在哪儿,以及播放信号里含了多少倍的它(`KaraokeStemAligner.gain`)。
-struct KaraokeStemAlignmentResult: Sendable {
-    let match: KaraokeStemAligner.Match
-    let gain: Double?
-
-    /// 在主线程外算:互相关要做几次长 FFT。
-    static func compute(
-        track: KaraokeStemTrack,
-        live: [Float],
-        windowLength: Int,
-        predictedIndex: Int,
-        radius: Int
-    ) async -> KaraokeStemAlignmentResult? {
-        await Task.detached(priority: .utility) { () -> KaraokeStemAlignmentResult? in
-            guard let range = KaraokeStemAligner.searchRange(
-                stemLength: track.frames,
-                windowLength: windowLength,
-                predictedIndex: predictedIndex - track.firstFrame,
-                radius: radius
-            ) else { return nil }
-            let excerpt = track.monoExcerpt(range)
-            guard var match = KaraokeStemAligner.match(
-                live: live,
-                excerpt: excerpt,
-                excerptStart: range.lowerBound
-            ) else { return nil }
-            let gain = KaraokeStemAligner.gain(
-                live: live,
-                excerpt: excerpt,
-                excerptStart: range.lowerBound,
-                stemIndex: match.stemIndex
-            )
-            match.stemIndex += track.firstFrame
-            return KaraokeStemAlignmentResult(match: match, gain: gain)
-        }.value
-    }
-}
-
-extension KaraokeStemGainEstimator {
-    /// 舞台与伴唱共用,取法见 `scale(replayGainEnabled:exactGain:)`。
-    @MainActor
-    func scale(appliesTo player: AudioPlayerService) -> Double {
-        scale(replayGainEnabled: player.playbackSettings.replayGainEnabled, exactGain: player.karaokeStemProgramGain)
     }
 }

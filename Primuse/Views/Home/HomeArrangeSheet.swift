@@ -286,6 +286,12 @@ extension HomeSectionKind {
         return defaults.object(forKey: key) as? Bool ?? HomeView.defaultSectionVisibility[key] ?? true
     }
 
+    /// 面板里写的名字。「我的歌单」起过别的标题时写那个,和首页上看到的一样。
+    func arrangeTitle(playlists stored: String) -> HomeArrangeRow.Title {
+        if self == .playlists, let named = HomePlaylistSelection.title(stored) { return .verbatim(named) }
+        return .key(title)
+    }
+
     /// 面板里画哪种示意图:按这一块此刻的样式,只有一种样子的区块按它的样子画。
     func arrangeSketch(style: HomeSectionLayoutStyle) -> HomeFreeformDisplayStyle {
         switch self {
@@ -310,6 +316,7 @@ struct HomeClassicArrangeSheet: View {
     @AppStorage(HomeSectionLayoutConfiguration.storageKey) private var layoutRawValue = ""
     @AppStorage(HomeWideSpanOverrides.storageKey) private var spansRawValue = ""
     @AppStorage(HomeWideArrangement.storageKey) private var arrangement: HomeWideArrangement = .automatic
+    @AppStorage(HomePlaylistSelection.titleStorageKey) private var playlistsTitle = ""
     /// 显隐开关分散在十几个键里,这里不逐个绑;面板自己改了开关之后加一,让列表重读。
     @State private var visibilityRevision = 0
 
@@ -322,11 +329,16 @@ struct HomeClassicArrangeSheet: View {
         let rows = order.map { section -> HomeArrangeRow in
             let style = layout.style(for: section)
             let configurable = HomeSectionLayoutPolicy.isConfigurable(section)
+            let layoutTitle = configurable ? NSLocalizedString(style.titleKey, comment: "") : ""
+            // 艺术家画成人像卡片时写明,示意图也换成卡片的。
+            let usesArtistCards = section == .topArtists && layout.artistStyle == .portraitCard
             return HomeArrangeRow(
                 id: section.rawValue,
-                title: .key(section.title),
-                detail: configurable ? NSLocalizedString(style.titleKey, comment: "") : "",
-                sketch: section.arrangeSketch(style: style),
+                title: section.arrangeTitle(playlists: playlistsTitle),
+                detail: usesArtistCards
+                    ? layoutTitle + " · " + NSLocalizedString(layout.artistStyle.titleKey, comment: "")
+                    : layoutTitle,
+                sketch: usesArtistCards ? .artistCards : section.arrangeSketch(style: style),
                 tintHex: nil,
                 isVisible: visibility[section] ?? true,
                 wideSpan: spans.span(for: section.rawValue),
@@ -382,7 +394,7 @@ struct HomeClassicArrangeSheet: View {
 
 // MARK: - 自由排版
 
-/// 自由排版方案的「调整顺序」面板,改的是正在用的那一套。
+/// 自由排版方案的「调整顺序」面板,列的是正在用的那一套;每一下改的都是画着这一行的那一套。
 struct HomeFreeformArrangeSheet: View {
     let focusedID: String?
 
@@ -416,30 +428,27 @@ struct HomeFreeformArrangeSheet: View {
             onMoveVisible: { source, destination in
                 let visibleIDs = blocks.filter(\.isVisible).map(\.id)
                 let moved = HomeArrangeOrderPolicy.moving(visibleIDs, fromOffsets: source, toOffset: destination)
-                mutateScheme { $0.reorderVisibleBlocks(moved) }
+                mutateScheme(scheme?.id) { $0.reorderVisibleBlocks(moved) }
             },
             onPlace: { id, position in
                 var visibleIDs = blocks.filter(\.isVisible).map(\.id)
                 guard let from = visibleIDs.firstIndex(of: id) else { return }
                 visibleIDs.remove(at: from)
                 visibleIDs.insert(id, at: min(max(position, 0), visibleIDs.count))
-                mutateScheme { $0.reorderVisibleBlocks(visibleIDs) }
+                mutateScheme(scheme?.id) { $0.reorderVisibleBlocks(visibleIDs) }
             },
             onSetVisible: { id, visible in
-                mutateScheme { $0.updateBlock(id: id) { $0.isVisible = visible } }
+                mutateScheme(scheme?.id) { $0.updateBlock(id: id) { $0.isVisible = visible } }
             },
             onSetSpan: { id, span in
-                mutateScheme { $0.updateBlock(id: id) { $0.wideSpan = span } }
+                mutateScheme(scheme?.id) { $0.updateBlock(id: id) { $0.wideSpan = span } }
             }
         )
     }
 
-    private func mutateScheme(_ transform: (inout HomeFreeformScheme) -> Void) {
-        var next = HomeFreeformWorkspace.decode(workspaceRawValue)
-        next.updateActiveScheme(transform)
-        let encoded = next.encoded()
-        guard encoded != workspaceRawValue else { return }
-        workspaceRawValue = encoded
+    private func mutateScheme(_ id: String?, _ transform: (inout HomeFreeformScheme) -> Void) {
+        guard let id, let next = HomeFreeformWorkspace.editing(workspaceRawValue, schemeID: id, transform) else { return }
+        workspaceRawValue = next
     }
 }
 #endif

@@ -2,7 +2,7 @@
 import PrimuseKit
 import SwiftUI
 
-/// 8 种区域展示方案的微型示意图(不堆砌说明文字,由图形本身直观传达排布形态)。
+/// 9 种区域展示方案的微型示意图(不堆砌说明文字,由图形本身直观传达排布形态)。
 struct HomeFreeformStyleSchematic: View {
     let style: HomeFreeformDisplayStyle
     var isSelected: Bool = false
@@ -141,6 +141,9 @@ struct HomeFreeformStyleSchematic: View {
                 }
                 .padding(3)
                 .background(secondaryFill.opacity(0.35), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+            case .artistCards:
+                HomeArtistCardsSchematic(strong: fill, soft: secondaryFill)
             }
         }
         .frame(width: 52, height: 34)
@@ -264,12 +267,14 @@ struct HomeFreeformArtworkThumb: View {
     }
 }
 
-/// 将解析好的区块(`HomeFreeformResolvedBlock`)按用户指定的 8 种展示方案渲染出来。
+/// 将解析好的区块(`HomeFreeformResolvedBlock`)按用户指定的 9 种展示方案渲染出来。
 struct HomeFreeformSectionStyleRenderer: View {
     let block: HomeFreeformBlock
     let resolved: HomeFreeformResolvedBlock
     var usesWideMetrics: Bool = false
     var isCompactHeight: Bool = false
+    /// 封面网格、块状、小卡片按哪种画布分列(`HomeGridPolicy`)。
+    var gridCanvas: HomeGridCanvas = .narrow
     var horizontalInset: CGFloat = 20
     var cardSurface: Color
     var currentPlayingSongID: String?
@@ -300,16 +305,21 @@ struct HomeFreeformSectionStyleRenderer: View {
             heroBannerView
         case .collageCard:
             collageCardView
+        case .artistCards:
+            artistCardsView
         }
+    }
+
+    /// 三种网格的列:手机竖着拿照用户选的列数排,更宽的画布按这一块真正拿到的宽度分列。
+    private var gridColumns: [GridItem] {
+        HomeGridPolicy.tracks(for: block.displayStyle, columns: block.columnCount, on: gridCanvas)?.gridItems() ?? []
     }
 
     // MARK: - 1. 块状 (Color Blocks)
 
     private var colorBlocksView: some View {
-        let cols = usesWideMetrics ? max(block.columnCount, 3) : block.columnCount
-        let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .top), count: max(2, cols))
         // Mac 首页是懒加载列表,这几种样式嵌在里面,格子都走 `LazyItemCell`。
-        return LazyVGrid(columns: gridColumns, spacing: 10) {
+        LazyVGrid(columns: gridColumns, spacing: 10) {
             ForEach(Array(resolved.items.enumerated()), id: \.element.id) { @Sendable index, item in LazyItemCell {
                 PMScrollingButton {
                     onActivateItem(item)
@@ -391,9 +401,7 @@ struct HomeFreeformSectionStyleRenderer: View {
     // MARK: - 2. 小卡片 (Compact Cards)
 
     private var compactCardsView: some View {
-        let cols = usesWideMetrics ? max(block.columnCount, 2) : block.columnCount
-        let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: max(1, cols))
-        return LazyVGrid(columns: gridColumns, spacing: 8) {
+        LazyVGrid(columns: gridColumns, spacing: 8) {
             ForEach(resolved.items) { @Sendable item in LazyItemCell {
                 PMScrollingButton {
                     onActivateItem(item)
@@ -488,10 +496,12 @@ struct HomeFreeformSectionStyleRenderer: View {
 
             Spacer(minLength: 8)
 
-            if isSongPayload(item) {
-                Image(systemName: isPlaying ? "waveform" : "play.fill")
+            if isPlaying {
+                SongRowPlayingWaveform(font: .caption.weight(.semibold))
+            } else if isSongPayload(item) {
+                Image(systemName: "play.fill")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(isPlaying ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                    .foregroundStyle(.tertiary)
             } else {
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
@@ -561,21 +571,9 @@ struct HomeFreeformSectionStyleRenderer: View {
     // MARK: - 5. 横向封面 (Cover Carousel)
 
     private var coverCarouselView: some View {
-        let cardWidth: CGFloat = switch (block.coverSize, usesWideMetrics) {
-        case (.large, true): 172
-        case (.large, false): 148
-        case (.small, true): 132
-        case (.small, false): 114
-        }
-        let configuredRows = isCompactHeight ? 1 : block.rowCount
-        let rowCount = max(1, min(configuredRows, max(1, resolved.items.count)))
-        let cellHeight = cardWidth + 42
-
+        let cardWidth = carouselCardWidth
         return ScrollView(.horizontal, showsIndicators: false) {
-            LazyHGrid(
-                rows: Array(repeating: GridItem(.fixed(cellHeight), spacing: 14, alignment: .top), count: rowCount),
-                spacing: 14
-            ) {
+            LazyHGrid(rows: carouselRows, spacing: 14) {
                 ForEach(resolved.items) { @Sendable item in LazyItemCell {
                     PMScrollingButton {
                         onActivateItem(item)
@@ -590,7 +588,7 @@ struct HomeFreeformSectionStyleRenderer: View {
         }
     }
 
-    private func squareCoverCard(_ item: HomeFreeformCardItem, width: CGFloat) -> some View {
+    func squareCoverCard(_ item: HomeFreeformCardItem, width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HomeFreeformArtworkThumb(
                 item: item,
@@ -614,12 +612,7 @@ struct HomeFreeformSectionStyleRenderer: View {
     // MARK: - 6. 封面网格 (Cover Grid)
 
     private var coverGridView: some View {
-        let gridColumns: [GridItem] = if usesWideMetrics {
-            [GridItem(.adaptive(minimum: block.columnCount >= 3 ? 136 : 164), spacing: 14, alignment: .top)]
-        } else {
-            Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: max(2, block.columnCount))
-        }
-        return LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 16) {
+        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 16) {
             ForEach(resolved.items) { @Sendable item in LazyItemCell {
                 PMScrollingButton {
                     onActivateItem(item)
@@ -926,7 +919,7 @@ struct HomeFreeformSectionStyleRenderer: View {
     // MARK: - Menus & Helpers
 
     @ViewBuilder
-    private func itemContextMenu(_ item: HomeFreeformCardItem) -> some View {
+    func itemContextMenu(_ item: HomeFreeformCardItem) -> some View {
         Button {
             onPlayItem(item, false)
         } label: {

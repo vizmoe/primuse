@@ -184,6 +184,7 @@ extension MacKeyboardShortcutStore {
     }
 
     func toggleMute(on player: AudioPlayerService) {
+        if let speaker = player.castingVolume { return speaker.toggleMute() }
         let current = player.audioEngine.userVolume
         if current > 0.0001 {
             lastNonZeroVolume = current

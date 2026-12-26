@@ -1489,6 +1489,7 @@
 "gapless_desc" = "बिना किसी साइलेंस गैप के ट्रैक के बीच निर्बाध रूप से संक्रमण।";
 "auto_continue_similar" = "समान गाने चलाते रहें";
 "auto_continue_similar_footer" = "कतार खत्म होने पर आपकी लाइब्रेरी से पिछले गानों जैसे गाने बजते रहते हैं। ये कतार में “ऑटोप्ले” के नीचे दिखते हैं। ऑडियोबुक, रेडियो और रिपीट पर इसका असर नहीं पड़ता।";
+"auto_continue_server_radio_footer" = "“गाना रेडियो का स्रोत” में “सिर्फ़ सर्वर” या “पहले सर्वर” चुना हो, तो गाना रेडियो के आगे के गाने सर्वर चुनता है।";
 "music_hold_seek" = "संगीत में दबाकर आगे या पीछे जाएँ";
 "music_hold_seek_smooth" = "सुचारू";
 "music_hold_seek_accelerate" = "धीरे-धीरे गति बढ़ाएँ";
@@ -2453,6 +2454,14 @@
 "metadata_reread_resume" = "जारी रखें";
 "metadata_reread_paused_format" = "रोका गया: %1$lld / %2$lld";
 "metadata_reread_cancelled_format" = "रद्द किया गया। पहले से पढ़े गए %lld गाने रखे गए हैं।";
+"tag_reread_counting" = "गाने गिने जा रहे हैं…";
+"tag_reread_confirm_message" = "फ़ाइलों के अंदर के शीर्षक, कलाकार, एल्बम और कवर फिर से पढ़े जाएँगे। आपके अपने बदलाव और आपके चुने हुए कवर वैसे ही रहेंगे।";
+"tag_reread_left_out_format" = "शामिल नहीं (%@): CUE शीट से बँटे ट्रैक, स्ट्रीम लिंक और म्यूज़िक सर्वर के गानों में पढ़ने लायक फ़ाइल टैग नहीं होते।";
+"tag_reread_large_note" = "इसमें थोड़ा समय लग सकता है। आप इसे संगीत स्रोत के पेज पर रोक या रद्द कर सकते हैं। Primuse बंद करने पर यह अगली बार खोलने पर आगे जारी रहेगा।";
+"tag_reread_server_tags_format" = "“%@” शीर्षक, कलाकार और कवर खुद देता है, इसलिए Primuse इन्हें फ़ाइलों से नहीं पढ़ता। इन्हें वहीं बदलें, फिर स्रोत को दोबारा स्कैन करें।";
+"tag_reread_nothing_to_read" = "यहाँ पढ़ने के लिए कोई फ़ाइल टैग नहीं है। CUE शीट से बँटे ट्रैक और स्ट्रीम लिंक के अपने टैग नहीं होते।";
+"tag_reread_already_listed" = "ये टैग पहले से दोबारा पढ़े जा रहे हैं";
+"tag_reread_stopped_note" = "इस जगह पढ़ते समय Primuse लगातार दो बार अचानक बंद हो गया, इसलिए यह यहीं रुक गया है। आगे बढ़ने के लिए “जारी रखें” चुनें।";
 "metadata_status_result_title" = "मेटाडेटा पढ़ने का परिणाम";
 "metadata_status_retry" = "पुनः प्रयास की आवश्यकता है";
 "metadata_status_retry_failed" = "समस्या गीतों का पुनः प्रयास करें";
@@ -3543,6 +3552,12 @@
 "server_favorite_refresh_mismatch" = "सर्वर ने एक पसंदीदा स्थिति लौटा दी जो अनुरोध से मेल नहीं खाती।";
 "server_favorite_unsupported" = "यह स्रोत सर्वर पसंदीदा का समर्थन नहीं करता है।";
 "server_favorite_update_failed_message" = "सर्वर पसंदीदा को अद्यतन नहीं किया जा सका। Primuse पिछली स्थिति को पुन: समन्वयित या पुनर्स्थापित किया गया।\n%@";
+"server_song_liked" = "पसंद किया गया";
+"server_song_unliked" = "पसंद हटाई गई";
+"server_song_like_failed_format" = "“%1$@” को पसंद नहीं किया जा सका: %2$@";
+"server_song_unlike_failed_format" = "“%1$@” की पसंद नहीं हटाई जा सकी: %2$@";
+"server_song_removed_on_device" = "यह गाना इस डिवाइस से हटाया गया है। पहले इसे स्रोत के पेज से बहाल करें।";
+"server_song_removed_from_library" = "यह गाना लाइब्रेरी से हटाया गया है।";
 "server_favorite_update_failed_title" = "पसंदीदा अपडेट नहीं किया जा सका";
 "server_play_count_label" = "सर्वर प्ले काउंट";
 "server_share_action" = "सार्वजनिक लिंक बनाएं";
@@ -5796,7 +5811,12 @@
 "tv_spoken_word_rate_unavailable" = "किसी दूसरे डिवाइस (जैसे AirPlay) पर चलाते समय केवल सामान्य गति उपलब्ध है।";
 "stats_spoken_word_time" = "ऑडियोबुक समय";
 "directory_tag_menu_title" = "इस फ़ोल्डर में क्या है";
-"directory_tag_hint" = "चुने गए फ़ोल्डर के पास वाले टैग पर टैप करके ऑडियोबुक चुनें, ताकि उसकी सामग्री संगीत की बजाय ऑडियोबुक शेल्फ़ में जाए। सब-फ़ोल्डर ऊपर वाले फ़ोल्डर के अनुसार चलते हैं, और उन्हें अलग से भी बदला जा सकता है।";
+"directory_tag_hint" = "चुने गए फ़ोल्डर के पास वाले टैग पर टैप करके ऑडियोबुक चुनें, ताकि उसकी सामग्री संगीत की बजाय ऑडियोबुक शेल्फ़ में जाए। सब-फ़ोल्डर ऊपर वाले फ़ोल्डर के अनुसार चलते हैं, और उन्हें अलग से भी बदला जा सकता है। किसी फ़ोल्डर को लाइब्रेरी से बाहर रखने के लिए “शामिल नहीं” चुनें; उसकी फ़ाइलें अपनी जगह रहेंगी।";
+"directory_tag_folder_only" = "विविध";
+"directory_tag_folder_only_caption" = "सिर्फ़ फ़ोल्डर में दिखेगा, गानों और शफ़ल में नहीं";
+"directory_tag_excluded" = "शामिल नहीं";
+"directory_tag_excluded_caption" = "लाइब्रेरी में नहीं दिखेगा, फ़ाइलें नहीं हटेंगी";
+"directory_tag_excluded_drive_caption" = "स्कैन पूरा होने पर लाइब्रेरी में नहीं दिखेगा, फ़ाइलें नहीं हटेंगी";
 "directory_tag_follows_format" = "“%@” के अनुसार";
 "directory_tag_follows_parent" = "ऊपर वाले फ़ोल्डर के अनुसार";
 "home_filter_clear_hint" = "सब कुछ दिखाने के लिए फिर से टैप करें";
@@ -5830,6 +5850,22 @@
 "home_spotlight_clear" = "खाली करें";
 "home_spotlight_all_radio" = "सभी स्टेशन";
 "home_spotlight_all_books" = "सभी ऑडियोबुक";
+"home_playlists_manage" = "होम पर प्लेलिस्ट";
+"home_playlists_title_header" = "शीर्षक";
+"home_playlists_title_footer" = "होम पर इस हिस्से के ऊपर दिखता है। सामान्य शीर्षक के लिए इसे खाली छोड़ दें।";
+"home_playlists_scope" = "दिखाएँ";
+"home_playlists_scope_all" = "सभी प्लेलिस्ट";
+"home_playlists_scope_chosen" = "चुनी हुई प्लेलिस्ट";
+"home_playlists_scope_all_footer" = "क्रम प्लेलिस्ट पेज जैसा ही रहता है। संख्या होम संपादक में तय करें।";
+"home_playlists_scope_chosen_footer_format" = "होम पर ये नीचे दिए क्रम में दिखती हैं, ज़्यादा से ज़्यादा %d। क्रम बदलने के लिए खींचें।";
+"home_playlists_none_title" = "कोई प्लेलिस्ट नहीं चुनी गई";
+"home_playlists_none_message" = "होम पर जो प्लेलिस्ट चाहिए, उन्हें अपनी पसंद के क्रम में चुनें।";
+"home_playlists_unavailable_title" = "चुनी हुई प्लेलिस्ट अभी नहीं दिख सकतीं";
+"home_playlists_unavailable_message" = "हो सकता है वे छिपी या हटाई गई हों, किसी बंद संगीत स्रोत की हों, या अभी इस डिवाइस पर सिंक न हुई हों। उपलब्ध होते ही वे होम पर लौट आएँगी।";
+"home_playlists_choose" = "प्लेलिस्ट चुनें";
+"home_playlists_unlisted_format" = "अभी न दिख सकने वाली प्लेलिस्ट: %d";
+"home_playlists_forget_title" = "ये प्लेलिस्ट होम से हटाएँ?";
+"home_playlists_forget_message" = "iCloud सिंक चालू होने पर ये आपके दूसरे डिवाइस के होम से भी हट जाएँगी, भले ही वहाँ अब भी दिख सकती हों। प्लेलिस्ट खुद नहीं हटाई जाएँगी।";
 "menu_bar_lyrics" = "मेनू बार में बोल";
 "menu_bar_lyrics_description" = "मेनू बार में Primuse आइकन के पास अभी गाई जा रही पंक्ति दिखाता है। सिंक किए गए बोल न हों तो गाने का नाम दिखता है।";
 
@@ -5895,6 +5931,7 @@
 "server_playlist_append_partial_message %lld %lld" = "%1$lld गाने जोड़े गए। %2$lld गाने सर्वर पर किसी ट्रैक से मेल नहीं खाए, इसलिए नहीं जोड़े गए।";
 "server_playlist_removed_locally" = "केवल इस डिवाइस पर इस प्लेलिस्ट से हटाया गया।";
 "server_playlist_append_footer" = "गाने सर्वर पर मौजूद प्लेलिस्ट में जोड़े जाते हैं। हटाने के लिए सर्वर पर प्लेलिस्ट संपादित करें।";
+"playlist_add_songs_server_scope_format" = "यह प्लेलिस्ट %@ पर है। इसमें केवल उसी सर्वर के गाने जोड़े जा सकते हैं।";
 
 // MARK: - Apple TV scraping
 "tv_scrape_match_title" = "मेटाडेटा खोजें";
@@ -6796,6 +6833,9 @@
 "catalog_prune_held_format" = "सर्वर सूची में अब वे %1$d गाने नहीं हैं जो पहले थे। गलती से हटने से बचाने के लिए इन्हें अभी रखा गया है; अगर %2$d और पूरे स्कैन में भी ये नहीं मिले, तो हटा दिए जाएँगे। इन्हें न रखना हो, तो “सर्वर पर हटाए गए गाने” को “तुरंत हटाएँ” पर करें।";
 "scan_prune_held_format" = "इस स्कैन में पिछली बार से %1$d गाने कम मिले; हो सकता है कि कोई ड्राइव या साझा फ़ोल्डर अभी माउंट न हो। सावधानी के लिए इन्हें रखा गया है, और अगर %2$d और पूरे स्कैन में भी ये नहीं मिलते, तो इन्हें हटा दिया जाएगा।";
 "scan_skipped_unreadable_folders_format" = "स्कैन पूरा हुआ। %d फ़ोल्डर पढ़े नहीं जा सके और छोड़ दिए गए; उनमें से जो गाने पहले से लाइब्रेरी में हैं, वे बने रहेंगे।";
+"scan_skipped_unreadable_book_format" = "स्कैन पूरा हुआ। सर्वर “%@” की सामग्री नहीं दे सका, इसलिए उसे छोड़ दिया गया; जो पहले से लाइब्रेरी में है, वह बना रहेगा। सर्वर पर इसे दोबारा स्कैन करने के बाद यह यहाँ अपने आप जुड़ जाएगा।";
+"scan_skipped_unreadable_books_format" = "स्कैन पूरा हुआ। सर्वर “%1$@” और अन्य (कुल %2$d) की सामग्री नहीं दे सका, इसलिए उन्हें छोड़ दिया गया; जो पहले से लाइब्रेरी में है, वह बना रहेगा। सर्वर पर इन्हें दोबारा स्कैन करने के बाद ये यहाँ अपने आप जुड़ जाएँगे।";
+"scan_refused_cue_sheets_format" = "स्कैन पूरा हुआ। %d CUE शीट या डिस्क इमेज पढ़ी नहीं जा सकीं, इसलिए इस बार उन्हें ट्रैक में नहीं बाँटा गया; लाइब्रेरी में पहले से मौजूद गाने बने रहेंगे। देख लें कि इस स्रोत का खाता उन फ़ाइलों को पढ़ सकता है, फिर दोबारा स्कैन करें।";
 "scan_download_quota_deferred_reads_format" = "स्कैन पूरा हुआ। %@ में डाउनलोड ट्रैफ़िक अपर्याप्त है, इसलिए इस बार CUE शीट और डिस्क इमेज ट्रैक में नहीं बाँटे गए; लाइब्रेरी में पहले से मौजूद गाने बने रहेंगे। डाउनलोड ट्रैफ़िक या प्लान जोड़ें, फिर पूरा करने के लिए दोबारा स्कैन करें।";
 "catalog_prune_mode_title" = "सर्वर पर हटाए गए गाने";
 "catalog_prune_mode_confirm" = "पुष्टि के बाद हटाएँ";
@@ -7493,6 +7533,9 @@
 
 "home_show_library_sections" = "श्रेणी टैब दिखाएँ";
 
+"home_artist_style_title" = "कलाकारों की दिखावट";
+"home_artist_style_round" = "गोल फ़ोटो";
+"home_artist_style_portraitCard" = "पोर्ट्रेट कार्ड";
 "home_hero_style_title" = "कार्ड शैली";
 "home_hero_style_carousel" = "3D कैरोसेल";
 "home_hero_style_featured" = "चुनिंदा कार्ड";
@@ -7713,6 +7756,8 @@
 
 "library_song_row_swipe_actions" = "गाने की पंक्ति पर स्वाइप क्रियाएँ";
 "library_song_row_show_source" = "संगीत स्रोत दिखाएँ";
+"library_song_row_quality_badge" = "गाने की पंक्ति में क्वालिटी बैज";
+"library_song_row_quality_badge_help" = "सिर्फ़ न्यूनतम मोड के लिए, जहाँ गानों की सूची कलाकार के नाम से पहले Hi-Res और DSD दिखाती है।";
 "library_song_row_show_dislike_icon" = "नापसंद का चिह्न दिखाएँ";
 "library_song_row_playlist_more_button" = "प्लेलिस्ट में और बटन दिखाएँ";
 "library_song_row_more_button_style" = "और बटन की शैली";
@@ -8069,6 +8114,8 @@
 "source_files_folder_count_format" = "लाइब्रेरी में: %d";
 "source_files_folder_outside" = "स्कैन नहीं होता";
 "source_files_not_in_library" = "अभी लाइब्रेरी में नहीं";
+"source_files_excluded_hint" = "यह फ़ोल्डर आपकी लाइब्रेरी से बाहर रखा गया है। इसकी फ़ाइलें आप यहाँ अब भी चला सकते हैं। फ़ोल्डर का टैग बदलने पर इसके गाने अपनी प्लेलिस्ट और पसंद के साथ वापस आ जाएँगे।";
+"source_files_excluded_drive_hint" = "चल रहे स्कैन में यहाँ मिले गाने स्कैन पूरा होने पर छिप जाएँगे।";
 "source_files_cue_songs_format" = "%d गाने";
 "source_files_other_files_format" = "अन्य फ़ाइलें: %d";
 "source_files_empty" = "यह फ़ोल्डर खाली है";
@@ -8080,6 +8127,7 @@
 "source_file_in_library" = "आपकी लाइब्रेरी में";
 "source_file_in_library_count_format" = "आपकी लाइब्रेरी में · %d गाने";
 "source_file_not_in_library_hint" = "यह फ़ाइल अभी आपकी लाइब्रेरी में नहीं है। यह फ़ोल्डर एक बार स्कैन करें, फिर यह दिखेगी।";
+"source_file_not_scanned_hint" = "यह फ़ाइल अभी स्कैन नहीं हुई है। इसका नाम या टैग बदलने के लिए यह फ़ोल्डर एक बार स्कैन करें।";
 "source_file_outside_scope_hint" = "यह फ़ोल्डर स्कैन दायरे में नहीं है। पहले इसे “निर्देशिकाएँ प्रबंधित करें” में जोड़ें।";
 "source_file_scan_folder" = "यह फ़ोल्डर स्कैन करें";
 "source_file_path" = "पथ";
@@ -8519,6 +8567,13 @@
 "player_lyrics_syllable_glow_description" = "डार्क मोड में गाए जा रहे शब्द के चारों ओर हल्की चमक जोड़ता है। बंद करने पर भी शब्द-दर-शब्द हाइलाइट चलता रहता है।";
 "player_lyrics_syllable_wave" = "शब्द-दर-शब्द लहर";
 "player_lyrics_syllable_wave_description" = "हर शब्द गाए जाते समय हल्का-सा ऊपर उठता है और फिर वापस बैठ जाता है, जैसे पंक्ति पर लहर चल रही हो; गाए गए शब्द ऊपर नहीं टिके रहते। केवल शब्द-दर-शब्द सिंक बोलों पर; \"गति कम करें\" या लो पावर मोड चालू होने पर रुक जाता है।";
+"tv_lyrics_syllable_wave_description" = "हर शब्द गाए जाते समय हल्का-सा ऊपर उठता है और फिर वापस बैठ जाता है, जैसे पंक्ति पर लहर चल रही हो; गाए गए शब्द ऊपर नहीं टिके रहते। केवल शब्द-दर-शब्द सिंक बोलों पर; \"गति कम करें\" चालू होने पर रुक जाता है।";
+"player_lyrics_wave_feel" = "लहर की चाल";
+"player_lyrics_wave_feel_lively" = "चुस्त";
+"player_lyrics_wave_feel_gentle" = "कोमल";
+"player_lyrics_wave_feel_description" = "चुस्त: गाया जा रहा शब्द तुरंत ऊपर उठता है। कोमल: शब्द थोड़ा पहले से धीरे-धीरे उठते हैं और धीरे-धीरे बैठते हैं, जिससे एक ही सहज लहर बनती है।";
+"player_lyrics_line_spacing" = "बोल की पंक्तियों का अंतराल";
+"player_lyrics_line_spacing_description" = "बोल की एक पंक्ति और अगली पंक्ति के बीच की दूरी।";
 "player_header_button_style_title" = "हेडर बटन शैली";
 "player_header_button_style_footer" = "टैप क्षेत्र कम किए बिना गीत के शीर्षक के पास पसंदीदा और मेनू बटन का रूप बदलता है।";
 "player_header_button_style_plain" = "सादा";
@@ -8527,6 +8582,7 @@
 "player_progress_opacity" = "प्रोग्रेस बार अपारदर्शिता";
 "player_volume_opacity" = "वॉल्यूम बार अपारदर्शिता";
 "player_airplay_bluetooth_glyph_title" = "Bluetooth डिवाइस आइकन";
+"player_airplay_output_glyph_title" = "AirPlay डिवाइस आइकन";
 "player_airplay_bluetooth_glyph_footer" = "ऑटोमैटिक नाम के आधार पर ईयरबड्स, हेडफ़ोन और स्पीकर पहचानता है, या सामान्य Bluetooth डिवाइस के लिए डिफ़ॉल्ट आइकन चुनें।";
 "player_airplay_bluetooth_glyph_auto" = "ऑटोमैटिक";
 "player_airplay_bluetooth_glyph_earbuds" = "ईयरबड्स";
@@ -8550,6 +8606,12 @@
 "player_audio_info_detail_hidden" = "कुछ नहीं";
 "player_audio_info_show_equalizer" = "इक्वलाइज़र जानकारी दिखाएँ";
 "player_audio_info_show_equalizer_footer" = "EQ चालू और बायपास न होने पर प्रोग्रेस बार के नीचे सक्रिय इक्वलाइज़र प्रीसेट दिखाता है।";
+"audio_quality_badge_title" = "क्वालिटी बैज";
+"audio_quality_badge_words" = "टेक्स्ट";
+"audio_quality_badge_symbol_words" = "आइकन और टेक्स्ट";
+"audio_quality_badge_symbol" = "सिर्फ़ आइकन";
+"audio_quality_badge_mac_help" = "प्लेयर में गाने के नाम के ऊपर लॉसलेस, Hi-Res, DSD और Dolby Atmos दिखाता है।";
+"audio_quality_badge_tv_help" = "प्लेयर में क्वालिटी बैज को टेक्स्ट, आइकन या दोनों के रूप में दिखाता है।";
 "now_playing_audio_eq_bypassed" = "%@ (हाई-फ़िडेलिटी मोड में बायपास)";
 
 "source_address_reading_fnconnect_gateway %@" = "FN Connect गेटवे (%@)";
@@ -8587,6 +8649,9 @@
 "song_radio_building" = "सॉन्ग रेडियो बनाया जा रहा है…";
 "song_radio_started_format" = "सॉन्ग रेडियो शुरू हुआ · आगे %d गाने";
 "song_radio_no_matches" = "और मिलते-जुलते गाने नहीं मिले";
+"song_radio_waiting_server" = "सर्वर मिलते-जुलते गाने ढूँढ रहा है…";
+"song_radio_server_no_answer" = "सर्वर ने समय पर जवाब नहीं दिया। थोड़ी देर बाद फिर कोशिश करें।";
+"song_radio_cancel" = "गाना रेडियो रद्द करें";
 "song_radio_source" = "गाना रेडियो का स्रोत";
 "song_radio_source_automatic" = "अपने आप";
 "song_radio_source_server_only" = "सिर्फ़ सर्वर";
@@ -8644,6 +8709,19 @@
 "varispeed_preset_nightcore" = "नाइटकोर";
 "varispeed_reset" = "Varispeed रीसेट करें";
 "varispeed_semitone_unit" = "सेमीटोन";
+"song_speed_pitch_only_this_song" = "सिर्फ़ इस गाने के लिए";
+"song_speed_pitch_only_this_song_note" = "चालू होने पर यहाँ की गति और की सिर्फ़ इस गाने पर लागू होती है। बाकी गाने पहले जैसे ही बजते हैं।";
+"song_speed_pitch_only_this_song_menu_note" = "बाकी गाने पहले जैसे ही बजते हैं";
+"song_speed_pitch_badge" = "यह गाना";
+"song_speed_pitch_transition_note" = "लगातार दो गानों की गति या की अलग होने पर गाना बिना क्रॉसफ़ेड और थोड़े अंतराल के साथ बदलता है।";
+"song_speed_pitch_unavailable_casting" = "कास्ट करते समय आवाज़ दूसरा डिवाइस चलाता है, इसलिए गति और की का असर नहीं होता। इस गाने की अपनी सेटिंग इस डिवाइस पर बजाने के लिए सहेजी रहती है।";
+"song_speed_pitch_unavailable_high_fidelity" = "हाई फिडेलिटी डायरेक्ट ऑडियो को बिना बदले आउटपुट डिवाइस तक भेजता है, इसलिए गति और की का असर नहीं होता। इन्हें इस्तेमाल करने के लिए इफ़ेक्ट्स आउटपुट पर स्विच करें।";
+"song_speed_pitch_use_general" = "सामान्य सेटिंग पर लौटें";
+"song_speed_pitch_settings_note" = "अभी बज रहे गाने की अपनी गति और की है, इसलिए यहाँ के बदलाव उस पर लागू नहीं होते।";
+"song_speed_pitch_list" = "अपनी गति वाले गाने";
+"song_speed_pitch_list_footer" = "ये गाने सामान्य सेटिंग की जगह अपनी गति और की पर बजते हैं। जोड़ने के लिए प्लेयर में “सिर्फ़ इस गाने के लिए” चालू करें।";
+"song_speed_pitch_list_empty" = "अभी कोई नहीं। गाना बजते समय गति या की के पास “सिर्फ़ इस गाने के लिए” चालू करें, वह यहाँ दिखेगा।";
+"song_speed_pitch_list_limit_format" = "ज़्यादा से ज़्यादा %lld गाने याद रखे जाते हैं; उसके बाद सबसे पुराने पहले हटते हैं। iCloud से आपके दूसरे डिवाइस पर सिंक होता है।";
 "music_haptics_title" = "म्यूज़िक हैप्टिक्स";
 "music_haptics_enabled" = "म्यूज़िक हैप्टिक्स सक्षम करें";
 "music_haptics_off" = "बंद";
@@ -9258,4 +9336,13 @@
 "playlist_page_continue_eyebrow" = "सुनना जारी रखें";
 "playlist_page_album_count_format" = "%lld एल्बम से";
 "playlist_page_in_progress" = "अधूरी प्लेलिस्ट";
+"playlist_page_liked_section" = "पसंदीदा";
+"playlist_card_style" = "कार्ड शैली";
+"playlist_card_style_sleeve" = "रिकॉर्ड कवर";
+"playlist_card_style_disc" = "डिस्क";
+"playlist_card_style_mosaic" = "कवर कोलाज";
 "playlist_page_progress_format" = "%2$lld में से ट्रैक %1$lld";
+
+"settings_precondition_enable_audio_cache" = "इस सेटिंग को बदलने के लिए प्लेबैक कैश चालू करें।";
+"settings_precondition_default_home_layout" = "इस सेटिंग को बदलने के लिए होम लेआउट को डिफ़ॉल्ट होम पर स्विच करें।";
+"recently_deleted_delete_item_confirm_format" = "क्या “%@” को हमेशा के लिए हटाना चाहते हैं? इसे पूर्ववत नहीं किया जा सकता।";

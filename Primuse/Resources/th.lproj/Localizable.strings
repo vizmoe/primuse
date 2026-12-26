@@ -1489,6 +1489,7 @@
 "gapless_desc" = "เปลี่ยนระหว่างแทร็กได้อย่างราบรื่นโดยไม่มีช่องว่างความเงียบ";
 "auto_continue_similar" = "เล่นเพลงที่คล้ายกันต่อ";
 "auto_continue_similar_footer" = "เมื่อคิวเล่นจบ เพลงในคลังที่คล้ายกับเพลงล่าสุดจะเล่นต่อ โดยแสดงในคิวใต้ “เล่นอัตโนมัติ” ไม่มีผลกับหนังสือเสียง วิทยุ และการเล่นซ้ำ";
+"auto_continue_server_radio_footer" = "หากตั้ง “แหล่งที่มาของวิทยุจากเพลง” เป็น “เฉพาะเซิร์ฟเวอร์” หรือ “ใช้เซิร์ฟเวอร์ก่อน” เซิร์ฟเวอร์จะเลือกเพลงที่เล่นต่อจากวิทยุจากเพลง";
 "music_hold_seek" = "กดค้างเพื่อเลื่อนเพลง";
 "music_hold_seek_smooth" = "ราบรื่น";
 "music_hold_seek_accelerate" = "เร็วขึ้นเรื่อย ๆ";
@@ -2453,6 +2454,14 @@
 "metadata_reread_resume" = "ดำเนินการต่อ";
 "metadata_reread_paused_format" = "หยุดชั่วคราว: %1$lld / %2$lld";
 "metadata_reread_cancelled_format" = "ยกเลิกแล้ว เก็บเพลงที่อ่านเสร็จแล้ว %lld เพลงไว้";
+"tag_reread_counting" = "กำลังนับเพลง…";
+"tag_reread_confirm_message" = "ระบบจะอ่านชื่อเพลง ศิลปิน อัลบั้ม และภาพปกที่ฝังอยู่ในไฟล์ใหม่ สิ่งที่คุณแก้ไขเองและภาพปกที่คุณเลือกไว้จะคงเดิม";
+"tag_reread_left_out_format" = "ไม่รวม (%@): แทร็กที่แบ่งด้วยไฟล์ CUE ลิงก์สตรีม และเพลงจากเซิร์ฟเวอร์เพลง ไม่มีแท็กไฟล์ให้อ่าน";
+"tag_reread_large_note" = "อาจใช้เวลาสักครู่ คุณหยุดชั่วคราวหรือยกเลิกได้ที่หน้าของแหล่งเพลง หากปิด Primuse ระบบจะอ่านต่อเมื่อเปิดครั้งถัดไป";
+"tag_reread_server_tags_format" = "“%@” ให้ชื่อเพลง ศิลปิน และภาพปกมาเอง Primuse จึงไม่อ่านจากไฟล์ แก้ไขที่นั่นแล้วสแกนแหล่งเพลงนี้อีกครั้ง";
+"tag_reread_nothing_to_read" = "ที่นี่ไม่มีแท็กไฟล์ให้อ่าน แทร็กที่แบ่งด้วยไฟล์ CUE และลิงก์สตรีมไม่มีแท็กของตัวเอง";
+"tag_reread_already_listed" = "กำลังอ่านแท็กเหล่านี้ใหม่อยู่แล้ว";
+"tag_reread_stopped_note" = "Primuse ปิดตัวโดยไม่คาดคิดสองครั้งติดกันขณะอ่านถึงตรงนี้ จึงหยุดไว้ที่นี่ก่อน เลือก “ดำเนินการต่อ” เพื่ออ่านต่อ";
 "metadata_status_result_title" = "ผลการอ่านเมทาดาทา";
 "metadata_status_retry" = "จำเป็นต้องลองอีกครั้ง";
 "metadata_status_retry_failed" = "ลองเพลงปัญหาอีกครั้ง";
@@ -3543,6 +3552,12 @@
 "server_favorite_refresh_mismatch" = "เซิร์ฟเวอร์ส่งคืนสถานะรายการโปรดที่ไม่ตรงกับคำขอ";
 "server_favorite_unsupported" = "แหล่งที่มานี้ไม่รองรับรายการโปรดของเซิร์ฟเวอร์";
 "server_favorite_update_failed_message" = "ไม่สามารถอัปเดตรายการโปรดของเซิร์ฟเวอร์ได้ Primuse ซิงค์ใหม่หรือกู้คืนสถานะก่อนหน้า\n%@";
+"server_song_liked" = "ทำเครื่องหมายว่าชอบแล้ว";
+"server_song_unliked" = "เลิกชอบแล้ว";
+"server_song_like_failed_format" = "ทำเครื่องหมายว่าชอบ “%1$@” ไม่ได้: %2$@";
+"server_song_unlike_failed_format" = "เลิกชอบ “%1$@” ไม่ได้: %2$@";
+"server_song_removed_on_device" = "เพลงนี้ถูกนำออกจากอุปกรณ์นี้แล้ว กู้คืนจากหน้าแหล่งที่มาก่อน";
+"server_song_removed_from_library" = "เพลงนี้ถูกนำออกจากคลังแล้ว";
 "server_favorite_update_failed_title" = "ไม่สามารถอัปเดตรายการโปรดได้";
 "server_play_count_label" = "จำนวนการเล่นเซิร์ฟเวอร์";
 "server_share_action" = "สร้างลิงก์สาธารณะ";
@@ -5796,7 +5811,12 @@
 "tv_spoken_word_rate_unavailable" = "ขณะเล่นผ่านอุปกรณ์อื่น (เช่น AirPlay) จะเล่นได้เฉพาะความเร็วปกติ";
 "stats_spoken_word_time" = "เวลาฟังหนังสือเสียง";
 "directory_tag_menu_title" = "เนื้อหาในโฟลเดอร์นี้";
-"directory_tag_hint" = "แตะป้ายข้างโฟลเดอร์ที่เลือกแล้วเลือก หนังสือเสียง เพื่อให้เนื้อหาในโฟลเดอร์ไปอยู่บนชั้นหนังสือเสียงแทนที่จะปนกับเพลง โฟลเดอร์ย่อยจะตามโฟลเดอร์ด้านบน และเปลี่ยนแยกเองได้";
+"directory_tag_hint" = "แตะป้ายข้างโฟลเดอร์ที่เลือกแล้วเลือก หนังสือเสียง เพื่อให้เนื้อหาในโฟลเดอร์ไปอยู่บนชั้นหนังสือเสียงแทนที่จะปนกับเพลง โฟลเดอร์ย่อยจะตามโฟลเดอร์ด้านบน และเปลี่ยนแยกเองได้ เลือก ไม่รวมในคลัง เพื่อไม่ให้โฟลเดอร์แสดงในคลัง โดยไฟล์ยังอยู่ที่เดิม";
+"directory_tag_folder_only" = "อื่นๆ";
+"directory_tag_folder_only_caption" = "แสดงเฉพาะในโฟลเดอร์ ไม่อยู่ในรายการเพลงและการสุ่มเล่น";
+"directory_tag_excluded" = "ไม่รวมในคลัง";
+"directory_tag_excluded_caption" = "ไม่แสดงในคลัง และไม่ลบไฟล์";
+"directory_tag_excluded_drive_caption" = "เมื่อสแกนเสร็จจะไม่แสดงในคลัง และไม่ลบไฟล์";
 "directory_tag_follows_format" = "ตาม “%@”";
 "directory_tag_follows_parent" = "ตามโฟลเดอร์ด้านบน";
 "home_filter_clear_hint" = "แตะอีกครั้งเพื่อแสดงทั้งหมด";
@@ -5830,6 +5850,22 @@
 "home_spotlight_clear" = "ล้าง";
 "home_spotlight_all_radio" = "สถานีทั้งหมด";
 "home_spotlight_all_books" = "หนังสือเสียงทั้งหมด";
+"home_playlists_manage" = "เพลย์ลิสต์ในหน้าหลัก";
+"home_playlists_title_header" = "ชื่อหัวข้อ";
+"home_playlists_title_footer" = "แสดงเหนือส่วนนี้ในหน้าหลัก เว้นว่างไว้เพื่อใช้ชื่อเดิม";
+"home_playlists_scope" = "แสดง";
+"home_playlists_scope_all" = "เพลย์ลิสต์ทั้งหมด";
+"home_playlists_scope_chosen" = "เพลย์ลิสต์ที่เลือก";
+"home_playlists_scope_all_footer" = "เรียงลำดับเหมือนหน้าเพลย์ลิสต์ ปรับจำนวนได้ในตัวแก้ไขหน้าหลัก";
+"home_playlists_scope_chosen_footer_format" = "หน้าหลักจะแสดงตามลำดับด้านล่าง สูงสุด %d รายการ ลากเพื่อเรียงลำดับใหม่";
+"home_playlists_none_title" = "ยังไม่ได้เลือกเพลย์ลิสต์";
+"home_playlists_none_message" = "เลือกเพลย์ลิสต์ที่ต้องการในหน้าหลัก แล้วจัดลำดับได้ตามใจ";
+"home_playlists_unavailable_title" = "เพลย์ลิสต์ที่เลือกยังแสดงไม่ได้";
+"home_playlists_unavailable_message" = "อาจถูกซ่อนหรือลบไปแล้ว อยู่ในแหล่งเพลงที่ปิดใช้งาน หรือยังไม่ได้ซิงค์มายังอุปกรณ์นี้ เมื่อพร้อมใช้งานแล้วจะกลับมาที่หน้าหลักเอง";
+"home_playlists_choose" = "เลือกเพลย์ลิสต์";
+"home_playlists_unlisted_format" = "เพลย์ลิสต์ที่แสดงไม่ได้ในตอนนี้: %d";
+"home_playlists_forget_title" = "นำเพลย์ลิสต์เหล่านี้ออกจากหน้าหลักไหม";
+"home_playlists_forget_message" = "เมื่อเปิดการซิงค์ iCloud เพลย์ลิสต์เหล่านี้จะถูกนำออกจากหน้าหลักของอุปกรณ์อื่นของคุณด้วย แม้ว่ายังแสดงที่นั่นได้ก็ตาม ตัวเพลย์ลิสต์จะไม่ถูกลบ";
 "menu_bar_lyrics" = "เนื้อเพลงในแถบเมนู";
 "menu_bar_lyrics_description" = "แสดงบรรทัดที่กำลังร้องข้างไอคอน Primuse ในแถบเมนู หากไม่มีเนื้อเพลงแบบซิงค์จะแสดงชื่อเพลงแทน";
 
@@ -5895,6 +5931,7 @@
 "server_playlist_append_partial_message %lld %lld" = "เพิ่มแล้ว %1$lld เพลง อีก %2$lld เพลงไม่พบแทร็กที่ตรงกันบนเซิร์ฟเวอร์จึงไม่ได้เพิ่ม";
 "server_playlist_removed_locally" = "นำออกจากเพลย์ลิสต์นี้บนอุปกรณ์นี้เท่านั้น";
 "server_playlist_append_footer" = "เพลงจะถูกเพิ่มลงในเพลย์ลิสต์บนเซิร์ฟเวอร์ หากต้องการนำออก ให้แก้ไขเพลย์ลิสต์บนเซิร์ฟเวอร์";
+"playlist_add_songs_server_scope_format" = "เพลย์ลิสต์นี้อยู่บน %@ เพิ่มได้เฉพาะเพลงจากเซิร์ฟเวอร์นั้น";
 
 // MARK: - Apple TV scraping
 "tv_scrape_match_title" = "ค้นหาเมทาดาทา";
@@ -6796,6 +6833,9 @@
 "catalog_prune_held_format" = "แคตตาล็อกของเซิร์ฟเวอร์ไม่มีเพลง %1$d เพลงที่เคยมีอีกต่อไป ระบบเก็บไว้ก่อนเผื่อเป็นความผิดพลาดชั่วคราว และจะนำออกถ้าสแกนแบบเต็มอีก %2$d ครั้งแล้วยังไม่พบ หากไม่ต้องการเก็บไว้ ให้เปลี่ยน “เพลงที่ถูกลบบนเซิร์ฟเวอร์” เป็น “นำออกทันที”";
 "scan_prune_held_format" = "การสแกนครั้งนี้พบเพลงน้อยกว่าครั้งก่อน %1$d เพลง อาจเป็นเพราะไดรฟ์หรือโฟลเดอร์ที่แชร์ยังไม่ได้เชื่อมต่อ จึงเก็บไว้ก่อนเพื่อป้องกันการลบผิด และจะนำออกหากสแกนแบบเต็มอีก %2$d ครั้งแล้วยังไม่พบ";
 "scan_skipped_unreadable_folders_format" = "สแกนเสร็จแล้ว มี %d โฟลเดอร์ที่อ่านไม่ได้และถูกข้ามไป เพลงเดิมจากโฟลเดอร์เหล่านั้นยังอยู่ในคลังเพลง";
+"scan_skipped_unreadable_book_format" = "สแกนเสร็จแล้ว เซิร์ฟเวอร์ส่งเนื้อหาของ “%@” ไม่ได้จึงข้ามไป เนื้อหาเดิมในคลังยังอยู่ เมื่อสแกนรายการนี้ใหม่บนเซิร์ฟเวอร์แล้ว ที่นี่จะเพิ่มให้เอง";
+"scan_skipped_unreadable_books_format" = "สแกนเสร็จแล้ว เซิร์ฟเวอร์ส่งเนื้อหาของ “%1$@” และรายการอื่น (รวม %2$d รายการ) ไม่ได้จึงข้ามไป เนื้อหาเดิมในคลังยังอยู่ เมื่อสแกนรายการเหล่านี้ใหม่บนเซิร์ฟเวอร์แล้ว ที่นี่จะเพิ่มให้เอง";
+"scan_refused_cue_sheets_format" = "สแกนเสร็จแล้ว มีไฟล์ CUE หรืออิมเมจแผ่น %d รายการที่อ่านไม่ได้ ครั้งนี้จึงยังไม่ได้แยกเป็นแทร็ก เพลงเดิมในคลังเพลงยังอยู่ครบ ตรวจสอบว่าบัญชีของแหล่งที่มานี้อ่านไฟล์เหล่านั้นได้ แล้วสแกนอีกครั้ง";
 "scan_download_quota_deferred_reads_format" = "สแกนเสร็จแล้ว %@ มีทราฟฟิกดาวน์โหลดไม่เพียงพอ ครั้งนี้จึงยังไม่ได้แยกไฟล์ CUE และอิมเมจแผ่นเป็นแทร็ก เพลงเดิมในคลังเพลงยังอยู่ครบ ซื้อทราฟฟิกดาวน์โหลดหรือแพ็กเกจ แล้วสแกนอีกครั้งเพื่อเติมให้ครบ";
 "catalog_prune_mode_title" = "เพลงที่ถูกลบบนเซิร์ฟเวอร์";
 "catalog_prune_mode_confirm" = "นำออกหลังยืนยัน";
@@ -7493,6 +7533,9 @@
 
 "home_show_library_sections" = "แสดงแท็บหมวดหมู่";
 
+"home_artist_style_title" = "รูปแบบศิลปิน";
+"home_artist_style_round" = "รูปวงกลม";
+"home_artist_style_portraitCard" = "การ์ดภาพศิลปิน";
 "home_hero_style_title" = "รูปแบบการ์ด";
 "home_hero_style_carousel" = "แกลเลอรี 3 มิติ";
 "home_hero_style_featured" = "การ์ดแนะนำ";
@@ -7713,6 +7756,8 @@
 
 "library_song_row_swipe_actions" = "การปัดแถวเพลงเพื่อแสดงคำสั่ง";
 "library_song_row_show_source" = "แสดงแหล่งเพลง";
+"library_song_row_quality_badge" = "ป้ายคุณภาพเสียงในแถวเพลง";
+"library_song_row_quality_badge_help" = "ใช้เฉพาะในโหมดขั้นต่ำ ซึ่งรายการเพลงจะแสดงป้าย Hi-Res และ DSD หน้าชื่อศิลปิน";
 "library_song_row_show_dislike_icon" = "แสดงไอคอนไม่ชอบ";
 "library_song_row_playlist_more_button" = "แสดงปุ่มเพิ่มเติมในเพลย์ลิสต์";
 "library_song_row_more_button_style" = "รูปแบบปุ่มเพิ่มเติม";
@@ -8069,6 +8114,8 @@
 "source_files_folder_count_format" = "มีในคลัง %d เพลง";
 "source_files_folder_outside" = "ไม่สแกน";
 "source_files_not_in_library" = "ยังไม่อยู่ในคลัง";
+"source_files_excluded_hint" = "โฟลเดอร์นี้ไม่แสดงในคลัง แต่ยังเล่นไฟล์จากหน้านี้ได้ เปลี่ยนป้ายของโฟลเดอร์แล้วเพลงจะกลับมาพร้อมเพลย์ลิสต์และเพลงที่ชอบ";
+"source_files_excluded_drive_hint" = "เพลงที่พบที่นี่ระหว่างสแกนจะถูกซ่อนเมื่อสแกนเสร็จ";
 "source_files_cue_songs_format" = "%d เพลง";
 "source_files_other_files_format" = "ไฟล์อื่นอีก %d ไฟล์";
 "source_files_empty" = "โฟลเดอร์นี้ว่างเปล่า";
@@ -8080,6 +8127,7 @@
 "source_file_in_library" = "อยู่ในคลังเพลง";
 "source_file_in_library_count_format" = "อยู่ในคลังเพลง · %d เพลง";
 "source_file_not_in_library_hint" = "ไฟล์นี้ยังไม่อยู่ในคลัง สแกนโฟลเดอร์นี้หนึ่งครั้งแล้วจะปรากฏ";
+"source_file_not_scanned_hint" = "ไฟล์นี้ยังไม่ได้สแกน สแกนโฟลเดอร์นี้หนึ่งครั้งเพื่อเปลี่ยนชื่อหรือแก้ไขแท็ก";
 "source_file_outside_scope_hint" = "โฟลเดอร์นี้อยู่นอกขอบเขตการสแกน เลือกโฟลเดอร์นี้ใน “จัดการไดเรกทอรี” ก่อน";
 "source_file_scan_folder" = "สแกนโฟลเดอร์นี้";
 "source_file_path" = "พาธ";
@@ -8519,6 +8567,13 @@
 "player_lyrics_syllable_glow_description" = "เพิ่มแสงเรืองนุ่มนวลรอบคำที่กำลังร้องในโหมดมืด เมื่อปิดยังคงการไล่ไฮไลต์ทีละคำไว้";
 "player_lyrics_syllable_wave" = "คลื่นทีละคำ";
 "player_lyrics_syllable_wave_description" = "คำที่กำลังร้องจะลอยขึ้นเบา ๆ แล้วกลับที่เดิม เหมือนคลื่นที่วิ่งผ่านบรรทัด แทนการลอยค้างไว้ ใช้ได้กับเนื้อเพลงที่ซิงค์ทีละคำเท่านั้น และจะหยุดเมื่อเปิด \"ลดการเคลื่อนไหว\" หรือโหมดประหยัดพลังงาน";
+"tv_lyrics_syllable_wave_description" = "คำที่กำลังร้องจะลอยขึ้นเบา ๆ แล้วกลับที่เดิม เหมือนคลื่นที่วิ่งผ่านบรรทัด แทนการลอยค้างไว้ ใช้ได้กับเนื้อเพลงที่ซิงค์ทีละคำเท่านั้น และจะหยุดเมื่อเปิด \"ลดการเคลื่อนไหว\" ";
+"player_lyrics_wave_feel" = "ลักษณะของคลื่น";
+"player_lyrics_wave_feel_lively" = "กระฉับกระเฉง";
+"player_lyrics_wave_feel_gentle" = "นุ่มนวล";
+"player_lyrics_wave_feel_description" = "กระฉับกระเฉง: คำที่กำลังร้องจะลอยขึ้นทันที นุ่มนวล: คำจะค่อย ๆ ลอยขึ้นก่อนเล็กน้อยแล้วค่อย ๆ ลง เป็นคลื่นเดียวที่ต่อเนื่อง";
+"player_lyrics_line_spacing" = "ระยะห่างบรรทัดเนื้อเพลง";
+"player_lyrics_line_spacing_description" = "ระยะห่างระหว่างเนื้อเพลงบรรทัดหนึ่งกับบรรทัดถัดไป";
 "player_header_button_style_title" = "รูปแบบปุ่มส่วนหัว";
 "player_header_button_style_footer" = "เปลี่ยนรูปแบบปุ่มถูกใจและเมนูข้างชื่อเพลงโดยไม่ลดพื้นที่การแตะ";
 "player_header_button_style_plain" = "เรียบง่าย";
@@ -8527,6 +8582,7 @@
 "player_progress_opacity" = "ความทึบของแถบความคืบหน้า";
 "player_volume_opacity" = "ความทึบของแถบระดับเสียง";
 "player_airplay_bluetooth_glyph_title" = "ไอคอนอุปกรณ์ Bluetooth";
+"player_airplay_output_glyph_title" = "ไอคอนอุปกรณ์ AirPlay";
 "player_airplay_bluetooth_glyph_footer" = "โหมดอัตโนมัติจะแยกหูฟังเอียร์บัด หูฟังแบบครอบหู และลำโพงจากชื่ออุปกรณ์ หรือเลือกไอคอนเริ่มต้นสำหรับอุปกรณ์ Bluetooth ทั่วไป";
 "player_airplay_bluetooth_glyph_auto" = "อัตโนมัติ";
 "player_airplay_bluetooth_glyph_earbuds" = "เอียร์บัด";
@@ -8550,6 +8606,12 @@
 "player_audio_info_detail_hidden" = "ไม่แสดง";
 "player_audio_info_show_equalizer" = "แสดงข้อมูลอีควอไลเซอร์";
 "player_audio_info_show_equalizer_footer" = "แสดงพรีเซ็ตอีควอไลเซอร์ที่ใช้งานอยู่ใต้แถบความคืบหน้าเมื่อเปิด EQ และไม่ได้บายพาส";
+"audio_quality_badge_title" = "ป้ายคุณภาพเสียง";
+"audio_quality_badge_words" = "ข้อความ";
+"audio_quality_badge_symbol_words" = "ไอคอนและข้อความ";
+"audio_quality_badge_symbol" = "ไอคอนเท่านั้น";
+"audio_quality_badge_mac_help" = "แสดงป้ายลอสเลส, Hi-Res, DSD และ Dolby Atmos เหนือชื่อเพลงในเครื่องเล่น";
+"audio_quality_badge_tv_help" = "แสดงป้ายคุณภาพเสียงในเครื่องเล่นเป็นข้อความ ไอคอน หรือทั้งสองอย่าง";
 "now_playing_audio_eq_bypassed" = "%@ (บายพาสในโหมดความเที่ยงตรงสูง)";
 
 "source_address_reading_fnconnect_gateway %@" = "เกตเวย์ FN Connect (%@)";
@@ -8587,6 +8649,9 @@
 "song_radio_building" = "กำลังสร้างวิทยุเพลง…";
 "song_radio_started_format" = "เริ่มวิทยุเพลงแล้ว · ถัดไป %d เพลง";
 "song_radio_no_matches" = "ไม่พบเพลงที่คล้ายกันเพิ่มเติม";
+"song_radio_waiting_server" = "เซิร์ฟเวอร์กำลังค้นหาเพลงที่คล้ายกัน…";
+"song_radio_server_no_answer" = "เซิร์ฟเวอร์ไม่ตอบกลับทันเวลา โปรดลองอีกครั้งในอีกสักครู่";
+"song_radio_cancel" = "ยกเลิกวิทยุจากเพลง";
 "song_radio_source" = "แหล่งที่มาของวิทยุจากเพลง";
 "song_radio_source_automatic" = "อัตโนมัติ";
 "song_radio_source_server_only" = "เฉพาะเซิร์ฟเวอร์";
@@ -8644,6 +8709,19 @@
 "varispeed_preset_nightcore" = "ไนท์คอร์";
 "varispeed_reset" = "รีเซ็ต Varispeed";
 "varispeed_semitone_unit" = "ครึ่งเสียง";
+"song_speed_pitch_only_this_song" = "ใช้กับเพลงนี้เท่านั้น";
+"song_speed_pitch_only_this_song_note" = "เมื่อเปิด ความเร็วและคีย์ตรงนี้จะใช้กับเพลงนี้เท่านั้น เพลงอื่นยังเป็นเหมือนเดิม";
+"song_speed_pitch_only_this_song_menu_note" = "เพลงอื่นยังใช้ความเร็วและคีย์เดิม";
+"song_speed_pitch_badge" = "เพลงนี้";
+"song_speed_pitch_transition_note" = "เมื่อสองเพลงที่ต่อกันมีความเร็วหรือคีย์ต่างกัน จะเปลี่ยนเพลงโดยไม่ครอสเฟดและมีช่วงเว้นสั้นๆ";
+"song_speed_pitch_unavailable_casting" = "ขณะส่งเสียงไปอุปกรณ์อื่น อุปกรณ์นั้นเป็นผู้เล่นเสียง ความเร็วและคีย์จึงไม่มีผล ค่าของเพลงนี้จะเก็บไว้ใช้เมื่อเล่นบนอุปกรณ์นี้";
+"song_speed_pitch_unavailable_high_fidelity" = "โหมดความเที่ยงตรงสูงโดยตรงส่งเสียงไปยังอุปกรณ์เอาต์พุตตามต้นฉบับ ความเร็วและคีย์จึงไม่มีผล เปลี่ยนเป็นเอาต์พุตแบบมีเอฟเฟกต์เพื่อใช้งาน";
+"song_speed_pitch_use_general" = "กลับไปใช้ค่าทั่วไป";
+"song_speed_pitch_settings_note" = "เพลงที่กำลังเล่นมีความเร็วและคีย์ของตัวเอง การเปลี่ยนตรงนี้จึงไม่มีผลกับเพลงนั้น";
+"song_speed_pitch_list" = "เพลงที่ตั้งความเร็วแยกไว้";
+"song_speed_pitch_list_footer" = "เพลงเหล่านี้ใช้ความเร็วและคีย์ของตัวเองแทนค่าทั่วไป เปิด “ใช้กับเพลงนี้เท่านั้น” ในหน้าเล่นเพลงเพื่อเพิ่ม";
+"song_speed_pitch_list_empty" = "ยังไม่มี ขณะเล่นเพลง ให้เปิด “ใช้กับเพลงนี้เท่านั้น” ตรงความเร็วหรือคีย์ แล้วเพลงจะแสดงที่นี่";
+"song_speed_pitch_list_limit_format" = "จำได้สูงสุด %lld เพลง หลังจากนั้นเพลงที่ตั้งไว้นานที่สุดจะถูกเอาออกก่อน ซิงค์กับอุปกรณ์อื่นของคุณผ่าน iCloud";
 "music_haptics_title" = "การสั่นตามจังหวะเพลง";
 "music_haptics_enabled" = "เปิดใช้การสั่นตามจังหวะเพลง";
 "music_haptics_off" = "ปิด";
@@ -9258,4 +9336,13 @@
 "playlist_page_continue_eyebrow" = "ฟังต่อ";
 "playlist_page_album_count_format" = "จาก %lld อัลบั้ม";
 "playlist_page_in_progress" = "เพลย์ลิสต์ที่ฟังค้างไว้";
+"playlist_page_liked_section" = "รายการโปรด";
+"playlist_card_style" = "รูปแบบการ์ด";
+"playlist_card_style_sleeve" = "ซองแผ่นเสียง";
+"playlist_card_style_disc" = "แผ่นดิสก์";
+"playlist_card_style_mosaic" = "คอลลาจภาพปก";
 "playlist_page_progress_format" = "เพลงที่ %1$lld จาก %2$lld";
+
+"settings_precondition_enable_audio_cache" = "เปิดใช้งานแคชการเล่นเพื่อปรับการตั้งค่านี้";
+"settings_precondition_default_home_layout" = "เปลี่ยนรูปแบบหน้าแรกเป็นหน้าแรกเริ่มต้นเพื่อปรับการตั้งค่านี้";
+"recently_deleted_delete_item_confirm_format" = "ต้องการลบ “%@” อย่างถาวรหรือไม่ การดำเนินการนี้ไม่สามารถเลิกทำได้";

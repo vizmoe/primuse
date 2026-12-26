@@ -31,6 +31,7 @@ final class PrimuseAppDelegate: NSObject, UIApplicationDelegate {
         // 第一件事：先把上次没跑完的启动记下来，再给这次立哨兵。排在任何
         // 可能崩的东西之前，否则这次启动自己就报不出来了。
         LaunchDiagnostics.begin()
+        BackgroundGPURenderGate.shared.startObserving()
         // 系统会跨启动保留已翻译的快捷菜单；切换语言后立即更新，无须等曲库恢复或再次退到后台。
         application.shortcutItems = HomeScreenQuickAction.localizedShortcutItems(application.shortcutItems ?? [])
         application.registerForRemoteNotifications()
@@ -40,7 +41,7 @@ final class PrimuseAppDelegate: NSObject, UIApplicationDelegate {
         FollowUpTapRecognizer.install()
         // 年度报告: 启动时把 PlayHistoryStore 按年份归档, 防止 5000 条 FIFO 上限把跨年的早期月份裁掉。详见 Docs/YearlyReport.md §二。
         Task { @MainActor in
-            PlayHistoryArchiver.runIfNeeded()
+            PlayHistoryArchiver.runIfNeeded(); LyricsLiveActivityLaunchCleanup.cleanupOrphanedActivities()
         }
         return true
     }
@@ -497,8 +498,8 @@ final class PrimuseAppDelegate: NSObject, NSApplicationDelegate {
             RadioTitleHistoryStore.sharedIfLoaded?.flush()
             AppServices.shared.radioStationsStore.flushPendingPersist()
             AppServices.shared.playerService.persistPlaybackSession(flushImmediately: true)
-            // 排在后台队列里还没落盘的目录写入, 退出前同步做完。
-            AppServices.shared.musicLibrary.commitQueuedCatalogWritesBeforeExit()
+            AppServices.shared.metadataBackfill.saveTagRereadsBeforeExit()
+            AppServices.shared.musicLibrary.commitQueuedCatalogWritesBeforeExit() // 排在后台队列里还没落盘的目录写入, 退出前同步做完。
             // 独占的设备和改过的位深在退出时还回去。
             AppServices.shared.playerService.audioEngine.releaseExclusiveOutput(restoringFormats: true)
         }
@@ -705,15 +706,9 @@ final class PrimuseAppDelegate: NSObject, NSApplicationDelegate {
             case .one: services.playerService.repeatMode = .off
             }
         case .volumeUp:
-            services.playerService.setPlaybackVolume(min(
-                1,
-                services.playerService.audioEngine.userVolume + 0.05
-            ))
+            services.playerService.adjustPlaybackVolume(by: 0.05)
         case .volumeDown:
-            services.playerService.setPlaybackVolume(max(
-                0,
-                services.playerService.audioEngine.userVolume - 0.05
-            ))
+            services.playerService.adjustPlaybackVolume(by: -0.05)
         case .toggleMute:
             MacKeyboardShortcutStore.shared.toggleMute(on: services.playerService)
         case .toggleLike:
@@ -965,6 +960,9 @@ final class BackgroundLibraryMaintenanceCoordinator {
         await sceneSettleTask?.value
     }
 
+    /// 排过整理的活、还没有收掉。
+    var hasPendingMaintenance: Bool { searchIndexTask != nil || cacheCleanupTask != nil }
+
     func cancelMaintenance() {
         searchIndexTask?.cancel()
         searchIndexTask = nil
@@ -1061,14 +1059,9 @@ final class RebuildableMemoryReliefCoordinator {
         library?.releaseRebuildableCaches()
         CachedArtworkView.purgeDecodedImageCache()
         PlayerBackdropMemoryCache.shared.removeAll()
-        AnimatedArtworkFrameCache.applyBudget(
-            DecodedImageCacheBudget.limit(for: .animatedArtwork, inBackground: isDecodedImageBudgetLowered, carPlayActive: false),
-            purge: true
-        )
-        ScrapeReviewImageCache.applyBudgetToAll(
-            DecodedImageCacheBudget.limit(for: .scrapeReview, inBackground: isDecodedImageBudgetLowered, carPlayActive: false),
-            purge: true
-        )
+        ImmersiveWatercolorCaches.purgeAll()
+        AnimatedArtworkFrameCache.applyBudget(DecodedImageCacheBudget.limit(for: .animatedArtwork, inBackground: isDecodedImageBudgetLowered, carPlayActive: false), purge: true)
+        ScrapeReviewImageCache.applyBudgetToAll(DecodedImageCacheBudget.limit(for: .scrapeReview, inBackground: isDecodedImageBudgetLowered, carPlayActive: false), purge: true)
         #if os(iOS)
         if !Self.isCarPlaySceneActive {
             Self.removeCarPlayArtworkCaches()
@@ -1100,6 +1093,7 @@ final class RebuildableMemoryReliefCoordinator {
         }
         CachedArtworkView.applyDecodedImageBudget(limit(.artworkViews), purge: purge)
         PlayerBackdropMemoryCache.shared.applyBudget(limit(.playerBackdrop), purge: purge)
+        if purge { ImmersiveWatercolorCaches.purgeAll() }
         AnimatedArtworkFrameCache.applyBudget(limit(.animatedArtwork), purge: purge)
         ScrapeReviewImageCache.applyBudgetToAll(limit(.scrapeReview), purge: purge)
         if inBackground, purge {
@@ -1418,20 +1412,6 @@ private struct PlaybackArtworkThemeObserver: View {
     }
 }
 
-private struct PlaybackActivityObserver: View {
-    let player: AudioPlayerService
-    let onChange: (Bool) -> Void
-
-    var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .accessibilityHidden(true)
-            .onChange(of: player.isPlaybackActive) { _, isActive in
-                onChange(isActive)
-            }
-    }
-}
-
 /// Observe tint at its modifier boundary so artwork changes do not rebuild
 /// the scene's navigation content before propagating the new color.
 private struct AppThemeTintModifier: ViewModifier {
@@ -1657,8 +1637,9 @@ struct PrimuseApp: App {
     #endif
 
     @AppStorage("primuse.iCloudSyncEnabled") private var iCloudSyncEnabled: Bool = true
-    /// DLNA 接收器持久开关。打开后启动时自动 start, 不需要进 Settings 触发。
+    #if os(iOS)
     @AppStorage("dlna.rendererEnabled") private var dlnaRendererEnabled: Bool = false
+    #endif
     @Environment(\.scenePhase) private var scenePhase
 
     /// 后台认证失败后，由来源类型选择对应的凭据恢复界面。
@@ -1915,18 +1896,13 @@ struct PrimuseApp: App {
                     try? await Task.sleep(for: .milliseconds(350))
                     guard !Task.isCancelled else { return }
                     musicLibrary.startPendingCatalogueRead()
-                    // Stage 2b: DLNA 渲染器只起 HTTP/SSDP 与播放器观察, 不读
-                    // 资料库, 没有理由排在库发布之后。
+                    // Stage 2b: DLNA 渲染器只在 iOS 提供设置入口，macOS 不自动启动监听。
+                    #if os(iOS)
                     if dlnaRendererEnabled {
-                        // keepAlive 开关由 @AppStorage("dlna.keepAlive") 持久;重启后
-                        // renderer.keepAliveInBackground 默认是 false,必须在这里回读
-                        // 应用,否则后台保活设置重启后静默失效。start() 内部的
-                        // syncKeepAliveState 会兜底调度,set 顺序不敏感。
-                        dlnaRenderer.setKeepAliveInBackground(
-                            UserDefaults.standard.bool(forKey: "dlna.keepAlive")
-                        )
+                        dlnaRenderer.setKeepAliveInBackground(UserDefaults.standard.bool(forKey: "dlna.keepAlive"))
                         dlnaRenderer.start()
                     }
+                    #endif
                     await AppServices.shared.completeDeferredStartup()
                     playerService.autoplayRestoredSessionIfEnabled()
                     // This task keeps the `scenePhase` copy captured when the
@@ -2272,7 +2248,7 @@ struct PrimuseApp: App {
                         }
                         // 有要传的整库快照时当场要一段后台时间,撑过场景收尾和上传(DL6)。
                         LifecycleSnapshotUploadCoordinator.shared.sceneWillSettleInBackground(
-                            syncEnabled: iCloudSyncEnabled, isPlaybackActive: playerService.isPlaybackActive
+                            syncEnabled: iCloudSyncEnabled, isPlaybackActive: playerService.isPlaybackActive, hasPendingSmallState: musicLibrary.hasPendingPortableSnapshotChanges
                         )
                         BackgroundLibraryMaintenanceCoordinator.shared.scheduleSceneSettle {
                             musicLibrary.endSceneTransitionQuiescence()
@@ -2470,55 +2446,13 @@ struct PrimuseApp: App {
                 }
                 .background {
                     PlaybackActivityObserver(player: playerService) { isActive in
-                        metadataBackfill.readingConfigurationChanged()
                         #if os(iOS)
-                        guard scenePhase == .background else { return }
-                        metadataBackfill.setExecutionMode(
-                            isActive ? .backgroundDuringPlayback : .background
-                        )
-                        if isActive {
-                            // A remote-control play command can arrive after the
-                            // scene already entered background. Scraping, indexing
-                            // and lyrics are quiesced with their durable
-                            // checkpoints intact; scanning instead moves to the
-                            // reduced playback profile, which releases the UIKit
-                            // assertions that would otherwise expire under it.
-                            scanService.setBackgroundPlaybackActive(true)
-                            scraperService.cancelPreservingCheckpoint(reason: .backgroundPlayback)
-                            AppServices.shared.spotlightIndex.suspendSynchronization()
-                            AppServices.shared.lyricsTextBackfill.stop()
-                            // Playback postpones maintenance, but the pending scene
-                            // settlement must still release publications and persist.
-                            BackgroundLibraryMaintenanceCoordinator.shared.cancelMaintenance()
-                            musicLibrary.onUsable {
-                                guard scanService.hasResumableScanWork,
-                                      !scanService.hasActiveScans else { return }
-                                scanService.resumePendingScans(
-                                    context: .background,
-                                    sourceManager: sourceManager,
-                                    library: musicLibrary,
-                                    sourceStore: sourcesStore,
-                                    scraperService: scraperService
-                                )
-                            }
-                        } else {
-                            // Still backgrounded without audio: re-arm the finite
-                            // UIKit window so its expiration persists checkpoints
-                            // and cancels the scans before iOS suspends us.
-                            scanService.setBackgroundPlaybackActive(false)
-                            AppServices.shared.spotlightIndex.resumePendingSynchronization(
-                                library: musicLibrary
-                            )
+                        if scenePhase == .background {
+                            BackgroundPlaybackArrangement.app.playbackChanged(isPlaying: isActive)
+                            return
                         }
-                        metadataBackfill.startForSceneTransition()
-                        scanService.scheduleBackgroundResumeIfNeeded(
-                            backfillPending: metadataBackfill.hasPendingWork,
-                            backfillRequiresNetworkConnectivity: metadataBackfill.backgroundWakeRequiresNetworkConnectivityFromCachedCounts,
-                            scrapePending: scraperService.hasPendingBackgroundContinuation,
-                            localImportPending: LocalImportService.hasPendingScan,
-                            sourceStore: sourcesStore
-                        )
                         #endif
+                        metadataBackfill.readingConfigurationChanged()
                     }
                 }
                 // Network changes are observed in a separate, zero-size view.

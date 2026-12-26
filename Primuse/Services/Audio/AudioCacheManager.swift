@@ -386,7 +386,7 @@ actor AudioCacheManager {
     private var accessLog: [String: Date] = [:]
     private var offlineManifest: [String: OfflineManifestEntry] = [:]
     private var automaticPlaylistProtectedPaths: Set<String> = []
-    private var automaticPlaylistReconciliationGeneration = 0
+    var automaticPlaylistReconciliationGeneration = 0 // 已经对过账的最大一代,比它小的是过时的一轮
     private var trackedFileSizes: [String: Int64] = [:]
     private var trackedFileModificationDates: [String: Date] = [:]
     private var trackedTotalSize: Int64 = 0
@@ -582,12 +582,10 @@ actor AudioCacheManager {
 
     func migrateEntry(from oldPath: String, to newPath: String, byteCount: Int64?) {
         ensureInitialized()
-        defer {
-            syncOfflineMirror(for: oldPath)
-            syncOfflineMirror(for: newPath)
-        }
-        refreshTrackedPathFamily(oldPath)
-        refreshTrackedPathFamily(newPath)
+        defer { for path in [oldPath, newPath] { syncOfflineMirror(for: path) } }
+        // 下载好的文件原地换个登记。不这样做，收尾时会先删掉旧登记的文件、再指望缓存目录里还有同一份可以重新登记。
+        do { try downloadStore.reassign(oldPath, to: newPath) } catch { plog("⚠️ Offline download reassignment failed: \(error)") }
+        for path in [oldPath, newPath] { refreshTrackedPathFamily(path) }
         if let date = accessLog.removeValue(forKey: oldPath) {
             accessLog[newPath] = max(accessLog[newPath] ?? .distantPast, date)
         } else {
@@ -3547,9 +3545,9 @@ extension AlwaysDownloadCoordinator {
     private func scheduleReconciliation(delay: Duration = .milliseconds(500), reason: String) {
         guard didStart else { return }
         pendingReconciliationReasons.insert(reason)
-        // 取消只能让上一轮在下一个检查点退出，它可能正在缓存管理器上做整库检查。
-        // 新一轮等它真正结束再开工，否则几轮的整库检查排成一串，起播、下载要拿
-        // 缓存租约都得等全部跑完；排在中间又被取消的轮次也就不再进去。
+        // 在后台一首也不会下(见 `runLoop`),放着歌时曲库每变一次都重算没有用:先记着,回到前台那一趟一起算。
+        guard applicationIsActive || !AppBackgroundFlag.flag.isSet else { return }
+        // 取消只能让上一轮在下一个检查点退出，它可能正在做整库检查。新一轮等它真正结束再开工，不然几轮排成一串，起播、下载要拿缓存租约都得等。
         let superseded = reconciliationTask
         superseded?.cancel()
         reconciliationTask = Task { @MainActor [weak self] in
@@ -3579,8 +3577,8 @@ extension AlwaysDownloadCoordinator {
             plog("📌 AlwaysDownload reconcile pass trigger=\(reasons) queued=\(queuedCount) freeMB=\(freeMB)\(skip) took=\(took)")
         }
         guard libraryReady else { return reconcileWhenLibraryIsReady() }
-        let visiblePlaylistIDs = Set(library.playlists.map(\.id))
-        let cleanedIDs = enabledPlaylistIDs.intersection(visiblePlaylistIDs)
+        let keptPlaylistIDs = Set(library.playlists.map(\.id)).union(library.playlistIDsHiddenByDisabledSources()) // 只是藏着的,设置留着
+        let cleanedIDs = enabledPlaylistIDs.intersection(keptPlaylistIDs)
         if cleanedIDs != enabledPlaylistIDs {
             enabledPlaylistIDs = cleanedIDs
             persistPreferences()
@@ -3666,7 +3664,7 @@ extension AlwaysDownloadCoordinator {
             if !current.isEmpty, current != record.songIDs {
                 records[bookID]?.songIDs = current
             }
-            let songs = members.compactMap { library.storedSong(id: $0) }.filteredPlayable()
+            let songs = members.compactMap { library.unobservedVisibleSong(id: $0) }.filteredPlayable()
             result.append((AudiobookOfflinePolicy.ownerID(forBook: bookID), songs))
         }
         if records != enabledBooks {

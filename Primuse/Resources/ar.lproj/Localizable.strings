@@ -1489,6 +1489,7 @@
 "gapless_desc" = "الانتقال بسلاسة بين المسارات دون أي فجوة صمت.";
 "auto_continue_similar" = "متابعة تشغيل أغانٍ مشابهة";
 "auto_continue_similar_footer" = "عند انتهاء قائمة الانتظار، تستمر الموسيقى بأغانٍ من مكتبتك تشبه آخر ما استمعت إليه. تظهر في قائمة الانتظار تحت «تشغيل تلقائي». لا يشمل ذلك الكتب الصوتية والراديو والتكرار.";
+"auto_continue_server_radio_footer" = "إذا كان «مصدر راديو الأغنية» مضبوطًا على «الخادم فقط» أو «الخادم أولًا»، فإن الخادم يختار ما يأتي بعد راديو الأغنية.";
 "music_hold_seek" = "التقديم والإرجاع بالضغط المطوّل";
 "music_hold_seek_smooth" = "سلس";
 "music_hold_seek_accelerate" = "تسارع تدريجي";
@@ -2453,6 +2454,14 @@
 "metadata_reread_resume" = "متابعة";
 "metadata_reread_paused_format" = "متوقف مؤقتًا: %1$lld / %2$lld";
 "metadata_reread_cancelled_format" = "تم الإلغاء. تم الاحتفاظ بـ %lld من الأغاني التي تمت قراءتها.";
+"tag_reread_counting" = "جارٍ عدّ الأغاني…";
+"tag_reread_confirm_message" = "ستُقرأ من جديد العناوين والفنانون والألبومات والأغلفة المضمّنة داخل الملفات. تبقى تعديلاتك والأغلفة التي اخترتها كما هي.";
+"tag_reread_left_out_format" = "غير مشمولة (%@): المقاطع المقسّمة بملف CUE وروابط البث وأغاني خوادم الموسيقى ليس لها وسوم ملفات يمكن قراءتها.";
+"tag_reread_large_note" = "قد يستغرق هذا بعض الوقت. يمكنك إيقافه مؤقتًا أو إلغاؤه من صفحة مصدر الموسيقى. إذا أغلقت Primuse فسيُستكمل عند فتحه في المرة التالية.";
+"tag_reread_server_tags_format" = "يوفّر “%@” العناوين والفنانين والأغلفة بنفسه، لذلك لا يقرؤها Primuse من الملفات. غيّرها هناك ثم افحص المصدر مرة أخرى.";
+"tag_reread_nothing_to_read" = "لا توجد هنا وسوم ملفات لقراءتها. المقاطع المقسّمة بملف CUE وروابط البث ليس لها وسوم خاصة بها.";
+"tag_reread_already_listed" = "تجري إعادة قراءة هذه الوسوم بالفعل";
+"tag_reread_stopped_note" = "أُغلق Primuse بشكل غير متوقع مرتين متتاليتين أثناء القراءة عند هذا الموضع، لذلك توقف هنا. اختر «متابعة» للاستمرار.";
 "metadata_status_result_title" = "نتيجة قراءة البيانات الوصفية";
 "metadata_status_retry" = "مطلوب إعادة المحاولة";
 "metadata_status_retry_failed" = "إعادة محاولة أغاني المشكلة";
@@ -3543,6 +3552,12 @@
 "server_favorite_refresh_mismatch" = "قام الخادم بإرجاع حالة مفضلة لا تطابق الطلب.";
 "server_favorite_unsupported" = "هذا المصدر لا يدعم مفضلات الخادم.";
 "server_favorite_update_failed_message" = "لا يمكن تحديث الخادم المفضل. Primuse تمت إعادة مزامنة أو استعادة الحالة السابقة.\n%@";
+"server_song_liked" = "تم الإعجاب";
+"server_song_unliked" = "أُلغي الإعجاب";
+"server_song_like_failed_format" = "تعذّر الإعجاب بـ“%1$@”: %2$@";
+"server_song_unlike_failed_format" = "تعذّر إلغاء الإعجاب بـ“%1$@”: %2$@";
+"server_song_removed_on_device" = "أُزيلت هذه الأغنية من هذا الجهاز. استعدها من صفحة المصدر أولًا.";
+"server_song_removed_from_library" = "أُزيلت هذه الأغنية من المكتبة.";
 "server_favorite_update_failed_title" = "تعذر تحديث المفضلة";
 "server_play_count_label" = "عدد مرات تشغيل الخادم";
 "server_share_action" = "إنشاء رابط عام";
@@ -5796,7 +5811,12 @@
 "tv_spoken_word_rate_unavailable" = "عند التشغيل عبر جهاز آخر (مثل AirPlay) لا تتوفر إلا السرعة العادية.";
 "stats_spoken_word_time" = "وقت الكتب الصوتية";
 "directory_tag_menu_title" = "محتوى هذا المجلد";
-"directory_tag_hint" = "اضغط على الوسم بجوار المجلد المحدد واختر «الكتب الصوتية» لتذهب محتوياته إلى رف الكتب الصوتية بدل الموسيقى. تتبع المجلدات الفرعية المجلد الأعلى، ويمكن تغيير كل منها على حدة.";
+"directory_tag_hint" = "اضغط على الوسم بجوار المجلد المحدد واختر «الكتب الصوتية» لتذهب محتوياته إلى رف الكتب الصوتية بدل الموسيقى. تتبع المجلدات الفرعية المجلد الأعلى، ويمكن تغيير كل منها على حدة. اختر «مستبعد» لإبقاء المجلد خارج المكتبة، وتبقى ملفاته في مكانها.";
+"directory_tag_folder_only" = "متنوع";
+"directory_tag_folder_only_caption" = "يظهر في المجلدات فقط، لا في الأغاني ولا في التشغيل العشوائي";
+"directory_tag_excluded" = "مستبعد";
+"directory_tag_excluded_caption" = "لا يظهر في مكتبتك، ولا تُحذف الملفات";
+"directory_tag_excluded_drive_caption" = "لا يظهر في مكتبتك بعد اكتمال المسح، ولا تُحذف الملفات";
 "directory_tag_follows_format" = "يتبع «%@»";
 "directory_tag_follows_parent" = "يتبع المجلد الأعلى";
 "home_filter_clear_hint" = "اضغط مرة أخرى لعرض الكل";
@@ -5830,6 +5850,22 @@
 "home_spotlight_clear" = "مسح";
 "home_spotlight_all_radio" = "كل المحطات";
 "home_spotlight_all_books" = "كل الكتب الصوتية";
+"home_playlists_manage" = "قوائم التشغيل في الرئيسية";
+"home_playlists_title_header" = "العنوان";
+"home_playlists_title_footer" = "يظهر أعلى هذا القسم في الرئيسية. اتركه فارغًا لاستخدام العنوان المعتاد.";
+"home_playlists_scope" = "عرض";
+"home_playlists_scope_all" = "كل قوائم التشغيل";
+"home_playlists_scope_chosen" = "قوائم التشغيل المختارة";
+"home_playlists_scope_all_footer" = "بنفس ترتيب صفحة قوائم التشغيل. اضبط عددها من محرر الرئيسية.";
+"home_playlists_scope_chosen_footer_format" = "تعرضها الرئيسية بالترتيب أدناه، بحد أقصى %d. اسحب لإعادة الترتيب.";
+"home_playlists_none_title" = "لم يتم اختيار قوائم تشغيل";
+"home_playlists_none_message" = "اختر قوائم التشغيل التي تريدها في الرئيسية، بالترتيب الذي يناسبك.";
+"home_playlists_unavailable_title" = "يتعذر عرض قوائم التشغيل المختارة";
+"home_playlists_unavailable_message" = "قد تكون مخفية أو محذوفة، أو تابعة لمصدر موسيقى معطّل، أو لم تتم مزامنتها مع هذا الجهاز بعد. ستعود إلى الرئيسية عندما تصبح متاحة.";
+"home_playlists_choose" = "اختيار قوائم التشغيل";
+"home_playlists_unlisted_format" = "قوائم تشغيل يتعذر عرضها الآن: %d";
+"home_playlists_forget_title" = "هل تريد إزالة قوائم التشغيل هذه من الرئيسية؟";
+"home_playlists_forget_message" = "عند تشغيل مزامنة iCloud، ستُزال أيضًا من الرئيسية على أجهزتك الأخرى، حتى لو كان عرضها ما زال ممكنًا هناك. لن تُحذف قوائم التشغيل نفسها.";
 "menu_bar_lyrics" = "كلمات الأغنية في شريط القائمة";
 "menu_bar_lyrics_description" = "يعرض السطر الذي يُغنّى الآن بجانب أيقونة Primuse في شريط القائمة. إذا لم تتوفر كلمات متزامنة يُعرض اسم الأغنية.";
 
@@ -5895,6 +5931,7 @@
 "server_playlist_append_partial_message %lld %lld" = "تمت إضافة %1$lld أغنية. تعذّرت مطابقة %2$lld أغنية مع مقطع على الخادم فلم تُضَف.";
 "server_playlist_removed_locally" = "أُزيلت من قائمة التشغيل على هذا الجهاز فقط.";
 "server_playlist_append_footer" = "تُضاف الأغاني إلى قائمة التشغيل على الخادم. لإزالتها، عدّل القائمة على الخادم.";
+"playlist_add_songs_server_scope_format" = "قائمة التشغيل هذه موجودة على %@. يمكن إضافة الأغاني من هذا الخادم فقط.";
 
 // MARK: - Apple TV scraping
 "tv_scrape_match_title" = "جلب البيانات الوصفية";
@@ -6796,6 +6833,9 @@
 "catalog_prune_held_format" = "لم يعد فهرس الخادم يتضمن %1$d أغنية كانت موجودة سابقًا. تُحفظ احتياطًا، وعدد عمليات الفحص الكاملة المتبقية قبل إزالتها: %2$d. إن لم تُرد الاحتفاظ بها، فاضبط «الأغاني المحذوفة على الخادم» على «الإزالة فورًا».";
 "scan_prune_held_format" = "عثر هذا الفحص على %1$d أغنية أقل من المرة السابقة، وربما لا يكون القرص أو المجلد المشترك متصلاً الآن. تم الاحتفاظ بها احتياطاً، وستُزال إذا لم تعثر عليها %2$d عمليات فحص كاملة أخرى.";
 "scan_skipped_unreadable_folders_format" = "اكتمل الفحص. تعذّرت قراءة %d من المجلدات فتم تخطيها؛ وتبقى الأغاني الموجودة منها في المكتبة.";
+"scan_skipped_unreadable_book_format" = "اكتمل الفحص. تعذّر على الخادم تقديم محتوى «%@» فتم تخطيه؛ ويبقى ما كان منه في المكتبة. أعد فحصه على الخادم وسيُضاف هنا تلقائيًا.";
+"scan_skipped_unreadable_books_format" = "اكتمل الفحص. تعذّر على الخادم تقديم محتوى «%1$@» وعناصر أخرى (الإجمالي %2$d) فتم تخطيها؛ ويبقى ما كان منها في المكتبة. أعد فحصها على الخادم وستُضاف هنا تلقائيًا.";
+"scan_refused_cue_sheets_format" = "اكتمل الفحص. تعذّرت قراءة %d من ملفات CUE أو صور الأقراص، لذلك لم تُقسَّم إلى مقاطع هذه المرة؛ وتبقى الأغاني الموجودة في المكتبة. تأكّد من أن حساب هذا المصدر يستطيع قراءة هذه الملفات، ثم افحص مرة أخرى.";
 "scan_download_quota_deferred_reads_format" = "اكتمل الفحص. رصيد التنزيل في %@ غير كافٍ، لذلك لم تُقسَّم ملفات CUE وصور الأقراص إلى مقاطع هذه المرة؛ وتبقى الأغاني الموجودة في المكتبة. أضف رصيد تنزيل أو اشترك في باقة ثم افحص مرة أخرى لإكمالها.";
 "catalog_prune_mode_title" = "الأغاني المحذوفة على الخادم";
 "catalog_prune_mode_confirm" = "الإزالة بعد التأكيد";
@@ -7493,6 +7533,9 @@
 
 "home_show_library_sections" = "إظهار علامات تبويب الفئات";
 
+"home_artist_style_title" = "نمط الفنانين";
+"home_artist_style_round" = "صور دائرية";
+"home_artist_style_portraitCard" = "بطاقات بالصور";
 "home_hero_style_title" = "نمط البطاقات";
 "home_hero_style_carousel" = "عرض ثلاثي الأبعاد";
 "home_hero_style_featured" = "بطاقات مختارة";
@@ -7713,6 +7756,8 @@
 
 "library_song_row_swipe_actions" = "إجراءات السحب على صف الأغنية";
 "library_song_row_show_source" = "إظهار مصدر الموسيقى";
+"library_song_row_quality_badge" = "شارة الجودة في صفوف الأغاني";
+"library_song_row_quality_badge_help" = "يُستخدم في الوضع الأدنى فقط، حيث تضع قوائم الأغاني علامة Hi-Res وDSD قبل اسم الفنان.";
 "library_song_row_show_dislike_icon" = "إظهار رمز عدم الإعجاب";
 "library_song_row_playlist_more_button" = "زر المزيد في قوائم التشغيل";
 "library_song_row_more_button_style" = "نمط زر المزيد";
@@ -8069,6 +8114,8 @@
 "source_files_folder_count_format" = "في المكتبة: %d";
 "source_files_folder_outside" = "لا يُمسح";
 "source_files_not_in_library" = "ليست في المكتبة بعد";
+"source_files_excluded_hint" = "هذا المجلد مستبعد من مكتبتك، وما زال بإمكانك تشغيل ملفاته من هنا. غيّر وسم المجلد لتعود أغانيه مع قوائم التشغيل والإعجابات.";
+"source_files_excluded_drive_hint" = "الأغاني التي يعثر عليها المسح الجاري هنا تُخفى عند اكتماله.";
 "source_files_cue_songs_format" = "%d أغنية";
 "source_files_other_files_format" = "ملفات أخرى: %d";
 "source_files_empty" = "هذا المجلد فارغ";
@@ -8080,6 +8127,7 @@
 "source_file_in_library" = "في مكتبتك";
 "source_file_in_library_count_format" = "في مكتبتك · %d أغنية";
 "source_file_not_in_library_hint" = "هذا الملف ليس في مكتبتك بعد. امسح هذا المجلد مرة وسيظهر.";
+"source_file_not_scanned_hint" = "لم يُمسح هذا الملف بعد. امسح هذا المجلد مرة لتتمكن من إعادة تسميته أو تعديل وسومه.";
 "source_file_outside_scope_hint" = "هذا المجلد خارج نطاق المسح. أضِفه أولًا من «إدارة الدلائل».";
 "source_file_scan_folder" = "مسح هذا المجلد";
 "source_file_path" = "المسار";
@@ -8519,6 +8567,13 @@
 "player_lyrics_syllable_glow_description" = "يضيف توهجاً ناعماً حول الكلمة المُغنّاة حالياً في الوضع الداكن. يستمر تمييز الكلمات عند إيقافه.";
 "player_lyrics_syllable_wave" = "موجة كلمة بكلمة";
 "player_lyrics_syllable_wave_description" = "ترتفع كل كلمة قليلًا عند غنائها ثم تعود إلى مكانها، كموجة تعبر السطر من أوله إلى آخره، بدل أن تبقى الكلمات المغنّاة مرتفعة. يعمل مع كلمات الأغاني المتزامنة كلمةً بكلمة فقط، ويتوقف عند تشغيل \"تقليل الحركة\" أو وضع الطاقة المنخفضة.";
+"tv_lyrics_syllable_wave_description" = "ترتفع كل كلمة قليلًا عند غنائها ثم تعود إلى مكانها، كموجة تعبر السطر من أوله إلى آخره، بدل أن تبقى الكلمات المغنّاة مرتفعة. يعمل مع كلمات الأغاني المتزامنة كلمةً بكلمة فقط، ويتوقف عند تشغيل \"تقليل الحركة\".";
+"player_lyrics_wave_feel" = "حركة الموجة";
+"player_lyrics_wave_feel_lively" = "حيوية";
+"player_lyrics_wave_feel_gentle" = "هادئة";
+"player_lyrics_wave_feel_description" = "حيوية: ترتفع كل كلمة فور غنائها. هادئة: تبدأ الكلمات بالارتفاع قبل دورها بقليل ثم تهبط ببطء، فتتشكل موجة واحدة متصلة.";
+"player_lyrics_line_spacing" = "تباعد أسطر كلمات الأغنية";
+"player_lyrics_line_spacing_description" = "المسافة بين سطر من كلمات الأغنية والسطر الذي يليه.";
 "player_header_button_style_title" = "نمط أزرار الترويسة";
 "player_header_button_style_footer" = "يغيّر مظهر زري المفضلة والقائمة بجانب عنوان الأغنية دون تقليل مساحة اللمس.";
 "player_header_button_style_plain" = "بسيط";
@@ -8527,6 +8582,7 @@
 "player_progress_opacity" = "شفافية شريط التقدم";
 "player_volume_opacity" = "شفافية شريط الصوت";
 "player_airplay_bluetooth_glyph_title" = "أيقونة جهاز Bluetooth";
+"player_airplay_output_glyph_title" = "أيقونة جهاز AirPlay";
 "player_airplay_bluetooth_glyph_footer" = "يميز الوضع التلقائي بين السماعات داخل الأذن وسماعات الرأس ومكبرات الصوت حسب الاسم، أو اختر أيقونة افتراضية لأجهزة Bluetooth العامة.";
 "player_airplay_bluetooth_glyph_auto" = "تلقائي";
 "player_airplay_bluetooth_glyph_earbuds" = "داخل الأذن";
@@ -8550,6 +8606,12 @@
 "player_audio_info_detail_hidden" = "بدون";
 "player_audio_info_show_equalizer" = "إظهار معلومات المعادل";
 "player_audio_info_show_equalizer_footer" = "يعرض إعداد المعادل النشط أسفل شريط التقدم عند تفعيله وعدم تجاوزه.";
+"audio_quality_badge_title" = "شارة الجودة";
+"audio_quality_badge_words" = "نص";
+"audio_quality_badge_symbol_words" = "أيقونة ونص";
+"audio_quality_badge_symbol" = "أيقونة فقط";
+"audio_quality_badge_mac_help" = "يضع علامة «دون فقدان الجودة» وHi-Res وDSD وDolby Atmos فوق عنوان الأغنية في المشغّل.";
+"audio_quality_badge_tv_help" = "يعرض شارة الجودة في المشغّل كنص أو أيقونة أو كليهما.";
 "now_playing_audio_eq_bypassed" = "%@ (تم تجاوزه في وضع الدقة العالية)";
 
 "source_address_reading_fnconnect_gateway %@" = "بوابة FN Connect (%@)";
@@ -8587,6 +8649,9 @@
 "song_radio_building" = "جارٍ إنشاء راديو الأغنية…";
 "song_radio_started_format" = "بدأ راديو الأغنية · التالي %d";
 "song_radio_no_matches" = "لم يتم العثور على مزيد من الأغاني المشابهة";
+"song_radio_waiting_server" = "يبحث الخادم عن أغانٍ مشابهة…";
+"song_radio_server_no_answer" = "لم يستجب الخادم في الوقت المناسب. حاول مرة أخرى بعد قليل.";
+"song_radio_cancel" = "إلغاء راديو الأغنية";
 "song_radio_source" = "مصدر راديو الأغنية";
 "song_radio_source_automatic" = "تلقائي";
 "song_radio_source_server_only" = "الخادم فقط";
@@ -8644,6 +8709,19 @@
 "varispeed_preset_nightcore" = "نايتكور";
 "varispeed_reset" = "إعادة تعيين Varispeed";
 "varispeed_semitone_unit" = "نصف نغمة";
+"song_speed_pitch_only_this_song" = "لهذه الأغنية فقط";
+"song_speed_pitch_only_this_song_note" = "عند التفعيل تبقى السرعة والمقام هنا لهذه الأغنية فقط، وتبقى الأغاني الأخرى كما كانت.";
+"song_speed_pitch_only_this_song_menu_note" = "تبقى الأغاني الأخرى كما كانت";
+"song_speed_pitch_badge" = "هذه الأغنية";
+"song_speed_pitch_transition_note" = "عندما تختلف السرعة أو المقام بين أغنيتين متتاليتين، يتم الانتقال دون تلاشٍ متداخل ومع فاصل قصير.";
+"song_speed_pitch_unavailable_casting" = "أثناء البث يشغّل الجهاز الآخر الصوت، لذا لا تأثير للسرعة والمقام. تبقى إعدادات هذه الأغنية محفوظة للتشغيل على هذا الجهاز.";
+"song_speed_pitch_unavailable_high_fidelity" = "يرسل وضع الدقة العالية المباشرة الصوت إلى جهاز الإخراج كما هو، لذا لا تأثير للسرعة والمقام. بدّل إلى الإخراج مع المؤثرات لاستخدامهما.";
+"song_speed_pitch_use_general" = "العودة إلى الإعداد العام";
+"song_speed_pitch_settings_note" = "للأغنية التي تعمل الآن سرعة ومقام خاصان بها، لذا لا تؤثر التغييرات هنا فيها.";
+"song_speed_pitch_list" = "أغانٍ بسرعة خاصة بها";
+"song_speed_pitch_list_footer" = "تستخدم هذه الأغاني سرعتها ومقامها بدل الإعداد العام. فعّل «لهذه الأغنية فقط» في المشغّل لإضافة أغنية.";
+"song_speed_pitch_list_empty" = "لا شيء بعد. أثناء تشغيل أغنية، فعّل «لهذه الأغنية فقط» بجانب السرعة أو المقام لتظهر هنا.";
+"song_speed_pitch_list_limit_format" = "يُحتفظ بما يصل إلى %lld أغنية، وبعدها تُزال الأقدم أولًا. تتم المزامنة مع أجهزتك الأخرى عبر iCloud.";
 "music_haptics_title" = "اهتزازات الموسيقى";
 "music_haptics_enabled" = "تفعيل اهتزازات الموسيقى";
 "music_haptics_off" = "متوقف";
@@ -9258,4 +9336,13 @@
 "playlist_page_continue_eyebrow" = "متابعة الاستماع";
 "playlist_page_album_count_format" = "من %lld ألبومًا";
 "playlist_page_in_progress" = "قوائم لم تكتمل";
+"playlist_page_liked_section" = "المفضلة";
+"playlist_card_style" = "نمط البطاقات";
+"playlist_card_style_sleeve" = "غلاف أسطوانة";
+"playlist_card_style_disc" = "قرص";
+"playlist_card_style_mosaic" = "كولاج أغلفة";
 "playlist_page_progress_format" = "المقطع %1$lld من %2$lld";
+
+"settings_precondition_enable_audio_cache" = "قم بتفعيل ذاكرة التخزين المؤقت للتشغيل لتعديل هذا الإعداد.";
+"settings_precondition_default_home_layout" = "قم بتبديل مخطط الصفحة الرئيسية إلى الصفحة الرئيسية الافتراضية لتعديل هذا الإعداد.";
+"recently_deleted_delete_item_confirm_format" = "هل تريد حذف «%@» نهائيًا؟ لا يمكن التراجع عن هذا الإجراء.";

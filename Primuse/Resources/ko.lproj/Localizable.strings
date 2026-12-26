@@ -779,6 +779,7 @@
 "gapless_desc" = "무음 구간 없이 트랙 사이를 자연스럽게 전환합니다.";
 "auto_continue_similar" = "재생 후 비슷한 곡 계속 재생";
 "auto_continue_similar_footer" = "대기열이 끝나면 마지막 몇 곡과 비슷한 곡을 보관함에서 이어서 재생합니다. 대기열에서는 '자동 재생' 아래에 표시됩니다. 오디오북, 라디오, 반복 재생에는 적용되지 않습니다.";
+"auto_continue_server_radio_footer" = "'곡 라디오 소스'가 '서버만' 또는 '서버 우선'이면 곡 라디오에 이어질 곡을 서버가 고릅니다.";
 "music_hold_seek" = "길게 눌러 곡 탐색";
 "music_hold_seek_smooth" = "부드럽게";
 "music_hold_seek_accelerate" = "점점 빠르게";
@@ -3714,6 +3715,12 @@
 "server_favorite_missing_song_id" = "곡에 사용할 수 있는 서버 ID가 없습니다.";
 "server_favorite_update_failed_title" = "즐겨찾기를 업데이트할 수 없음";
 "server_favorite_update_failed_message" = "서버 즐겨찾기를 업데이트하지 못했습니다. Primuse가 상태를 다시 동기화하거나 이전 상태로 복원했습니다.\n%@";
+"server_song_liked" = "좋아요 표시됨";
+"server_song_unliked" = "좋아요 취소됨";
+"server_song_like_failed_format" = "‘%1$@’에 좋아요를 표시하지 못했습니다: %2$@";
+"server_song_unlike_failed_format" = "‘%1$@’의 좋아요를 취소하지 못했습니다: %2$@";
+"server_song_removed_on_device" = "이 곡은 이 기기에서 제거되었습니다. 먼저 소스 페이지에서 복원하세요.";
+"server_song_removed_from_library" = "이 곡은 보관함에서 제거되었습니다.";
 "lock_screen_lyrics" = "잠금 화면 가사";
 "lock_screen_lyrics_desc" = "현재 동기화된 가사를 시스템 재생 화면의 제목으로 표시합니다. 제어 센터, Bluetooth 및 차량 화면에도 가사가 표시될 수 있습니다. Primuse 재생 화면에 보이는 동기화 가사만 표시됩니다. Apple Music은 다른 앱에 가사를 제공하지 않으므로 해당 노래는 먼저 가사를 추가하세요.";
 "lock_screen_controls_section" = "잠금 화면 및 제어 센터";
@@ -4124,6 +4131,14 @@
 "metadata_reread_resume" = "계속";
 "metadata_reread_paused_format" = "일시 정지됨: %1$lld / %2$lld";
 "metadata_reread_cancelled_format" = "취소했습니다. 이미 읽은 %lld곡은 그대로 유지됩니다.";
+"tag_reread_counting" = "노래 수를 세는 중…";
+"tag_reread_confirm_message" = "파일 안의 제목, 아티스트, 앨범 등의 태그와 내장 커버를 다시 읽습니다. 직접 수정한 내용과 직접 고른 커버는 그대로 유지됩니다.";
+"tag_reread_left_out_format" = "제외(%@): CUE로 나뉜 트랙, 스트림 링크, 음악 서버의 노래에는 읽을 파일 태그가 없습니다.";
+"tag_reread_large_note" = "시간이 걸릴 수 있습니다. 음악 소스 페이지에서 일시 정지하거나 취소할 수 있습니다. 도중에 Primuse를 닫으면 다음에 열 때 이어서 읽습니다.";
+"tag_reread_server_tags_format" = "“%@”에서 제목, 아티스트, 커버를 직접 제공하므로 Primuse는 파일에서 읽지 않습니다. 그쪽에서 수정한 뒤 이 소스를 다시 스캔하세요.";
+"tag_reread_nothing_to_read" = "여기에는 읽을 파일 태그가 없습니다. CUE로 나뉜 트랙과 스트림 링크에는 자체 태그가 없습니다.";
+"tag_reread_already_listed" = "이미 이 노래들의 태그를 다시 읽는 중입니다";
+"tag_reread_stopped_note" = "여기를 읽는 도중 Primuse가 두 번 연속 예기치 않게 종료되어 멈췄습니다. ‘계속’을 선택하면 이어서 읽습니다.";
 "metadata_status_filter" = "상태 필터";
 "metadata_status_filter_all" = "전체";
 "metadata_status_filter_pending" = "대기";
@@ -5890,7 +5905,12 @@
 "tv_spoken_word_rate_unavailable" = "AirPlay 등 외부 기기로 재생 중일 때는 기본 속도로만 재생됩니다.";
 "stats_spoken_word_time" = "오디오북 청취 시간";
 "directory_tag_menu_title" = "이 폴더의 콘텐츠";
-"directory_tag_hint" = "선택한 폴더 옆의 태그를 탭하고 오디오북을 선택하면 그 안의 콘텐츠가 음악이 아닌 오디오북 서가로 들어갑니다. 하위 폴더는 상위 폴더를 따르며 따로 바꿀 수도 있습니다.";
+"directory_tag_hint" = "선택한 폴더 옆의 태그를 탭하고 오디오북을 선택하면 그 안의 콘텐츠가 음악이 아닌 오디오북 서가로 들어갑니다. 하위 폴더는 상위 폴더를 따르며 따로 바꿀 수도 있습니다. ‘보관함에서 제외’를 선택하면 폴더가 보관함에 표시되지 않고 파일은 그대로 남습니다.";
+"directory_tag_folder_only" = "기타";
+"directory_tag_folder_only_caption" = "폴더에만 표시되고 노래 목록과 셔플에는 나오지 않습니다";
+"directory_tag_excluded" = "보관함에서 제외";
+"directory_tag_excluded_caption" = "보관함에 표시되지 않으며 파일은 삭제되지 않습니다";
+"directory_tag_excluded_drive_caption" = "스캔이 끝나면 보관함에 표시되지 않으며 파일은 삭제되지 않습니다";
 "directory_tag_follows_format" = "‘%@’ 따름";
 "directory_tag_follows_parent" = "상위 폴더 따름";
 "home_filter_clear_hint" = "다시 탭하면 전체를 표시합니다";
@@ -5924,6 +5944,22 @@
 "home_spotlight_clear" = "비우기";
 "home_spotlight_all_radio" = "모든 방송국";
 "home_spotlight_all_books" = "모든 오디오북";
+"home_playlists_manage" = "홈 재생 목록";
+"home_playlists_title_header" = "제목";
+"home_playlists_title_footer" = "홈의 이 섹션 위에 표시됩니다. 비워 두면 원래 제목을 사용합니다.";
+"home_playlists_scope" = "표시";
+"home_playlists_scope_all" = "모든 재생 목록";
+"home_playlists_scope_chosen" = "선택한 재생 목록";
+"home_playlists_scope_all_footer" = "재생 목록 페이지와 같은 순서입니다. 표시 개수는 홈 편집에서 조정하세요.";
+"home_playlists_scope_chosen_footer_format" = "홈에 아래 순서대로 최대 %d개까지 표시됩니다. 끌어서 순서를 바꿀 수 있습니다.";
+"home_playlists_none_title" = "선택한 재생 목록 없음";
+"home_playlists_none_message" = "홈에 둘 재생 목록을 원하는 순서로 선택하세요.";
+"home_playlists_unavailable_title" = "선택한 재생 목록을 표시할 수 없음";
+"home_playlists_unavailable_message" = "숨겨졌거나 삭제되었거나, 음악 소스가 꺼져 있거나, 아직 이 기기에 동기화되지 않았을 수 있습니다. 사용할 수 있게 되면 홈에 다시 나타납니다.";
+"home_playlists_choose" = "재생 목록 선택";
+"home_playlists_unlisted_format" = "지금 표시할 수 없는 재생 목록: %d개";
+"home_playlists_forget_title" = "이 재생 목록을 홈에서 제거할까요?";
+"home_playlists_forget_message" = "iCloud 동기화가 켜져 있으면 다른 기기에서 아직 표시되더라도 그 기기의 홈에서도 제거됩니다. 재생 목록 자체는 삭제되지 않습니다.";
 "menu_bar_lyrics" = "메뉴 막대 가사";
 "menu_bar_lyrics_description" = "메뉴 막대의 Primuse 아이콘 옆에 지금 부르는 가사 줄을 표시합니다. 동기화된 가사가 없으면 곡 제목을 표시합니다.";
 
@@ -5989,6 +6025,7 @@
 "server_playlist_append_partial_message %lld %lld" = "%1$lld곡을 추가했습니다. %2$lld곡은 서버에서 해당 곡을 찾을 수 없어 추가하지 못했습니다.";
 "server_playlist_removed_locally" = "이 기기의 플레이리스트에서만 삭제했습니다.";
 "server_playlist_append_footer" = "곡은 서버의 플레이리스트에 추가됩니다. 제거하려면 서버에서 플레이리스트를 편집하세요.";
+"playlist_add_songs_server_scope_format" = "이 플레이리스트는 ‘%@’에 있습니다. 해당 서버의 곡만 추가할 수 있습니다.";
 
 // MARK: - Apple TV scraping
 "tv_scrape_match_title" = "메타데이터 가져오기";
@@ -6890,6 +6927,9 @@
 "catalog_prune_held_format" = "서버 카탈로그에 이전에 있던 %1$d곡이 더 이상 없습니다. 잘못 지우지 않도록 일단 유지하며, 전체 검색을 %2$d번 더 해도 없으면 보관함에서 제거합니다. 유지하지 않으려면 ‘서버에서 삭제된 곡’을 ‘즉시 제거’로 바꾸세요.";
 "scan_prune_held_format" = "이번 검색에서는 지난번보다 %1$d곡이 적게 발견되었습니다. 드라이브나 공유 폴더가 잠시 연결되지 않았을 수 있습니다. 잘못 지우지 않도록 일단 유지하며, 전체 검색을 %2$d번 더 해도 없으면 삭제합니다.";
 "scan_skipped_unreadable_folders_format" = "스캔을 마쳤습니다. 읽을 수 없는 폴더 %d개는 건너뛰었으며, 그 안에 있던 기존 곡은 라이브러리에 그대로 남아 있습니다.";
+"scan_skipped_unreadable_book_format" = "스캔을 마쳤습니다. 서버에서 ‘%@’의 내용을 가져올 수 없어 건너뛰었으며, 라이브러리에 있던 내용은 그대로 남아 있습니다. 서버에서 다시 스캔하면 자동으로 추가됩니다.";
+"scan_skipped_unreadable_books_format" = "스캔을 마쳤습니다. 서버에서 ‘%1$@’ 등 %2$d개의 내용을 가져올 수 없어 건너뛰었으며, 라이브러리에 있던 내용은 그대로 남아 있습니다. 서버에서 다시 스캔하면 자동으로 추가됩니다.";
+"scan_refused_cue_sheets_format" = "스캔을 마쳤습니다. 읽을 수 없는 CUE 또는 디스크 이미지가 %d개 있어 이번에는 트랙으로 나누지 못했습니다. 라이브러리에 있던 곡은 그대로 남아 있습니다. 이 소스의 계정으로 해당 파일을 읽을 수 있는지 확인한 뒤 다시 스캔하세요.";
 "scan_download_quota_deferred_reads_format" = "스캔을 마쳤습니다. %@의 다운로드 용량이 부족해 이번에는 CUE와 디스크 이미지를 트랙으로 나누지 못했습니다. 라이브러리에 있던 곡은 그대로 남아 있습니다. 다운로드 용량을 추가하거나 요금제에 가입한 뒤 다시 스캔하면 채워집니다.";
 "catalog_prune_mode_title" = "서버에서 삭제된 곡";
 "catalog_prune_mode_confirm" = "확인 후 제거";
@@ -7587,6 +7627,9 @@
 
 "home_show_library_sections" = "카테고리 탭 표시";
 
+"home_artist_style_title" = "아티스트 스타일";
+"home_artist_style_round" = "원형 사진";
+"home_artist_style_portraitCard" = "인물 카드";
 "home_hero_style_title" = "카드 스타일";
 "home_hero_style_carousel" = "3D 캐러셀";
 "home_hero_style_featured" = "추천 카드";
@@ -7807,6 +7850,8 @@
 
 "library_song_row_swipe_actions" = "곡 항목 쓸어넘기기 동작";
 "library_song_row_show_source" = "음악 소스 표시";
+"library_song_row_quality_badge" = "곡 항목의 음질 배지";
+"library_song_row_quality_badge_help" = "미니멀 모드에서만 쓰입니다. 곡 목록에서 아티스트 앞에 Hi-Res와 DSD를 표시합니다.";
 "library_song_row_show_dislike_icon" = "싫어요 아이콘 표시";
 "library_song_row_playlist_more_button" = "플레이리스트에서 더 보기 버튼 표시";
 "library_song_row_more_button_style" = "더 보기 버튼 스타일";
@@ -8163,6 +8208,8 @@
 "source_files_folder_count_format" = "보관함에 %d곡";
 "source_files_folder_outside" = "스캔 안 함";
 "source_files_not_in_library" = "아직 보관함에 없음";
+"source_files_excluded_hint" = "이 폴더는 보관함에 표시되지 않지만 여기서는 파일을 계속 재생할 수 있습니다. 폴더 태그를 바꾸면 노래가 재생 목록, 좋아요와 함께 돌아옵니다.";
+"source_files_excluded_drive_hint" = "스캔 중에 여기에서 찾은 노래는 스캔이 끝나면 보관함에서 숨겨집니다.";
 "source_files_cue_songs_format" = "%d곡";
 "source_files_other_files_format" = "그 밖의 파일 %d개";
 "source_files_empty" = "이 폴더는 비어 있음";
@@ -8174,6 +8221,7 @@
 "source_file_in_library" = "보관함에 있음";
 "source_file_in_library_count_format" = "보관함에 있음 · %d곡";
 "source_file_not_in_library_hint" = "이 파일은 아직 보관함에 없습니다. 이 폴더를 한 번 스캔하면 나타납니다.";
+"source_file_not_scanned_hint" = "이 파일은 아직 스캔되지 않았습니다. 이 폴더를 한 번 스캔하면 이름과 태그를 바꿀 수 있습니다.";
 "source_file_outside_scope_hint" = "이 폴더는 스캔 범위 밖입니다. 먼저 ‘디렉터리 관리’에서 선택하세요.";
 "source_file_scan_folder" = "이 폴더 스캔";
 "source_file_path" = "경로";
@@ -8613,6 +8661,13 @@
 "player_lyrics_syllable_glow_description" = "켜면 다크 모드에서 현재 부르는 글자 주위에 부드러운 빛이 감돕니다. 꺼도 단어별 하이라이트는 유지됩니다.";
 "player_lyrics_syllable_wave" = "단어별 물결";
 "player_lyrics_syllable_wave_description" = "부르는 단어가 살짝 떠올랐다가 제자리로 돌아와, 물결이 줄의 처음부터 끝까지 지나가는 것처럼 보입니다. 부른 단어가 계속 떠 있지 않습니다. 단어별로 동기화된 가사에서만 동작하며, '동작 줄이기'나 저전력 모드가 켜져 있으면 멈춥니다.";
+"tv_lyrics_syllable_wave_description" = "부르는 단어가 살짝 떠올랐다가 제자리로 돌아와, 물결이 줄의 처음부터 끝까지 지나가는 것처럼 보입니다. 부른 단어가 계속 떠 있지 않습니다. 단어별로 동기화된 가사에서만 동작하며, '동작 줄이기'가 켜져 있으면 멈춥니다.";
+"player_lyrics_wave_feel" = "물결 움직임";
+"player_lyrics_wave_feel_lively" = "경쾌하게";
+"player_lyrics_wave_feel_gentle" = "부드럽게";
+"player_lyrics_wave_feel_description" = "경쾌하게: 부르는 단어가 바로 떠오릅니다. 부드럽게: 단어가 조금 일찍 천천히 떠올랐다가 천천히 내려와 하나의 완만한 물결이 됩니다.";
+"player_lyrics_line_spacing" = "가사 줄 간격";
+"player_lyrics_line_spacing_description" = "가사 화면에서 한 줄과 다음 줄 사이의 간격입니다.";
 "player_header_button_style_title" = "상단 버튼 스타일";
 "player_header_button_style_footer" = "곡 제목 옆 좋아요·더보기 버튼의 모양을 변경하며 터치 영역은 유지됩니다.";
 "player_header_button_style_plain" = "기본";
@@ -8621,6 +8676,7 @@
 "player_progress_opacity" = "진행 막대 불투명도";
 "player_volume_opacity" = "음량 막대 불투명도";
 "player_airplay_bluetooth_glyph_title" = "Bluetooth 기기 아이콘";
+"player_airplay_output_glyph_title" = "AirPlay 기기 아이콘";
 "player_airplay_bluetooth_glyph_footer" = "자동은 기기 이름으로 이어버드, 헤드폰, 스피커를 구분하며, 일반 Bluetooth 기기의 기본 아이콘을 직접 지정할 수도 있습니다.";
 "player_airplay_bluetooth_glyph_auto" = "자동";
 "player_airplay_bluetooth_glyph_earbuds" = "이어버드";
@@ -8644,6 +8700,12 @@
 "player_audio_info_detail_hidden" = "표시 안 함";
 "player_audio_info_show_equalizer" = "이퀄라이저 정보 표시";
 "player_audio_info_show_equalizer_footer" = "이퀄라이저가 켜져 있고 우회되지 않았을 때 진행 막대 아래에 현재 프리셋 이름을 표시합니다.";
+"audio_quality_badge_title" = "음질 배지";
+"audio_quality_badge_words" = "글자";
+"audio_quality_badge_symbol_words" = "아이콘과 글자";
+"audio_quality_badge_symbol" = "아이콘만";
+"audio_quality_badge_mac_help" = "재생 화면의 곡 제목 위에 무손실, Hi-Res, DSD, 돌비 애트모스를 표시합니다.";
+"audio_quality_badge_tv_help" = "재생 화면의 음질 배지를 글자, 아이콘 또는 둘 다로 표시합니다.";
 "now_playing_audio_eq_bypassed" = "%@ (고충실도 모드에서 우회됨)";
 
 "source_address_reading_fnconnect_gateway %@" = "FN Connect 게이트웨이 (%@)";
@@ -8681,6 +8743,9 @@
 "song_radio_building" = "곡 라디오 생성 중…";
 "song_radio_started_format" = "곡 라디오 시작됨 · 다음 %d곡";
 "song_radio_no_matches" = "비슷한 곡을 더 찾을 수 없습니다";
+"song_radio_waiting_server" = "서버가 비슷한 곡을 찾는 중…";
+"song_radio_server_no_answer" = "서버가 제때 응답하지 않았습니다. 잠시 후 다시 시도하세요.";
+"song_radio_cancel" = "곡 라디오 생성 취소";
 "song_radio_source" = "곡 라디오 소스";
 "song_radio_source_automatic" = "자동";
 "song_radio_source_server_only" = "서버만";
@@ -8738,6 +8803,19 @@
 "varispeed_preset_nightcore" = "나이트코어";
 "varispeed_reset" = "Varispeed 재설정";
 "varispeed_semitone_unit" = "반음";
+"song_speed_pitch_only_this_song" = "이 곡에만 사용";
+"song_speed_pitch_only_this_song_note" = "켜면 여기의 속도와 키가 이 곡에만 적용됩니다. 다른 곡은 원래대로 재생됩니다.";
+"song_speed_pitch_only_this_song_menu_note" = "다른 곡은 원래 속도와 키 그대로";
+"song_speed_pitch_badge" = "이 곡만";
+"song_speed_pitch_transition_note" = "이어지는 두 곡의 속도나 키가 다르면 크로스페이드 없이 잠깐 쉬었다가 넘어갑니다.";
+"song_speed_pitch_unavailable_casting" = "캐스트하는 동안에는 상대 기기가 소리를 내므로 속도와 키가 적용되지 않습니다. 이 곡의 설정은 그대로 남아 이 기기에서 재생할 때 사용됩니다.";
+"song_speed_pitch_unavailable_high_fidelity" = "고음질 다이렉트는 오디오를 그대로 출력 기기로 보내므로 속도와 키가 적용되지 않습니다. 사용하려면 효과 출력으로 전환하세요.";
+"song_speed_pitch_use_general" = "공통 설정으로 되돌리기";
+"song_speed_pitch_settings_note" = "지금 재생 중인 곡은 속도와 키가 따로 설정되어 있어 여기서 바꿔도 적용되지 않습니다.";
+"song_speed_pitch_list" = "속도를 따로 설정한 곡";
+"song_speed_pitch_list_footer" = "이 곡들은 공통 설정 대신 각자의 속도와 키로 재생됩니다. 재생 화면에서 ‘이 곡에만 사용’을 켜면 추가됩니다.";
+"song_speed_pitch_list_empty" = "아직 없습니다. 곡을 재생하는 동안 재생 속도나 키에서 ‘이 곡에만 사용’을 켜면 여기에 표시됩니다.";
+"song_speed_pitch_list_limit_format" = "최대 %lld곡까지 기억하며, 넘으면 오래된 것부터 빠집니다. iCloud로 다른 기기와 동기화됩니다.";
 "music_haptics_title" = "음악 햅틱";
 "music_haptics_enabled" = "음악 햅틱 활성화";
 "music_haptics_off" = "끔";
@@ -9352,4 +9430,13 @@
 "playlist_page_continue_eyebrow" = "이어 듣기";
 "playlist_page_album_count_format" = "앨범 %lld장에서";
 "playlist_page_in_progress" = "듣던 중인 재생 목록";
+"playlist_page_liked_section" = "즐겨찾기";
+"playlist_card_style" = "카드 스타일";
+"playlist_card_style_sleeve" = "레코드 슬리브";
+"playlist_card_style_disc" = "디스크";
+"playlist_card_style_mosaic" = "커버 콜라주";
 "playlist_page_progress_format" = "%2$lld곡 중 %1$lld번째";
+
+"settings_precondition_enable_audio_cache" = "이 설정을 변경하려면 재생 캐시를 켜세요.";
+"settings_precondition_default_home_layout" = "이 설정을 변경하려면 홈 레이아웃을 기본 홈으로 전환하세요.";
+"recently_deleted_delete_item_confirm_format" = "“%@” 항목을 영구 삭제할까요? 이 작업은 되돌릴 수 없습니다.";
