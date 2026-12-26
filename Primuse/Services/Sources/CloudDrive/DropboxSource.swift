@@ -10,12 +10,19 @@ actor DropboxSource: MusicSourceConnector, OAuthCloudSource, IncrementalMusicSou
     let sourceID: String
     nonisolated let supportsSidecarWriting = true   // 刮削歌词/封面写回 Dropbox 同目录
     private let helper: CloudDriveHelper
+    private let tokenProvider: (@Sendable () async throws -> String)?
     private static let apiBase = "https://api.dropboxapi.com/2"
     private static let contentBase = "https://content.dropboxapi.com/2"
 
-    init(sourceID: String) {
+    init(
+        sourceID: String,
+        session: URLSession = .shared,
+        tokenProvider: (@Sendable () async throws -> String)? = nil,
+        requests: CloudRequestScheduler = .shared
+    ) {
         self.sourceID = sourceID
-        self.helper = CloudDriveHelper(sourceID: sourceID)
+        self.tokenProvider = tokenProvider
+        self.helper = CloudDriveHelper(sourceID: sourceID, requests: requests, session: session)
     }
 
     func connect() async throws { _ = try await getToken() }
@@ -432,11 +439,7 @@ actor DropboxSource: MusicSourceConnector, OAuthCloudSource, IncrementalMusicSou
         index: SourceSyncIndex
     ) async throws -> IncrementalSourceChanges {
         var nextCursors = cursors
-        var changedParents: Set<String> = []
-        var deletedKeys: Set<String> = []
-        var liveStableKeys: Set<String> = []
-        var requiresDeep = false
-        let directoryLookup = SourceSyncCaseInsensitiveDirectoryLookup(index: index, roots: roots)
+        var collectedEntries: [DropboxIncrementalChangePlanner.Entry] = []
 
         for root in roots {
             guard var cursor = cursors[root], !cursor.isEmpty else {
@@ -465,47 +468,21 @@ actor DropboxSource: MusicSourceConnector, OAuthCloudSource, IncrementalMusicSou
                     throw CloudDriveError.invalidResponse
                 }
                 for entry in entries {
-                    let tag = entry[".tag"] as? String
+                    let rawTag = entry[".tag"] as? String
                     let displayPath = (entry["path_display"] as? String)
                         ?? (entry["path_lower"] as? String)
-                    if tag == "folder" {
-                        requiresDeep = true
-                        continue
+                    let tag: DropboxIncrementalChangePlanner.Tag
+                    switch rawTag {
+                    case "file": tag = .file
+                    case "folder": tag = .folder
+                    case "deleted": tag = .deleted
+                    default: tag = .other
                     }
-                    if tag == "deleted" {
-                        guard let displayPath else { requiresDeep = true; continue }
-                        let match = index.first { _, value in
-                            value.path.caseInsensitiveCompare(displayPath) == .orderedSame
-                        }
-                        if let match {
-                            deletedKeys.insert(match.key)
-                            if let parent = match.value.parentPath {
-                                changedParents.insert(directoryLookup.canonicalPath(for: parent))
-                            }
-                        } else {
-                            let rawParent = (displayPath as NSString).deletingLastPathComponent
-                            changedParents.insert(directoryLookup.canonicalPath(for: rawParent))
-                        }
-                        continue
-                    }
-                    guard tag == "file", let displayPath else { continue }
-                    let providerID = entry["id"] as? String
-                    if let providerID {
-                        // A move can be represented as old-path deletion plus
-                        // the same stable id at a new path in one cursor page.
-                        deletedKeys.remove(providerID)
-                        liveStableKeys.insert(providerID)
-                    }
-                    let oldParent = providerID.flatMap { index[$0]?.parentPath }
-                    let rawParent = (displayPath as NSString).deletingLastPathComponent
-                    let parent = directoryLookup.canonicalPath(for: rawParent, fallback: oldParent)
-                    changedParents.insert(parent)
-                    if let oldParent {
-                        let canonicalOldParent = directoryLookup.canonicalPath(for: oldParent)
-                        if canonicalOldParent != parent {
-                            changedParents.insert(canonicalOldParent)
-                        }
-                    }
+                    collectedEntries.append(.init(
+                        tag: tag,
+                        displayPath: displayPath,
+                        providerID: entry["id"] as? String
+                    ))
                 }
                 guard let returnedCursor = json["cursor"] as? String,
                       !returnedCursor.isEmpty else {
@@ -516,12 +493,17 @@ actor DropboxSource: MusicSourceConnector, OAuthCloudSource, IncrementalMusicSou
             }
             nextCursors[root] = cursor
         }
-        deletedKeys.subtract(liveStableKeys)
+        let plan = DropboxIncrementalChangePlanner.plan(
+            entries: collectedEntries,
+            roots: roots,
+            index: index
+        )
         return IncrementalSourceChanges(
             cursors: nextCursors,
-            changedParentPaths: changedParents,
-            deletedStableKeys: deletedKeys,
-            requiresDeepScan: requiresDeep
+            changedParentPaths: plan.changedParentPaths,
+            changedSubtreeRoots: plan.changedSubtreeRoots,
+            deletedStableKeys: plan.deletedStableKeys,
+            requiresDeepScan: plan.requiresDeepScan
         )
     }
 
@@ -671,9 +653,10 @@ actor DropboxSource: MusicSourceConnector, OAuthCloudSource, IncrementalMusicSou
     }
 
     private func getToken() async throws -> String {
+        if let tokenProvider { return try await tokenProvider() }
         // proactive 路径: 本地标记过期才刷新, 与 reactive(401)路径共享 CloudTokenManager
         // 里的同一个 in-flight 去重任务, 避免轮换型 refresh_token 被并发刷新作废。
-        try await helper.tokenManager.refreshDeduped(.ifExpired, refresh: refreshToken).accessToken
+        return try await helper.tokenManager.refreshDeduped(.ifExpired, refresh: refreshToken).accessToken
     }
 
     // nonisolated: 只用 helper(Sendable)/静态常量/URLSession, 不碰可变 actor 状态,

@@ -8,13 +8,20 @@ actor OneDriveSource: MusicSourceConnector, OAuthCloudSource, RemoteFileDisplayN
     let sourceID: String
     nonisolated let supportsSidecarWriting = true   // 刮削的歌词/封面写回 OneDrive(上传 sidecar)
     private let helper: CloudDriveHelper
+    private let tokenProvider: (@Sendable () async throws -> String)?
     private static let graphBase = "https://graph.microsoft.com/v1.0"
     private static let authBase = "https://login.microsoftonline.com/common/oauth2/v2.0"
     private static let fallbackRedirectURI = "\(CloudOAuthConfig.callbackScheme)://onedrive/callback"
 
-    init(sourceID: String) {
+    init(
+        sourceID: String,
+        session: URLSession = .shared,
+        tokenProvider: (@Sendable () async throws -> String)? = nil,
+        requests: CloudRequestScheduler = .shared
+    ) {
         self.sourceID = sourceID
-        self.helper = CloudDriveHelper(sourceID: sourceID)
+        self.tokenProvider = tokenProvider
+        self.helper = CloudDriveHelper(sourceID: sourceID, requests: requests, session: session)
     }
 
     func connect() async throws { _ = try await getToken() }
@@ -345,11 +352,22 @@ actor OneDriveSource: MusicSourceConnector, OAuthCloudSource, RemoteFileDisplayN
         var cursors: [String: String] = [:]
         for root in roots {
             var nextURL = deltaEndpoint(for: root, latestOnly: true)
+            var seenURLs: Set<String> = []
             var deltaLink: String?
             while let url = nextURL {
-                let json = try await getGraphJSON(url)
+                guard CloudPaginationTokenPolicy.canAdvance(
+                    to: url.absoluteString,
+                    seenTokens: seenURLs
+                ) else {
+                    throw CloudDriveError.invalidResponse
+                }
+                seenURLs.insert(url.absoluteString)
+                let json = try await getGraphJSON(url, preferHeader: "deltaExcludeParent")
                 if let next = json["@odata.nextLink"] as? String {
-                    nextURL = URL(string: next)
+                    guard !next.isEmpty, let parsed = URL(string: next) else {
+                        throw CloudDriveError.invalidResponse
+                    }
+                    nextURL = parsed
                 } else {
                     deltaLink = json["@odata.deltaLink"] as? String
                     nextURL = nil
@@ -369,40 +387,38 @@ actor OneDriveSource: MusicSourceConnector, OAuthCloudSource, RemoteFileDisplayN
         index: SourceSyncIndex
     ) async throws -> IncrementalSourceChanges {
         var committed = cursors
-        var changedParents: Set<String> = []
-        var deletedKeys: Set<String> = []
-        var liveStableKeys: Set<String> = []
-        var requiresDeep = false
+        var collectedItems: [OneDriveIncrementalChangePlanner.Item] = []
 
         for root in roots {
             guard let cursor = cursors[root], var nextURL = URL(string: cursor) else {
                 return IncrementalSourceChanges(cursors: cursors, requiresDeepScan: true)
             }
+            var seenURLs: Set<String> = []
             var finalDelta: String?
             while true {
+                guard CloudPaginationTokenPolicy.canAdvance(
+                    to: nextURL.absoluteString,
+                    seenTokens: seenURLs
+                ) else {
+                    throw CloudDriveError.invalidResponse
+                }
+                seenURLs.insert(nextURL.absoluteString)
                 let json: [String: Any]
                 do {
-                    json = try await getGraphJSON(nextURL)
+                    json = try await getGraphJSON(nextURL, preferHeader: "deltaExcludeParent")
                 } catch CloudDriveError.apiError(let code, _) where code == 410 {
                     return IncrementalSourceChanges(cursors: cursors, requiresDeepScan: true)
                 }
                 for item in json["value"] as? [[String: Any]] ?? [] {
                     guard let id = item["id"] as? String else { continue }
-                    let existing = index[id]
                     let parent = (item["parentReference"] as? [String: Any])?["id"] as? String
-                    if item["deleted"] != nil {
-                        if existing != nil { deletedKeys.insert(id) }
-                        if let oldParent = existing?.parentPath { changedParents.insert(oldParent) }
-                        continue
-                    }
-                    deletedKeys.remove(id)
-                    liveStableKeys.insert(id)
-                    if let oldParent = existing?.parentPath { changedParents.insert(oldParent) }
-                    if item["folder"] != nil {
-                        requiresDeep = true
-                    } else if let parent {
-                        changedParents.insert(parent)
-                    }
+                    collectedItems.append(.init(
+                        id: id,
+                        name: item["name"] as? String,
+                        isFolder: item["folder"] != nil,
+                        isDeleted: item["deleted"] != nil,
+                        parentID: parent
+                    ))
                 }
                 if let next = json["@odata.nextLink"] as? String,
                    let url = URL(string: next) {
@@ -417,12 +433,17 @@ actor OneDriveSource: MusicSourceConnector, OAuthCloudSource, RemoteFileDisplayN
             }
             committed[root] = finalDelta
         }
-        deletedKeys.subtract(liveStableKeys)
+        let plan = OneDriveIncrementalChangePlanner.plan(
+            items: collectedItems,
+            roots: roots,
+            index: index
+        )
         return IncrementalSourceChanges(
             cursors: committed,
-            changedParentPaths: changedParents,
-            deletedStableKeys: deletedKeys,
-            requiresDeepScan: requiresDeep
+            changedParentPaths: plan.changedParentPaths,
+            changedSubtreeRoots: plan.changedSubtreeRoots,
+            deletedStableKeys: plan.deletedStableKeys,
+            requiresDeepScan: plan.requiresDeepScan
         )
     }
 
@@ -439,13 +460,24 @@ actor OneDriveSource: MusicSourceConnector, OAuthCloudSource, RemoteFileDisplayN
         return components?.url
     }
 
-    private func getGraphJSON(_ url: URL) async throws -> [String: Any] {
+    private func getGraphJSON(_ url: URL, preferHeader: String? = nil) async throws -> [String: Any] {
         let token = try await getToken()
         let (data, http) = try await helper.withTokenRetry(
             initialToken: token,
             refresh: refreshToken
         ) { @Sendable tok in
-            try await self.helper.makeAuthorizedRequest(url: url, accessToken: tok)
+            guard let preferHeader else {
+                return try await self.helper.makeAuthorizedRequest(url: url, accessToken: tok)
+            }
+            return try await self.helper.dataRequest(url: url, replay: .idempotent) { refreshedToken in
+                var request = URLRequest(url: url)
+                request.httpMethod = "GET"
+                request.setValue("Bearer \(refreshedToken ?? tok)", forHTTPHeaderField: "Authorization")
+                request.setValue("application/json", forHTTPHeaderField: "Accept")
+                request.setValue(preferHeader, forHTTPHeaderField: "Prefer")
+                request.timeoutInterval = 60
+                return request
+            }
         }
         guard http.statusCode == 200 else {
             throw CloudDriveError.apiError(http.statusCode, String(data: data, encoding: .utf8) ?? "")
@@ -841,9 +873,10 @@ actor OneDriveSource: MusicSourceConnector, OAuthCloudSource, RemoteFileDisplayN
     }
 
     private func getToken() async throws -> String {
+        if let tokenProvider { return try await tokenProvider() }
         // proactive 路径: 本地标记过期才刷新, 与 reactive(401)路径共享 CloudTokenManager
         // 里的同一个 in-flight 去重任务, 避免轮换型 refresh_token 被并发刷新作废。
-        try await helper.tokenManager.refreshDeduped(.ifExpired, refresh: refreshToken).accessToken
+        return try await helper.tokenManager.refreshDeduped(.ifExpired, refresh: refreshToken).accessToken
     }
 
     // nonisolated: 只用 helper(Sendable)/静态常量/URLSession, 不碰可变 actor 状态,

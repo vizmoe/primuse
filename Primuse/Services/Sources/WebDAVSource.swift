@@ -3,7 +3,7 @@ import Foundation
 import PrimuseKit
 
 /// 列目录回 401:单独的错误,列目录的重试循环据此判断要不要再试(`WebDAVDirectoryRejectionPolicy`),别处照旧当认证失败。
-private struct WebDAVDirectoryUnauthorized: Error {}
+struct WebDAVDirectoryUnauthorized: Error {}
 
 actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFileRenameConnector,
     DestructiveDirectoryListingConfirmingConnector,
@@ -14,21 +14,21 @@ actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFi
     private let host: String
     private let port: Int?
     private let useSsl: Bool
-    private let basePath: String?
-    private let username: String
+    let basePath: String?
+    let username: String
     private let password: String
     private let alternateTLSValidationHostname: String?
     private let mutationSession: URLSession?
     private let sessionConfiguration: @Sendable () -> URLSessionConfiguration
-    private let quotaRegistry: RequestQuotaRegistry
-    private let directoryTiming: RequestExecutor.Timing
-    private var isConnected = false
+    let quotaRegistry: RequestQuotaRegistry
+    let directoryTiming: RequestExecutor.Timing
+    var isConnected = false
     private var verifiedRouteGeneration: UInt64?
-    private var connectionGeneration = UUID()
+    var connectionGeneration = UUID()
     /// 哪一次连接已经用这套账号密码成功列过目录(那之后列目录的 401 先当成服务器一时拒绝,见 `WebDAVDirectoryRejectionPolicy`)。
-    private var directoryCredentialsAccepted: UUID?
+    var directoryCredentialsAccepted: UUID?
     /// 服务器无故回过 401 之后,列目录一次只发一个;nil = 照常并发。
-    private var directoryListingTurns: WebDAVDirectoryListingTurns?
+    var directoryListingTurns: WebDAVDirectoryListingTurns?
     private var connectTask: Task<Void, Error>?
     private var didLogWholeResourceMetadataFallback = false
     private var didLogFirstRangeRequest = false
@@ -171,7 +171,7 @@ actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFi
         guard connectionGeneration == generation else { throw CancellationError() }
         // All WebDAV transports use per-connector sessions.
         do {
-            _ = try await listFilesUsingTrustedTransport(at: "/")
+            _ = try await listFilesUsingTrustedTransport(at: "/", depth: "0")
             try Task.checkCancellation()
             guard connectionGeneration == generation else { throw CancellationError() }
             isConnected = true
@@ -278,41 +278,6 @@ actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFi
         }
     }
 
-    func listFiles(
-        at path: String,
-        confirmingPreviouslyObservedPaths paths: Set<String>
-    ) async throws -> [RemoteFileItem] {
-        let generation = connectionGeneration
-        let first = try await listFiles(at: path)
-        try Task.checkCancellation()
-        guard connectionGeneration == generation else { throw CancellationError() }
-        let firstMissing = WebDAVDirectoryListingConfirmationPolicy.missingPaths(
-            previouslyObserved: paths,
-            listed: Set(first.map(\.path))
-        )
-        guard !firstMissing.isEmpty else { return first }
-
-        // A fresh transport prevents one truncated keep-alive response from
-        // becoming an authoritative deletion. Real removals are accepted when
-        // both independent directory snapshots omit the same paths.
-        resetDirectorySession()
-        let second = try await listFilesUsingTrustedTransport(at: path)
-        try Task.checkCancellation()
-        let secondMissing = WebDAVDirectoryListingConfirmationPolicy.missingPaths(
-            previouslyObserved: paths,
-            listed: Set(second.map(\.path))
-        )
-        guard WebDAVDirectoryListingConfirmationPolicy.acceptsIndependentConfirmation(
-            firstMissing: firstMissing,
-            secondMissing: secondMissing
-        ) else {
-            throw SourceError.connectionFailed(
-                "WebDAV directory changed while confirming removed files"
-            )
-        }
-        return second
-    }
-
     private func requireTransportSession<Session>(_ session: Session?) throws -> Session {
         try Task.checkCancellation()
         // Disconnect can run while a read awaits a redirect or retry. Late
@@ -321,7 +286,7 @@ actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFi
         return session
     }
 
-    private func makeTransportSession(manualMediaRedirects: Bool = false) -> URLSession {
+    func makeTransportSession(manualMediaRedirects: Bool = false) -> URLSession {
         Self.makeRangeSession(
             host: host, port: port, useSsl: useSsl, username: username, password: password,
             alternateTLSValidationHostname: alternateTLSValidationHostname,
@@ -1627,7 +1592,13 @@ actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFi
         return data
     }
 
-    private func listFilesUsingTrustedTransport(at path: String, completedRateLimitWaits: Int = 0, separatesUnauthorized: Bool = false) async throws -> [RemoteFileItem] {
+    func listFilesUsingTrustedTransport(
+        at path: String,
+        completedRateLimitWaits: Int = 0,
+        separatesUnauthorized: Bool = false,
+        depth: String = "1",
+        overrideSession: URLSession? = nil
+    ) async throws -> [RemoteFileItem] {
         let baseURL = try serverURL()
         var directoryURL = try fileURL(for: path)
         if !directoryURL.absoluteString.hasSuffix("/") {
@@ -1637,7 +1608,7 @@ actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFi
             url: directoryURL,
             method: "PROPFIND"
         )
-        request.setValue("1", forHTTPHeaderField: "Depth")
+        request.setValue(depth, forHTTPHeaderField: "Depth")
         request.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(
             """
@@ -1664,7 +1635,11 @@ actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFi
             // Connection probes and fresh deletion confirmations use this same
             // admission point without acquiring an independent retry budget.
             data = try await quotaRegistry.execute(for: quota, replay: .never, operation: { [request] in
-                let (data, response) = try await self.directoryResponse(for: request, generation: generation)
+                let (data, response) = try await self.directoryResponse(
+                    for: request,
+                    generation: generation,
+                    overrideSession: overrideSession
+                )
                 guard let http = response as? HTTPURLResponse else {
                     throw SourceError.connectionFailed("Invalid WebDAV directory response")
                 }
@@ -1728,8 +1703,15 @@ actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFi
         return items.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
     }
 
-    private func directoryResponse(for request: URLRequest, generation: UUID) async throws -> (Data, URLResponse) {
+    func directoryResponse(
+        for request: URLRequest,
+        generation: UUID,
+        overrideSession: URLSession? = nil
+    ) async throws -> (Data, URLResponse) {
         guard connectionGeneration == generation else { throw CancellationError() }
+        if let overrideSession {
+            return try await TrustedHTTPTransport.data(for: request, session: overrideSession, maxBytes: 16 * 1024 * 1024)
+        }
         return try await withDirectorySession { session in
             try await TrustedHTTPTransport.data(for: request, session: session, maxBytes: 16 * 1024 * 1024)
         }
@@ -1756,7 +1738,7 @@ actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFi
         }
     }
 
-    private func makeWebDAVRequest(url: URL, method: String) throws -> URLRequest {
+    func makeWebDAVRequest(url: URL, method: String) throws -> URLRequest {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 60
@@ -1989,7 +1971,7 @@ actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFi
         return path.hasPrefix("/") ? String(path.dropFirst()) : path
     }
 
-    private func serverURL() throws -> URL {
+    func serverURL() throws -> URL {
         let scheme = useSsl ? "https" : "http"
         guard let baseURL = NetworkURLBuilder.makeURL(
             host: host,
@@ -2110,7 +2092,7 @@ actor WebDAVSource: MusicSourceConnector, OpenListSTRMResolvingConnector, PathFi
         )
     }
 
-    private func fileURL(for path: String) throws -> URL {
+    func fileURL(for path: String) throws -> URL {
         var url = try serverURL()
         let relative = sourceRelativePath(path)
         for component in relative.split(separator: "/") {
