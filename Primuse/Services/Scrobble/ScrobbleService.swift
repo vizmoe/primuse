@@ -37,6 +37,8 @@ final class ScrobbleService {
     private var retryTask: Task<Void, Never>?
     private var retrySleep: Task<Void, Never>?
     private var retryGeneration = 0
+    /// 正在发出网络请求的队列行，避免 `retryPendingNow()` / `retryLoop()` 与首次发送并发重复提交。
+    @ObservationIgnored private var inFlightRowIDs: Set<UUID> = []
 
     /// 一首音乐听够多少算听过 (`ListenCountRule`, 设置页可调)。有声内容照默认规则。
     private let listenCountRule: @MainActor () -> ListenCountRule
@@ -390,8 +392,15 @@ extension ScrobbleService {
             return
         }
 
+        inFlightRowIDs.insert(rowID)
         Task {
+            var clearedInFlight = false
+            defer {
+                if !clearedInFlight { self.inFlightRowIDs.remove(rowID) }
+            }
             guard canReport(entry) == true else {
+                self.inFlightRowIDs.remove(rowID)
+                clearedInFlight = true
                 saveQueue()
                 return
             }
@@ -427,7 +436,12 @@ extension ScrobbleService {
                     }
                 }
             }
+            self.inFlightRowIDs.remove(rowID)
+            clearedInFlight = true
             self.saveQueue()
+            if self.queue.contains(where: { $0.id == rowID && $0.nextRetryAt <= Date().timeIntervalSince1970 }) {
+                self.retrySleep?.cancel()
+            }
             self.scheduleRetry(reason: "initial submission completed")
         }
     }
@@ -501,7 +515,9 @@ extension ScrobbleService {
             // pendingProviders 清空, 否则「暂时关掉 scrobble 再打开」会丢光待补报。
             guard ScrobbleSettingsStore.shared.isEnabled else { return }
             let now = Date().timeIntervalSince1970
-            let dueIndices = queue.indices.filter { queue[$0].nextRetryAt <= now }
+            let dueIndices = queue.indices.filter {
+                queue[$0].nextRetryAt <= now && !inFlightRowIDs.contains(queue[$0].id)
+            }
             if dueIndices.isEmpty {
                 // 等到下一个 due 时间, 最长睡 60s 一次让 cancel 能生效
                 let nextWake = (queue.map(\.nextRetryAt).min() ?? now) - now
@@ -526,6 +542,7 @@ extension ScrobbleService {
                                          uniquingKeysWith: { first, _ in first })
             for id in dueIDs {
                 guard generation == retryGeneration else { break }
+                guard !inFlightRowIDs.contains(id) else { continue }
                 guard let idx = queue.firstIndex(where: { $0.id == id }) else { continue }
                 let item = queue[idx]
                 var eligible = dueVerdicts[id] ?? nil
@@ -558,6 +575,8 @@ extension ScrobbleService {
                     continue
                 }
 
+                inFlightRowIDs.insert(id)
+                defer { inFlightRowIDs.remove(id) }
                 var stillFailed: Set<ScrobbleProviderID> = []
                 for (offset, provider) in providers.enumerated() {
                     guard generation == retryGeneration, canReport(item.entry) == true else {
@@ -718,6 +737,7 @@ extension ScrobbleService {
     }
 
     /// 一条记录能不能上报:`song` 是曲库里这首(查不到为 nil),`inputs` 是这一轮取的分类输入。
+    /// 文件夹标成「不放进资料库」只管资料库里列不列:从文件页放的歌照旧上报,书照旧不上报。
     nonisolated static func reportability(
         of entry: ScrobbleEntry, song: Song?, inputs: SpokenWordClassificationInputs
     ) -> Bool? {
@@ -725,14 +745,14 @@ extension ScrobbleService {
         if let song {
             return ListeningHistorySpacePolicy.space(
                 songID: song.id, sourceID: song.sourceID, spokenWordSongIDs: []
-            ) == .music && inputs.kind(of: song) == .music
+            ) == .music && inputs.listeningKind(of: song) == .music
         }
         if let kind = inputs.overrides[entry.songID] {
             // 环境音不上报;关了「单独归类环境音」时它就是普通音乐。
             return kind == .music || (kind == .ambient && !inputs.separatesAmbient)
         }
         guard let content = entry.content else { return nil }
-        return inputs.kind(
+        return inputs.listeningKind(
             songID: entry.songID, sourceID: content.sourceID, filePath: content.filePath,
             genre: content.genre, serverLibraryID: content.serverLibraryID
         ) == .music

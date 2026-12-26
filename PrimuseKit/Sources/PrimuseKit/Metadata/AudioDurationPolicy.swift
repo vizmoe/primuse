@@ -15,17 +15,16 @@ public enum AudioDurationPolicy {
     ) -> TimeInterval {
         guard fileSize > 0 else { return 0 }
 
-        let assumedBitRate: Double
-        switch format {
-        case .dts:
-            // The common full-rate DTS core used by standalone .dts files is
-            // 1,536 kbps. Treating it like a 192 kbps lossy file inflates the
-            // displayed duration by exactly 8x until playback resolves it.
-            assumedBitRate = 1_536_000
-        case .flac:
-            assumedBitRate = 900_000
-        default:
-            assumedBitRate = 192_000
+        let assumedBitRate: Double = switch format {
+        // The common full-rate DTS core used by standalone .dts files is
+        // 1,536 kbps. Treating it like a 192 kbps lossy file inflates the
+        // displayed duration by exactly 8x until playback resolves it.
+        case .dts: 1_536_000
+        case .flac: 900_000
+        // Uncompressed CD audio. At 192 kbps a disc image reads as seven
+        // times its length, and so does the last track of its CUE sheet.
+        case .wav, .aiff, .aif: 1_411_200
+        default: 192_000
         }
         return Double(fileSize) * 8.0 / assumedBitRate
     }
@@ -1824,17 +1823,17 @@ public enum ISOBaseMediaRangeReader {
     /// moov. All subsequent reads use absolute offsets, including past 4 GiB.
     public static func read(
         head: Data,
-        fileSize: Int64,
+        fileSize: Int64, maximumMoovByteCount: Int64 = Int64(ISOBaseMediaRangeReader.maximumMetadataByteCount),
         fetch: (Int64, Int64) async throws -> Data
     ) async throws -> Data? {
-        try await readLocated(head: head, fileSize: fileSize, fetch: fetch)?.metadataFile
+        try await readLocated(head: head, fileSize: fileSize, maximumMoovByteCount: maximumMoovByteCount, fetch: fetch)?.metadataFile
     }
 
     /// 同 `read`, 另外给出 moov 的位置。顶层 box 链由 `ISOBaseMediaTopLevelBoxWalk` 走:
     /// 首段之外的 box 头每个只读一小段, moov 按 1 MB 一块读回。
     public static func readLocated(
         head: Data,
-        fileSize: Int64,
+        fileSize: Int64, maximumMoovByteCount: Int64 = Int64(ISOBaseMediaRangeReader.maximumMetadataByteCount),
         fetch: (Int64, Int64) async throws -> Data
     ) async throws -> Located? {
         guard fileSize >= 8, head.count >= 8 else { return nil }
@@ -1859,7 +1858,7 @@ public enum ISOBaseMediaRangeReader {
         var walk = ISOBaseMediaTopLevelBoxWalk(
             head: head,
             fileSize: fileSize,
-            maximumMoovByteCount: Int64(maximumMetadataByteCount),
+            maximumMoovByteCount: maximumMoovByteCount,
             maximumBoxCount: maximumAtomCount
         )
         while case .needsHeader(let offset, let count) = walk.step {

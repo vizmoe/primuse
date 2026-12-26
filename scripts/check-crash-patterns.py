@@ -941,6 +941,161 @@ def pass_position_in_shared_settings(lines):
             yield number
 
 
+PERIODIC_SAVE_RE = re.compile(r"\b(?:lastSave(?:dAt)?|(?:auto)?(?:save|persist)Interval|\w+(?:Save|Persist)Interval)\b")
+SHARED_SETTINGS_RE = re.compile(
+    r"\bUserDefaults\s*=\s*\.standard\b|\b\w*[dD]efaults\s*:\s*\.standard\b|\b\w*[dD]efaults\s*=\s*UserDefaults\.standard\b"
+    r"|\bUserDefaults\.standard\.set\(")
+# 专管记账的小文件,整份一起看;几千行的大文件里两样东西多半不相干,只看同一个函数。
+LEDGER_FILE_LINES = 600
+
+
+@rule("playback-progress-in-shared-settings",
+      "放着歌的时候隔一会儿就写一次的记账(听到哪了、还没送到服务端的进度)存在 `UserDefaults.standard` 里:standard 每写一次,"
+      "界面上每个键名带点号的 `@AppStorage` 都要重算一遍,App 在后台放着歌时等于一直在重画藏着的整棵界面,手机就一直是热的。"
+      "存进 `PlaybackProgressDefaults.store`,旧的那份用 `migrating` 搬过去",
+      "1.15.2(150) 起服务端歌单进度每 5 秒写几次、152 起歌单听到哪每 15 秒写一次,都写在 standard 里(MSG-207 后台放歌发热)",
+      paths=product_code,
+      hints=("Interval", "lastSave"))
+def playback_progress_in_shared_settings(lines):
+    """按名字认:隔多久存一次叫 saveInterval / persistInterval、上次存的时间叫 lastSave 的;节奏写在别的文件里、名字不像的认不出。"""
+    text = code_text(lines)
+    marks = [match.start() for match in PERIODIC_SAVE_RE.finditer(text)]
+    if not marks:
+        return
+    for found in SHARED_SETTINGS_RE.finditer(text):
+        position = found.start()
+        if len(lines) <= LEDGER_FILE_LINES or any(
+                start < mark < end for start, end in enclosing(lines, position) for mark in marks
+                if FUNCTION_HEAD_RE.search(statement_head(lines, start))):
+            yield line_of(text, position)
+
+
+SHORT_SLEEP_RE = re.compile(r"\bTask\.sleep\(\s*(?:for:\s*(?:\.milliseconds\((\d+)\)|\.seconds\((?:1|0?\.\d+)\))|nanoseconds:\s*([\d_]+))")
+SCENE_GATE_RE = re.compile(r"AppBackgroundFlag|[sS]cenePhase|SceneActive|shouldPollLyrics|RenderingActive")
+ENDS_ON_CANCEL_RE = re.compile(r"\bguard\b[^\n{]*\bisCancelled\b[^\n{]*\belse\s*\{[^{}]*\}|\bcatch\s*\{[^{}]*\}|\bif\s+Task\.isCancelled\s*\{[^{}]*\}")
+
+
+def loop_body(lines, text, start):
+    """`while` 循环体那对大括号的位置;条件里括号中的闭包跳过。"""
+    index = start
+    while index < len(text):
+        if text[index] in "([":
+            index = closing(lines, index)
+        elif text[index] == "{":
+            return index, closing(lines, index)
+        elif text[index] in ";}":
+            break
+        index += 1
+    return None
+
+
+REPEATING_TIMER_RE = re.compile(r"\bTimer(?:\.scheduledTimer|\.publish)?\s*\(")
+
+
+@rule("view-poll-behind-lock-screen",
+      "页面里没有尽头的「隔一会儿看一眼」(`while !Task.isCancelled` 里睡不到一秒,或者重复的 `Timer`)不看 App 在不在前台:"
+      "锁了屏、切到别的 App,放着歌进程一直活着,它就一直在主线程上醒。循环条件写成 `while await AppBackgroundFlag.flag.waitUntilCleared()`,"
+      "定时器换成 `AppBackgroundFlag.flag.repeatInFront(every:)`",
+      "有声书全屏文稿每 0.1 秒看一次念到哪,锁屏听一小时在主线程上白醒三万六千次;iPhone Duo 竖栏里的资料库分类每秒量一次空当,"
+      "一次问窗口一两百个点,锁着屏也照量(MSG-207 后台放歌发热)",
+      paths=lambda path: path.startswith(("Primuse/Views/", "<")) and not path.startswith("Primuse/Views/Mac/"),
+      hints=("Task.sleep", "Timer(", "Timer."))
+def view_poll_behind_lock_screen(lines):
+    """循环只认条件恰好是 `!Task.isCancelled`、自己不会停的;等一件事等到了就返回的不算,读秒表(TimelineView)、写在服务里的认不出。"""
+    text = code_text(lines)
+    off_mac = lines_built_off_mac(lines)
+    for timer in REPEATING_TIMER_RE.finditer(text):
+        call = text[timer.end():closing(lines, timer.end() - 1)]
+        if off_mac[line_of(text, timer.start()) - 1] \
+                and (".publish" in timer.group() or re.search(r"\brepeats:\s*true\b", call)):
+            yield line_of(text, timer.start())
+    for loop in re.finditer(r"\bwhile\s+!Task\.isCancelled\s*\{", text):
+        opening = loop.end() - 1
+        body = text[opening:closing(lines, opening)]
+        sleep = SHORT_SLEEP_RE.search(body)
+        if not sleep or int(sleep.group(1) or 0) > 1000 or int((sleep.group(2) or "0").replace("_", "")) > 1_000_000_000:
+            continue
+        if re.search(r"\b(?:return|break)\b", ENDS_ON_CANCEL_RE.sub("", body)):
+            continue
+        around = next((text[start:end] for start, end in enclosing(lines, loop.start())
+                       if FUNCTION_HEAD_RE.search(statement_head(lines, start)) or ".task" in statement_head(lines, start)), body)
+        if not SCENE_GATE_RE.search(around):
+            yield line_of(text, loop.start())
+
+
+@rule("poll-for-foreground",
+      "隔几秒问一次「回到前台了没有」:后台放着歌时进程不会被挂起,这一问可能要问几个小时,每次都把主线程叫醒。"
+      "用 `AppBackgroundFlag.state.waitWhileSet()` 等回到前台那一下",
+      "整理数据库空间、清理扫描暂存、同步系统音乐库在后台每 1～5 秒问一次(MSG-207 后台放歌发热)",
+      paths=product_code,
+      hints=("applicationState", "AppBackgroundFlag"))
+def poll_for_foreground(lines):
+    """认不出:判断先存成闭包、属性再问的(`isPaused()`),等一小段时间就放弃的也照样算。"""
+    text = code_text(lines)
+    for loop in re.finditer(r"\bwhile\b", text):
+        span = loop_body(lines, text, loop.end())
+        if not span:
+            continue
+        condition, body = text[loop.end():span[0]], text[span[0]:span[1]]
+        if re.search(r"\bapplicationState\s*!=|\bAppBackgroundFlag\.\w+\.isSet\b", condition) \
+                and "Task.sleep" in body and not re.search(r"\bwait(?:WhileSet|UntilCleared)\b", body):
+            yield line_of(text, loop.start())
+
+
+@rule("quick-permission-poll",
+      "整理的活等「现在能不能自动做」时一秒问好几次:扫描途中一直不许,后台放着歌这一等就是一整趟扫描。"
+      "睡 `AppBackgroundFlag.pollInterval`(在后台两秒问一次)",
+      "补读标签、在线补全在扫描途中每秒问四次能不能接着做(MSG-207 后台放歌发热)",
+      paths=product_code,
+      hints=("automaticWorkIsAllowed()",))
+def quick_permission_poll(lines):
+    """只认 `automaticWorkIsAllowed()` 不许时进的那一段;判断叫别的名字的认不出。"""
+    text = code_text(lines)
+    for asked in re.finditer(r"!\s*(?:self\??\.)?automaticWorkIsAllowed\(\)", text):
+        opening = text.find("{", asked.end())
+        if opening < 0 or not re.fullmatch(r"[^;{}\n]*", text[asked.end():opening]):
+            continue
+        sleep = re.search(r"\bTask\.sleep\(\s*for:\s*\.milliseconds\((\d+)\)", text[opening:closing(lines, opening)])
+        if sleep and int(sleep.group(1)) < 1000:
+            yield line_of(text, opening + sleep.start())
+
+
+CLOCK_ASSIGNMENT_RE = re.compile(r"(?<![\w.])(?:self\.)?currentTime\s*=(?!=)")
+SONG_ASSIGNMENT_RE = re.compile(r"(?<![\w.])(?:self\.)?currentSong\s*=(?!=)")
+TICKING_CLOSURE_RE = re.compile(r"\bTimer\(\)|\.scheduledTimer\(\)|\.addPeriodicTimeObserver\(\)")
+
+
+@rule("clock-tick-tells-hidden-pages",
+      "播放时钟自己往前走的那一格(定时器、AVPlayer 的周期回调、轮询音箱、跟着 MusicKit 走)直接赋给 `currentTime`:每一格都告诉所有"
+      "看着它的页面,App 在后台放着歌时等于每秒把藏着的进度条、时间重画两次。走一格用 `advanceClock(to:)`;"
+      "拖动、换歌、续播这些真的换了位置的照常赋值",
+      "后台放歌时藏着的播放页、迷你播放条每秒重画两次(MSG-207 后台放歌发热)",
+      paths=lambda path: path.startswith(("Primuse/Services/Audio/AudioPlayerService", "<")),
+      hints=("currentTime",))
+def clock_tick_tells_hidden_pages(lines):
+    """同一段里也换了 `currentSong` 的是换歌,不算。走到哪一格先存成别的变量、再在循环外面赋值的认不出。"""
+    text = code_text(lines)
+
+    def blocks(position):
+        return [(start, end) for start, end in enclosing(lines, position) if text[start] == "{"]
+    song_changes = {around[0] for around in (blocks(match.start()) for match in SONG_ASSIGNMENT_RE.finditer(text)) if around}
+    for match in CLOCK_ASSIGNMENT_RE.finditer(text):
+        braces = blocks(match.start())
+        if braces and braces[0] in song_changes:
+            continue
+        value = text[match.end():text.find("\n", match.end())]
+        if ".currentPlaybackTime" in value:
+            yield line_of(text, match.start())
+            continue
+        for start, end in braces:
+            head = statement_head(lines, start)
+            if FUNCTION_HEAD_RE.search(head):
+                break
+            if TICKING_CLOSURE_RE.search(head) or (re.search(r"\bwhile\b", head) and "Task.sleep" in text[start:end]):
+                yield line_of(text, match.start())
+                break
+
+
 ROW_READ_RE = re.compile(r"\bfunc\s+(?:item|row|song|album|artist)\s*\(\s*at\b")
 ANY_PAGE_RE = re.compile(r"^\s*_\s*=\s*(?:self\.)?(?:loaded|materialized)(?:Generation|Revision)\b")
 
@@ -1003,6 +1158,22 @@ def closure_as_lock_state(lines):
         state = generic_argument(text, found.end())
         if "->" in state or state.strip(" ?()") in aliases:
             yield line_of(text, found.start())
+
+
+RAW_STATEMENT_FILE = "PrimuseKit/Sources/PrimuseKit/Catalog/LibraryCatalogRawStatement.swift"
+
+
+@rule("raw-statement-handle",
+      "直接拿 `sqliteStatement` 去绑参数:GRDB 执行完不复位,别处写了一字不差的 SQL 时拿到的是同一条语句,系统自带的 SQLite "
+      "不会自动复位,绑参数报 21(误用),这一笔写入整个失败。用 `readyHandle`(先复位再给)",
+      "#651 给文件夹换标签的两句 SQL 和写歌的热路径撞上了:换过标签后,紧接着的一批曲库写入必定失败(2026-12-25,"
+      "`LibraryCatalogFolderTagKindsTests` 八个种子全部复现)",
+      paths=lambda path: product_code(path) and path != RAW_STATEMENT_FILE,
+      hints=("sqliteStatement",))
+def raw_statement_handle(lines):
+    for number, line in enumerate(code_only(lines), 1):
+        if re.search(r"\.sqliteStatement\b", line):
+            yield number
 
 
 LIBRARY_MODEL_PREFIX = "Primuse/Services/Library/"
@@ -1166,6 +1337,86 @@ def scroll_target_behavior(lines):
     for number, line in enumerate(code_only(lines), 1):
         if SCROLL_TARGET_RE.search(line):
             yield number
+
+
+# 把第几格摆到正中:`proxy.center(move.slot, of:)`、`proxy.scrollTo(move.slot, anchor: .center)`,以及包好的 selectsCentered。
+CENTERED_REST_RE = re.compile(r"\.selectsCentered\s*\(|\.center\(\s*\$?\w+\.slot\b|\.scrollTo\(\s*\$?\w+\.slot\s*,\s*anchor:\s*\.center\b")
+LAZY_LAYOUT_RE = re.compile(r"(?<![\w.])Lazy[VH](?:Stack|Grid)\b")
+TYPE_BODY_RE = re.compile(r"\b(?:struct|extension|class|enum|actor)\s+(?!func\b|var\b|let\b)[\w.]+[^{};]*\{")
+
+
+@rule("lazy-stack-in-centered-rest",
+      "把某一格摆到正中的滚动区(settlesOnSlots 里 `.center`、selectsCentered)用了懒加载容器(LazyHStack 这些):还没建的格子位置是估的,"
+      "跳到中间以后会认错停在第几格;格子滑到才建,那一帧还会顿一下。这种转轮只有几十格,用 HStack、VStack 一次排好,"
+      "重的内容按离正中的远近另外换上",
+      "PM-HXZE1E 改掉系统吸附时一起换成一次排好的(fce835dd2);效果抽屉更早就因为边滑边建会顿改过(6206da5f1),"
+      "#683 为省内存又写回 LazyVStack、LazyHStack,合并时查出",
+      paths=product_code, hints=("settlesOnSlots", "selectsCentered"))
+def lazy_stack_in_centered_rest(lines):
+    """按类型认:同一个类型里既把格子摆到正中、又有懒加载容器。贴边停的(settlesOnCards、首页横排)不算;容器写在另一个类型或文件里的认不出。"""
+    text = code_text(lines)
+    owners = [(match.start(), closing(lines, match.end() - 1)) for match in TYPE_BODY_RE.finditer(text)]
+
+    def owner(position):
+        inside = [span for span in owners if span[0] <= position <= span[1]]
+        return max(inside) if inside else None
+
+    centered = {owner(match.start()) for match in CENTERED_REST_RE.finditer(text)}
+    for match in LAZY_LAYOUT_RE.finditer(text):
+        if owner(match.start()) in centered:
+            yield line_of(text, match.start())
+
+
+SELECTION_STATE_RE = re.compile(r"\.(?:membership|groupMembership)(\()\s*for:")
+SELECTION_STATE_NAME_RE = re.compile(r"\blet\s+(\w+)\s*(?::[^=\n]+)?=[^=]")
+
+
+@rule("selection-state-not-held",
+      "多选的行读了自己的勾选状态(`membership(for:)`、`groupMembership(for:)`)就放手:SongSelectionModel 只弱引用着,外加最近几百个,"
+      "滚过的行一多,前面还画着的行再「全选」时收不到通知,勾选圈一直是旧的。取出来的对象要攥在行上"
+      "(`.holdsSelectionState(membership)`),或者整个交给画勾选圈的子视图",
+      "#683 把勾选状态改成只留最近几百个以后,歌曲行和文件夹行都只读不留,合并时读代码查出,没有上线",
+      paths=lambda path: product_code(path) and not path.endswith("/SongSelectionModel.swift"),
+      hints=("embership(",))
+def selection_state_not_held(lines):
+    """先存进 `let` 的,看同一层后面有没有 `holdsSelectionState(它)` 或整个当参数传走;存进属性里再读的认不出。"""
+    text = code_text(lines)
+    for match in SELECTION_STATE_RE.finditer(text):
+        end = closing(lines, match.start(1)) + 1
+        if re.match(r"\s*\??\.\w", text[end:end + 40]):
+            yield line_of(text, match.start())
+            continue
+        scope = next(((start, stop) for start, stop in enclosing(lines, match.start()) if text[start] in "{("), None)
+        if scope is None or text[scope[0]] == "(":
+            continue
+        named = None
+        for named in SELECTION_STATE_NAME_RE.finditer(text, scope[0], match.start()):
+            pass
+        # 换行以后不是接着写的(`? a : b`、`|| c`),就是另一条语句了。
+        if named is None or re.search(r"\n\s*(?![?:|&.\s])", text[named.end():match.start()]):
+            continue
+        name = re.escape(named.group(1))
+        if not re.search(r"\bholdsSelectionState\(\s*%s\s*\)|\w:\s*%s\s*[,)\n]" % (name, name), text[end:scope[1]]):
+            yield line_of(text, match.start())
+
+
+WIDGET_BUTTON_RE = re.compile(r"(?<![\w.])(?:Button|Toggle)\s*\([^(){};]*?\bintent:")
+WIDGET_CLICK_SWITCH_RE = re.compile(r"(?<!!)\b(?:clickableInteractionEnabled|isInteractive)\b")
+
+
+@rule("widget-button-ignores-click-switch",
+      "小组件里的 `Button(intent:)`、`Toggle(…intent:)` 没看「允许点击交互」:用户在 Mac 设置里关掉以后这颗键照样能点。"
+      "外面套上 `if WidgetSettings.clickableInteractionEnabled() { … } else { 只画图案 }`,图案加 `.accessibilityHidden(true)`",
+      "#673:正在播放、播放台、锁屏听书这几个小组件关了开关仍能点",
+      paths=lambda path: path.startswith(("PrimuseWidgetExtension/", "<self-test>")),
+      hints=("intent:",))
+def widget_button_ignores_click_switch(lines):
+    """认外面任一层 `if` 里有没有这个开关;开关存进别的名字(不叫 isInteractive)的认不出。"""
+    text = code_text(lines)
+    for match in WIDGET_BUTTON_RE.finditer(text):
+        heads = (statement_head(lines, start) for start, _ in enclosing(lines, match.start()) if text[start] == "{")
+        if not any(re.match(r"\}?\s*(?:else\s+)?if\b", head) and WIDGET_CLICK_SWITCH_RE.search(head) for head in heads):
+            yield line_of(text, match.start())
 
 
 UNIQUE_BY_ID_RE = re.compile(
@@ -2278,6 +2529,60 @@ def url_session_closed_under_requests(lines):
                 break
 
 
+LAZY_BLOCK_RE = re.compile(r"(?<![\w.])Lazy[VH](?:Stack|Grid)\b\s*([({])")
+BLOCK_AFTER_CALL_RE = re.compile(r"\s*\{")
+
+
+@rule("home-sections-in-lazy-container",
+      "iPhone、iPad 首页的区块放进懒加载容器(LazyVStack 这些):区块要等数据到了才有高度,滑出去拆掉、滑回来重建,高度来回变可能一直重排、"
+      "卡住主线程;里面的横排和网格还会在异步渲染线程上现建。区块一律经 HomeStagedSections 排:先按估高占位,滑近了建,建好就留着",
+      "推断,没有复现:1.15.2(151)把 iPhone 首页换成懒加载(6bf9bfa75)以后有用户报上下滑卡死(REQ-484),25b1ea0da 撤回;"
+      "从自由排版切回默认首页的卡崩(REQ-496)原因没有定论,147 上同机型同系统也报过类似的,那时还没有懒加载",
+      paths=lambda path: path.startswith("Primuse/"), hints=("HomeSectionKind",))
+def home_sections_in_lazy_container(lines):
+    """认不出:容器和区块列表分在两个文件里的。Mac 首页的区块是 MacHomeSectionKind,不算。"""
+    text = code_text(lines)
+    names = set(re.findall(r"\b(?:let|var)\s+(\w+)\s*:\s*\[HomeSectionKind\]", text))
+    row = r"(?<![\w.])(?:HomeStagedSectionSlot|homeSectionRow|homeSectionContent)\s*\("
+    if names:
+        row += r"|(?<![\w.])ForEach\s*\(\s*(?:self\.)?(?:%s)\b" % "|".join(sorted(names))
+    for lazy in LAZY_BLOCK_RE.finditer(text):
+        opening = lazy.start(1)
+        if text[opening] == "(":
+            block = BLOCK_AFTER_CALL_RE.match(text, closing(lines, opening) + 1)
+            if not block:
+                continue
+            opening = block.end() - 1
+        if re.search(row, text[opening:closing(lines, opening)]):
+            yield line_of(text, lazy.start())
+
+
+PARSED_INT_RE = re.compile(r"\b(?:let|var)\s+(\w+)(?:\s*:\s*Int)?\s*=\s*Int\(")
+NUMBER_FALLBACK_RE = re.compile(r"\s*\?\?\s*-?\d")
+
+
+@rule("parsed-int-arithmetic",
+      "从存档、服务器或文件的文字里读来的整数没查范围就拿去加、乘:一个写坏的超大数字当场溢出陷阱,存在存档里的每次打开都再来一次。"
+      "先限定范围(`(0...9_999).contains(n)`、min、max)再算",
+      "自由排版首页的年代区块:存档里的年代是超大数字时加九溢出,一打开首页就闪退(1.15.2(151) 切换首页版面的闪退 REQ-496 复查,读代码查出)",
+      paths=product_code, hints=("Int(",))
+def parsed_int_arithmetic(lines):
+    """只认 `let n = Int(文字) ?? 数字` 这一种写法,算在字符串插值里的也算;`if let`、`guard let` 取出来再算的认不出。"""
+    text = code_text(lines)
+    for match in PARSED_INT_RE.finditer(text):
+        name, close = match.group(1), closing(lines, match.end() - 1)
+        if not NUMBER_FALLBACK_RE.match(text, close + 1):
+            continue
+        scope = next((end for start, end in enclosing(lines, match.start()) if text[start] == "{"), len(text))
+        # 算式可能写在字符串插值里,`code_text` 把字符串内容去掉了,看原文。
+        rest = "\n".join(strip_comment(line) for line in lines[line_of(text, close) - 1:line_of(text, scope)])
+        rest = rest[rest.find("??"):]
+        used = re.search(r"(?<![\w.])%s\s*[+*-]\s*[\w(]|[\w)]\s*[+*]\s*%s\b" % (name, name), rest)
+        if used and not re.search(r"\bcontains\(\s*%s\b|(?<![\w.])%s\s*[<>]|[<>]=?\s*%s\b|\b(?:min|max)\([^()]*\b%s\b"
+                                  % (name, name, name, name), rest[:used.end()]):
+            yield line_of(text, match.start())
+
+
 # ---------------------------------------------------------------------------
 
 def allowed(rule_id, lines, number):
@@ -2476,6 +2781,8 @@ SELF_TEST = [
                             "deinit {\n  sessionStorage?.invalidateAndCancel()\n}", False),
     ("lazy-self-in-deinit", "lazy var formatter: DateFormatter = {\n  DateFormatter()\n}()\n"
                             "deinit {\n  print(formatter)\n}", False),
+    ("raw-statement-handle", "let handle = statement.sqliteStatement\nsqlite3_bind_int64(handle, 1, rowid)", True),
+    ("raw-statement-handle", "let handle = statement.readyHandle\nsqlite3_bind_int64(handle, 1, rowid)", False),
     ("index-as-count", "buffer.removeFirst(range.upperBound)", True),
     ("index-as-count", "let head = data.prefix(match.lowerBound)", True),
     ("index-as-count", "buffer.removeSubrange(..<range.upperBound)", False),
@@ -2608,6 +2915,37 @@ SELF_TEST = [
     ("scroll-target-behavior", "// 代替 scrollTargetBehavior,见 ScrollSettler\nlet name = \"scrollTargetBehavior\"", False),
     ("scroll-target-behavior", "// crash-pattern: allow scroll-target-behavior 只在测试里复现这次闪退\n"
                                ".scrollTargetBehavior(.paging)", False),
+    ("lazy-stack-in-centered-rest", "struct Drawer: View {\n  var wheel: some View {\n    scroller { LazyHStack { cards } }\n  }\n"
+                                    "  func scroller() -> some View {\n    ScrollView(.horizontal) { stack }\n"
+                                    "      .settlesOnSlots(settler, grid) { move in\n        proxy.scrollTo(move.slot, anchor: .center)\n      }\n  }\n}", True),
+    ("lazy-stack-in-centered-rest", "struct Strip: View {\n  var body: some View {\n    ScrollView(.horizontal) { LazyHStack { covers } }\n"
+                                    "      .settlesOnSlots(settler, grid) { proxy.center($0.slot, of: ids) }\n  }\n}", True),
+    ("lazy-stack-in-centered-rest", "struct Flow: View {\n  var body: some View {\n    ScrollView(.horizontal) { LazyHGrid(rows: rows) { cards } }\n"
+                                    "      .selectsCentered($page, of: pages, pitch: step, width: width, kind: .scrapeReview)\n  }\n}", True),
+    ("lazy-stack-in-centered-rest", "struct Flow: View {\n  var body: some View {\n    ScrollView(.horizontal) { HStack { cards } }\n"
+                                    "      .selectsCentered($page, of: pages, pitch: step, width: width, kind: .scrapeReview)\n  }\n}", False),
+    ("lazy-stack-in-centered-rest", "struct Chips: View {\n  var body: some View {\n    ScrollView(.horizontal) { LazyHStack { chips } }\n"
+                                    "      .settlesOnSlots(settler, grid) { proxy.scrollTo(ids[$0.slot], anchor: .leadingEdge(direction)) }\n  }\n}", False),
+    ("lazy-stack-in-centered-rest", "struct Strip: View {\n  var body: some View {\n    ScrollView { HStack { covers } }\n"
+                                    "      .settlesOnSlots(settler, grid) { proxy.center($0.slot, of: ids) }\n  }\n}\n"
+                                    "struct Gallery: View {\n  var body: some View {\n    ScrollView(.horizontal) { LazyHStack { covers } }\n  }\n}", False),
+    ("selection-state-not-held", "let isSelected = isActive ? selection.membership(for: songID).isSelected : false", True),
+    ("selection-state-not-held", "var body: some View {\n  let state = selection.groupMembership(\n    for: node.id,\n    songIDs: ids\n  )\n"
+                                 "  let snapshot = state.snapshot\n  Label(snapshot.title)\n}", True),
+    ("selection-state-not-held", "var body: some View {\n  let state = isActive ? selection.membership(for: id) : nil\n"
+                                 "  row(isSelected: state?.isSelected == true)\n}", True),
+    ("selection-state-not-held", "var body: some View {\n  let state = isActive ? selection.membership(for: id) : nil\n"
+                                 "  row(isSelected: state?.isSelected == true)\n    .holdsSelectionState(state)\n}", False),
+    ("selection-state-not-held", "var body: some View {\n  let state = isActive ? selection.membership(for: id) : nil\n"
+                                 "  CheckedRow(song: song, membership: state)\n}", False),
+    ("selection-state-not-held", "CheckedRow(\n  song: song,\n  membership: selection.isActive ? selection.membership(for: song.id) : nil,\n  onTap: tap\n)", False),
+    ("widget-button-ignores-click-switch", "var body: some View {\n  HStack {\n    Button(intent: PrimuseWidgetNextIntent()) { icon }\n  }\n}", True),
+    ("widget-button-ignores-click-switch", "if state.isPlaying {\n  Toggle(isOn: isLiked, intent: PrimuseWidgetSetLikedIntent(value: !isLiked)) { icon }\n}", True),
+    ("widget-button-ignores-click-switch", "if WidgetSettings.clickableInteractionEnabled() {\n  icon\n} else {\n  Button(intent: intent) { icon }\n}", True),
+    ("widget-button-ignores-click-switch", "if WidgetSettings.clickableInteractionEnabled() {\n  Button(intent: intent) { icon }.buttonStyle(.plain)\n} else { icon }", False),
+    ("widget-button-ignores-click-switch", "if let action = tile.action, WidgetSettings.clickableInteractionEnabled() {\n  Group {\n    switch action {\n    case .book(let id):\n      Button(intent: PrimuseResumeSpokenWordBookIntent(bookID: id)) { label }\n    }\n  }\n}", False),
+    ("widget-button-ignores-click-switch", "if isInteractive {\n  Toggle(isOn: isLiked, intent: PrimuseWidgetSetLikedIntent(value: !isLiked)) { icon }\n}", False),
+    ("widget-button-ignores-click-switch", "AppIntentConfiguration(kind: kind, intent: PrimuseListeningDeskConfigurationIntent.self, provider: provider) { entry in\n  DeskView(entry: entry)\n}", False),
     ("unique-keys-by-element-id", "let byID = Dictionary(uniqueKeysWithValues: fetched.map { ($0.id, $0) })", True),
     ("unique-keys-by-element-id", "let names = Dictionary(uniqueKeysWithValues: store.sources.map {\n    ($0.id, $0.name)\n})", True),
     ("unique-keys-by-element-id", "let byID = Dictionary(uniqueKeysWithValues: rows.map { row in (row.id, row) })", True),
@@ -2906,8 +3244,73 @@ SELF_TEST = [
      "func run() async {\n    ledger.set(cursor, forKey: Self.cursorKey)\n}", False),
     ("pass-position-in-shared-settings", "private static let defaults = LibraryMaintenanceDefaults.migrating([key])\n"
      "func note() {\n    defaults.set(row, forKey: Self.checkpointKey)\n}", False),
+    # 放着歌时隔一会儿写一次的记账
+    ("playback-progress-in-shared-settings", "final class Ledger {\n    static let shared = Ledger(defaults: .standard)\n}\n"
+     "final class Recorder {\n    func progress(now: Date) {\n        if now.timeIntervalSince(lastSave) < Policy.saveInterval { return }\n        ledger.save(now)\n    }\n}", True),
+    ("playback-progress-in-shared-settings", "init(defaults: UserDefaults = .standard) { self.defaults = defaults }\n"
+     "func save(seconds: Double) {\n    if abs(seconds - (lastSave ?? 0)) < 5 { return }\n    defaults.set(seconds, forKey: key)\n}", True),
+    ("playback-progress-in-shared-settings", "static let shared = Ledger(defaults: PlaybackProgressDefaults.store)\n"
+     "func progress(now: Date) {\n    if now.timeIntervalSince(lastSave) < Policy.saveInterval { return }\n}", False),
+    ("playback-progress-in-shared-settings", "func remember() {\n    guard elapsed >= Policy.autosaveInterval else { return }\n    store.save()\n}\n"
+     + "// 别的设置\n" * 600 + "func select() {\n    UserDefaults.standard.set(true, forKey: key)\n}", False),
+    ("playback-progress-in-shared-settings", "// 别的设置\n" * 600
+     + "func remember() {\n    guard elapsed >= Policy.autosaveInterval else { return }\n    UserDefaults.standard.set(position, forKey: key)\n}", True),
+    # 锁了屏还在看的页面
+    ("view-poll-behind-lock-screen", ".task(id: player.isPlaying) {\n    while !Task.isCancelled {\n        update()\n"
+     "        try? await Task.sleep(for: .milliseconds(100))\n    }\n}", True),
+    ("view-poll-behind-lock-screen", "func follow() async {\n    while !Task.isCancelled {\n        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }\n"
+     "        guard !Task.isCancelled else { return }\n        update()\n    }\n}", True),
+    ("view-poll-behind-lock-screen", "func follow() async {\n    while await AppBackgroundFlag.flag.waitUntilCleared() {\n        update()\n"
+     "        try? await Task.sleep(for: .milliseconds(100))\n    }\n}", False),
+    ("view-poll-behind-lock-screen", "func follow() async {\n    guard isSceneActive else { return }\n    while !Task.isCancelled {\n        update()\n"
+     "        try? await Task.sleep(for: .milliseconds(100))\n    }\n}", False),
+    ("view-poll-behind-lock-screen", "func settle() async {\n    while !Task.isCancelled {\n        try? await Task.sleep(for: .milliseconds(150))\n"
+     "        if hasSettled { return }\n    }\n}", False),
+    ("view-poll-behind-lock-screen", "override func didMoveToWindow() {\n    timer?.invalidate()\n"
+     "    timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in\n"
+     "        MainActor.assumeIsolated { self?.evaluate() }\n    }\n}", True),
+    ("view-poll-behind-lock-screen", "let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.refresh() }\n"
+     "RunLoop.main.add(timer, forMode: .common)", True),
+    ("view-poll-behind-lock-screen", ".onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { value in now = value }", True),
+    ("view-poll-behind-lock-screen", "timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { _ in hide() }", False),
+    ("view-poll-behind-lock-screen", "#if os(macOS)\ntimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in tick() }\n#endif", False),
+    ("view-poll-behind-lock-screen", "recheck = AppBackgroundFlag.flag.repeatInFront(every: .seconds(1)) { [weak self] in\n"
+     "    self?.evaluate()\n    return self != nil\n}", False),
+    # 隔几秒问一次回到前台没有
+    ("poll-for-foreground", "while await MainActor.run(body: { UIApplication.shared.applicationState != .active }) {\n"
+     "    try? await Task.sleep(for: .seconds(5))\n}", True),
+    ("poll-for-foreground", "while AppBackgroundFlag.flag.isSet { try await Task.sleep(for: .seconds(5)) }", True),
+    ("poll-for-foreground", "while await MainActor.run(body: { UIApplication.shared.applicationState != .active }) {\n"
+     "    await AppBackgroundFlag.state.waitWhileSet()\n    try? await Task.sleep(for: .seconds(5))\n}", False),
+    # 整理的活等许可时问得太勤
+    ("quick-permission-poll", "while !self.automaticWorkIsAllowed() {\n    try await Task.sleep(for: .milliseconds(250))\n}", True),
+    ("quick-permission-poll", "if userInitiatedSourceID == nil, !automaticWorkIsAllowed() {\n"
+     "    do { try await Task.sleep(for: .milliseconds(250)) } catch { break }\n    continue\n}", True),
+    ("quick-permission-poll", "while !self.automaticWorkIsAllowed() {\n    try await Task.sleep(for: AppBackgroundFlag.pollInterval)\n}", False),
+    ("quick-permission-poll", "guard !isRunning, automaticWorkIsAllowed() else { return }\ntry? await Task.sleep(for: .milliseconds(150))", False),
+    # 时钟走一格就告诉藏着的页面
+    ("clock-tick-tells-hidden-pages", "func startTimeUpdater() {\n    let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in\n"
+     "        Task { @MainActor [weak self] in\n            guard let self else { return }\n"
+     "            self.currentTime = time.sanitizedDuration\n        }\n    }\n}", True),
+    ("clock-tick-tells-hidden-pages", "observer = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in\n"
+     "    Task { @MainActor [weak self] in\n        self.currentTime = time.seconds\n    }\n}", True),
+    ("clock-tick-tells-hidden-pages", "func poll() {\n    task = Task { @MainActor [weak self] in\n        while !Task.isCancelled {\n"
+     "            try? await Task.sleep(for: .seconds(1))\n            self.currentTime = position.currentTime\n        }\n    }\n}", True),
+    ("clock-tick-tells-hidden-pages", "func mirror() {\n    if index != currentIndex {\n        currentSong = song\n    }\n"
+     "    currentTime = am.currentPlaybackTime\n}", True),
+    ("clock-tick-tells-hidden-pages", "func mirror() {\n    if index != currentIndex {\n        currentSong = song\n"
+     "        currentTime = am.currentPlaybackTime\n    }\n    advanceClock(to: am.currentPlaybackTime)\n}", False),
+    ("clock-tick-tells-hidden-pages", "func seek(to time: TimeInterval) {\n    currentTime = time\n    startTimeUpdater()\n}", False),
+    ("clock-tick-tells-hidden-pages", "let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in\n"
+     "    if self.currentTime == self.duration { self.stop() }\n    self.advanceClock(to: time)\n}", False),
     ("cold-launch-refresh-in-background", "func startColdLaunchRefresh() {\n    guard !didScheduleColdLaunch else { return }\n}", False),
     ("cold-launch-refresh-in-background", 'await ForegroundLaunchWork.shared.run("server refreshes") { [self] in startLaunchRefreshes() }', False),
+    ("parsed-int-arithmetic", "case .decade:\n    let base = Int(value) ?? 2000\n    return rule(value: \"\\(base)|\\(base + 9)\")", True),
+    ("parsed-int-arithmetic", "func seconds(_ text: String) -> Int {\n    let minutes = Int(text) ?? 0\n    return 60 * minutes\n}", True),
+    ("parsed-int-arithmetic", "case .decade:\n    let base = HomeFreeformPolicy.decadeStart(value) ?? 2000\n    return \"\\(base)|\\(base + 9)\"", False),
+    ("parsed-int-arithmetic", "let page = Int(text) ?? 1\nguard (1...500).contains(page) else { return }\nload(page + 1)", False),
+    ("parsed-int-arithmetic", "let index = Int(text) ?? 0\nreturn index < parts.count ? parts[index] : parts[index - 1]", False),
+    ("parsed-int-arithmetic", "func a() {\n    let count = Int(text) ?? 0\n    show(count)\n}\nfunc b(count: Int) -> Int { count + 1 }", False),
 ]
 
 
@@ -2992,6 +3395,22 @@ def self_test():
         if [f.rule for f in found] != ["chunked-read-without-pool"]:
             failures += 1
             print("自检失败 [chunked-read-without-pool] 期望命中:\n%s\n" % snippet)
+    for expected, path, snippet in (
+        (True, "Primuse/Views/Home/PhoneSections.swift",
+         "struct PhoneSections<Row: View>: View {\n    let sections: [HomeSectionKind]\n    var body: some View {\n"
+         "        LazyVStack(alignment: .leading, spacing: 0) {\n            ForEach(sections, content: cell)\n        }\n    }\n}"),
+        (True, "Primuse/Views/Home/PhoneSections.swift",
+         "func rows(_ order: HomeSectionKind.AllCases) -> some View {\n    LazyVStack { ForEach(order) { homeSectionRow($0, books: books) } }\n}"),
+        (False, "Primuse/Views/Home/PhoneSections.swift",
+         "struct Sections: View {\n    let sections: [HomeSectionKind]\n    var body: some View {\n        layout { ForEach(sections) { row($0) } }\n"
+         "    }\n    var covers: some View { LazyVGrid(columns: columns) { ForEach(songs) { cover($0) } } }\n}"),
+        (False, "Primuse/Views/Mac/MacSections.swift",
+         "let sections: [MacHomeSectionKind]\nvar body: some View { LazyVStack { ForEach(sections) { row($0) } } }\nlet phone: HomeSectionKind"),
+        (False, "PrimuseTests/SectionTests.swift", "let sections: [HomeSectionKind]\nlet view = LazyVStack { ForEach(sections) { row($0) } }"),
+    ):
+        if ([f.rule for f in scan_text(path, snippet)] == ["home-sections-in-lazy-container"]) != expected:
+            failures += 1
+            print("自检失败 [home-sections-in-lazy-container] %s 期望%s命中:\n%s\n" % (path, "" if expected else "不", snippet))
     for path, snippet in (
         ("PrimuseTV/App.swift", "@main\nstruct TVApp: App {\n    init() {\n    }\n}"),
         ("PrimuseTV/App.swift", "@main\nstruct TVApp: App {\n    init() {\n        #if DEBUG\n        signal(SIGPIPE, SIG_IGN)\n        #endif\n    }\n}"),

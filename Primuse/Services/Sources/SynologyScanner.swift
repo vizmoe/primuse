@@ -16,10 +16,12 @@ actor SynologyScanner {
     private var pendingChangedSongs: [Song] = []
     private var folderCoversByDirectory: [String: String?] = [:]
     private let cueSheetCache: CueSheetScanCache
+    private let requestPauses: [TimeInterval]
 
-    init(api: SynologyAPI, sourceID: String) {
+    init(api: SynologyAPI, sourceID: String, requestPauses: [TimeInterval] = ScanRequestRetryPolicy.pauses) {
         self.api = api
         self.sourceID = sourceID
+        self.requestPauses = requestPauses
         self.cueSheetCache = CueSheetScanCache(directory: CueSheetScanCache.directory(sourceID: sourceID))
     }
 
@@ -103,8 +105,9 @@ actor SynologyScanner {
                     var pendingDirectories = initialPending.filter { pendingSet.insert($0).inserted }
                     var visitedDirectories: Set<String> = []
                     var failedDirectories: [String] = []
-                    var listingRetries = ScanDirectoryRetryLedger()
+                    var listingRetries = ScanDirectoryRetryLedger(pauses: requestPauses)
                     var firstDirectoryError: Error?
+                    var lastListingError: Error?
 
                     continuation.yield(
                         ScanUpdate(
@@ -114,7 +117,18 @@ actor SynologyScanner {
                         )
                     )
 
-                    while let directory = pendingDirectories.popLast() {
+                    while !pendingDirectories.isEmpty {
+                        guard let next = pendingDirectories.lastIndex(where: { listingRetries.admits($0) }) else {
+                            // 剩下的是刚才没列出来的，或者 NAS 不应答了：歇一会儿再列一趟，歇够次数就停下，没列的留给续扫。
+                            guard let pause = listingRetries.nextRound() else {
+                                firstDirectoryError = lastListingError ?? firstDirectoryError
+                                failedDirectories += pendingDirectories.reversed()
+                                break
+                            }
+                            try await Task.sleep(for: .seconds(pause))
+                            continue
+                        }
+                        let directory = pendingDirectories.remove(at: next)
                         pendingSet.remove(directory)
                         guard visitedDirectories.insert(directory).inserted else { continue }
                         try Task.checkCancellation()
@@ -154,6 +168,7 @@ actor SynologyScanner {
                             if ConnectorScanner.listsAgainLater(directory, after: error, &listingRetries, &pendingDirectories) {
                                 pendingSet.insert(directory)
                                 visitedDirectories.remove(directory)
+                                lastListingError = error
                                 continue
                             }
                             if firstDirectoryError == nil { firstDirectoryError = error }
@@ -227,10 +242,7 @@ actor SynologyScanner {
         }
 
         // Build filename lookup tables for sidecar detection.
-        let nameByLowercase = Dictionary(
-            items.map { ($0.name.lowercased(), $0.name) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        let nameByLowercase = Dictionary(items.map { ($0.name.lowercased(), $0.name) }, uniquingKeysWith: { first, _ in first })
         // 歌词还多一档 `<曲名>.<语言>.vtt` 的命名, 判定要连整个目录一起看。
         // 和上面的字典一样每个目录只建一次, 每首歌只查表。
         let languageTaggedLyrics = LanguageTaggedLyricsIndex(fileNames: items.filter { !$0.isDirectory }.map(\.name))
@@ -242,9 +254,7 @@ actor SynologyScanner {
             cueTrackLyricCandidates = []
         } else {
             let files = items.filter { !$0.isDirectory }
-            cueTrackLyricCandidates = CueTrackLyricsSidecarPolicy
-                .candidateIndices(in: files.map(\.name))
-                .map { files[$0] }
+            cueTrackLyricCandidates = CueTrackLyricsSidecarPolicy.candidateIndices(in: files.map(\.name)).map { files[$0] }
         }
         let coverNames = PrimuseConstants.folderCoverNames  // cover.jpg, folder.jpg, etc.
 
@@ -266,8 +276,7 @@ actor SynologyScanner {
             // 没有 cover.jpg 这类时,再认和文件夹同名的图片(书名/书名.jpg)。
             if folderCoverPath == nil,
                let named = FolderCoverNamePolicy.namedCover(
-                   among: items.filter { !$0.isDirectory }.map(\.name),
-                   folderName: (path as NSString).lastPathComponent
+                   among: items.filter { !$0.isDirectory }.map(\.name), folderName: (path as NSString).lastPathComponent
                ) {
                 folderCoverPath = (path as NSString).appendingPathComponent(named)
             }
@@ -295,27 +304,25 @@ actor SynologyScanner {
                 let isStem = EmbeddedMediaTrackInventory.isStemFileName(item.name)
                 if PrimuseConstants.supportedMusicVideoExtensions.contains(ext), !isStem {
                     let baseName = (item.name as NSString).deletingPathExtension
-                    guard !Self.hasSameNameAudio(
-                        baseName: baseName,
-                        nameByLowercase: nameByLowercase
-                    ) else { continue }
+                    guard !Self.hasSameNameAudio(baseName: baseName, nameByLowercase: nameByLowercase) else { continue }
                     let songID = physicalSongID(for: item.path)
                     encounteredSongIDs.insert(songID)
                     recordSyncItem(item, parentPath: path, songIDs: [songID], in: &syncIndex)
                     try scanStandaloneVideo(
-                        item: item, ext: ext, songID: songID,
-                        nameByLowercase: nameByLowercase,
-                        languageTaggedLyrics: languageTaggedLyrics,
-                        folderCoverPath: folderCoverPath,
+                        item: item, ext: ext, songID: songID, nameByLowercase: nameByLowercase,
+                        languageTaggedLyrics: languageTaggedLyrics, folderCoverPath: folderCoverPath,
                         allSongs: &allSongs, count: &count, mutationCount: &mutationCount, totalCount: totalCount,
                         existing: existing, pendingRootRepairs: &pendingRootRepairs, carriesSnapshot: carriesSnapshot,
-                        resumeState: resumeState,
-                        continuation: continuation
+                        resumeState: resumeState, continuation: continuation
                     )
                     continue
                 }
                 let isSTRM = PrimuseConstants.supportedStreamDescriptorExtensions.contains(ext)
                 guard PrimuseConstants.supportedAudioExtensions.contains(ext) || isStem || isSTRM else { continue }
+                // .cue 这一轮没读出来：它切的分轨照旧留着，不当成没了，也不把整轨另算成一首。
+                let retained = cueListing.unreadSheets.isEmpty ? [] : existing.cueTracks(atPath: item.path, sourceID: sourceID)
+                    .filter { $0.cueSheetPath.map(cueListing.unreadSheets.contains) == true }
+                encounteredSongIDs.formUnion(retained.map(\.id))
                 if let descriptors = cueTracksByAudioPath[item.path], !descriptors.isEmpty {
                     let cueSongs = await buildCueSongs(
                         from: item,
@@ -323,7 +330,7 @@ actor SynologyScanner {
                         lyricCandidates: cueTrackLyricCandidates,
                         cueImageCount: cueTracksByAudioPath.count
                     )
-                    recordSyncItem(item, parentPath: path, songIDs: cueSongs.map(\.id), in: &syncIndex)
+                    recordSyncItem(item, parentPath: path, songIDs: (cueSongs + retained).map(\.id), in: &syncIndex)
                     for var song in cueSongs {
                         pendingMetadataInspectedSongIDs.insert(song.id)
                         encounteredSongIDs.insert(song.id)
@@ -341,6 +348,10 @@ actor SynologyScanner {
                         scannedCount: count, mutationCount: mutationCount, totalCount: totalCount,
                         currentFile: item.name, songs: carriesSnapshot ? allSongs.songs : [], resumeState: resumeState
                     ))
+                    continue
+                }
+                if !retained.isEmpty {
+                    recordSyncItem(item, parentPath: path, songIDs: retained.map(\.id), in: &syncIndex)
                     continue
                 }
                 if ext == "iso" {
@@ -361,10 +372,7 @@ actor SynologyScanner {
 
                 // Lyrics sidecar: prefer song.lrc, then song.ttml.
                 let lyricsRef = Self.sameNameLyricsPath(
-                    baseName: baseName,
-                    in: parentDir,
-                    nameByLowercase: nameByLowercase,
-                    languageTagged: languageTaggedLyrics
+                    baseName: baseName, in: parentDir, nameByLowercase: nameByLowercase, languageTagged: languageTaggedLyrics
                 )
 
                 // Cover sidecar: song.jpg → song-cover.jpg → folder-level cover.jpg
@@ -386,10 +394,8 @@ actor SynologyScanner {
                 if coverRef == nil { coverRef = folderCoverPath }
 
                 let mvRef = Self.sameNameSidecarPath(
-                    baseName: baseName,
-                    extensions: PrimuseConstants.supportedMusicVideoExtensions,
-                    in: parentDir,
-                    nameByLowercase: nameByLowercase
+                    baseName: baseName, extensions: PrimuseConstants.supportedMusicVideoExtensions,
+                    in: parentDir, nameByLowercase: nameByLowercase
                 )
 
                 let priorForPath = existing.songID(forOriginalPath: item.path).flatMap { existing[$0] }
@@ -550,7 +556,7 @@ actor SynologyScanner {
 
     private struct CueListing {
         var tracks: [String: [CueTrackDescriptor]] = [:]
-        var invalidDiscPaths: Set<String> = []
+        var invalidDiscPaths: Set<String> = [], unreadSheets: Set<String> = []
     }
 
     private func loadCueTracks(from items: [SynologyAPI.FileItem]) async throws -> CueListing {
@@ -574,7 +580,7 @@ actor SynologyScanner {
                         try await api.downloadFileRange(path: cueItem.path, offset: offset, length: Int(length))
                     }) else { continue }
                     parsed = sheet
-                } catch where ISOAudioReader.isDiscFormatError(error) {
+                } catch where ISOAudioReader.isDiscFormatError(error) || ConnectorScanner.concernsOnlyOneFile(error, sourceType: .synology) {
                     result.invalidDiscPaths.insert(cueItem.path)
                     plog("Skipping Synology ISO track scan for \(cueItem.path): \(error)")
                     continue
@@ -587,8 +593,12 @@ actor SynologyScanner {
                 }
                 cue = ISOAlbumMetadataPolicy.merging(tagged, imageFileName: cueItem.name, sidecars: externalSheets)
             } else {
-                guard let data = await cueSheetData(for: cueItem),
-                      let parsed = CueSheetParser.parse(data: data) else { continue }
+                guard let data = await cueSheetData(for: cueItem), let parsed = CueSheetParser.parse(data: data) else {
+                    plog("⚠️ CUE sheet id=\(RemoteLocationFingerprint.key(cueItem.path)) could not be read this time; its known tracks stay")
+                    result.unreadSheets.insert(cueItem.path)
+                    continue
+                }
+                if let warning = parsed.scanWarning(path: cueItem.path, byteCount: data.count, listedSize: cueItem.size) { plog("⚠️ \(warning)") }
                 cue = parsed
                 externalSheets.append(.init(name: cueItem.name, sheet: parsed))
             }
@@ -627,34 +637,22 @@ actor SynologyScanner {
 
     private func cueSheetData(for item: SynologyAPI.FileItem) async -> Data? {
         let version = CueSheetScanCache.FileVersion(size: item.size, modifiedDate: item.modifiedTime, revision: nil)
-        if let cached = await cueSheetCache.sheet(path: item.path, version: version) { return cached }
-        let readSize = min(max(Int(clamping: item.size), 64 * 1024), CueSheetScanCache.maximumSheetBytes)
-        guard let data = try? await api.downloadFileHead(path: item.path, maxBytes: readSize) else { return nil }
-        await cueSheetCache.storeSheet(data, path: item.path, version: version, requestedLength: Int64(readSize))
+        if let cached = await cueSheetCache.sheet(path: item.path, version: version, trustsListedSize: true) { return cached }
+        let requestedLength = CueSheetScanCache.requestLength(listedSize: item.size)
+        guard let data = try? await CueSheetScanCache.wholeSheet(listedSize: item.size, requestedLength: requestedLength, read: { [api] in
+            try await api.downloadFileHead(path: item.path, maxBytes: Int($0))
+        }) else { return nil }
+        await cueSheetCache.storeSheet(data, path: item.path, version: version, requestedLength: requestedLength)
         return data
     }
 
     private func wavContainsDTS(_ item: SynologyAPI.FileItem) async -> Bool {
-        let version = CueSheetScanCache.FileVersion(
-            size: item.size,
-            modifiedDate: item.modifiedTime,
-            revision: nil
-        )
-        if let cached = await cueSheetCache.wavIsDTS(path: item.path, version: version) {
-            return cached
-        }
+        let version = CueSheetScanCache.FileVersion(size: item.size, modifiedDate: item.modifiedTime, revision: nil)
+        if let cached = await cueSheetCache.wavIsDTS(path: item.path, version: version) { return cached }
         let readSize = min(Int(clamping: item.size), 256 * 1024)
-        guard let prefix = try? await api.downloadFileHead(path: item.path, maxBytes: readSize) else {
-            return false
-        }
+        guard let prefix = try? await api.downloadFileHead(path: item.path, maxBytes: readSize) else { return false }
         let isDTS = FFmpegAudioDecoder.dataContainsDTSSync(prefix)
-        await cueSheetCache.storeWAVIsDTS(
-            isDTS,
-            path: item.path,
-            version: version,
-            prefixByteCount: prefix.count,
-            requestedLength: Int64(readSize)
-        )
+        await cueSheetCache.storeWAVIsDTS(isDTS, path: item.path, version: version, prefixByteCount: prefix.count, requestedLength: Int64(readSize))
         return isDTS
     }
 

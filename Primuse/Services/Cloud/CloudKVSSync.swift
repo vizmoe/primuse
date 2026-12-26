@@ -738,6 +738,8 @@ final class InterfaceLayoutSync {
         "primuse.home.showListeningRanking",
         "primuse.home.showForYou",
         "primuse.home.showPlaylists",
+        // 「我的歌单」放哪些、叫什么:只在用户挑选时写,这台设备上列不出来的照样留着,不会把别的设备选好的改掉。
+        HomePlaylistSelection.storageKey, HomePlaylistSelection.titleStorageKey,
         "primuse.home.showTopArtists",
         "primuse.home.showRecentlyAdded",
         "primuse.home.showMusicVideos",
@@ -757,13 +759,14 @@ final class InterfaceLayoutSync {
         QuickAccessCoverStyle.storageKey,
         LibraryRowNumberPreferences.storageKey,
         SongRowSwipePolicy.enabledKey,
-        // 歌曲行的来源、「不喜欢」标记、歌单页的 ⋯ 与 ⋯ 的方向、⋯ 里收起的几项(`SongRowPreferences`,
+        // 歌曲行的来源、「不喜欢」标记、歌单页的 ⋯ 与 ⋯ 的方向、⋯ 里收起的几项、音质标签的写法(`SongRowPreferences`,
         // 只有 iPhone / iPad 读,Mac 照样转发)。
         SongRowPreferences.showsSourceBadgeKey,
         SongRowPreferences.showsDislikeMarkerKey,
         SongRowPreferences.playlistActionButtonKey,
         SongRowPreferences.actionButtonAxisKey,
         SongRowPreferences.hiddenMenuActionsKey,
+        SongRowPreferences.qualityBadgeContentKey,
         // 歌单头图用封面墙(`CollectionCoverWall.preferenceKey`,只有 iPhone / iPad 用,Mac 照样转发)。
         "primuse.library.playlistCoverWall.v1",
         // 歌单页歌曲行写不写专辑、时长,整页底色跟不跟封面(`PlaylistDetailDisplayPreferences`)。
@@ -822,6 +825,8 @@ final class InterfaceLayoutSync {
         PlayerAppearancePreferences.audioInfoTierColorsKey,
         PlayerAppearancePreferences.audioInfoDetailModeKey,
         PlayerAppearancePreferences.audioInfoShowsEqualizerKey,
+        // Mac 播放页的音质标签(只有 Mac 画,手机照样转发)。
+        AudioQualityBadgeContent.macStorageKey,
         PlayerAppearancePreferences.showsReplayGainBadgeKey,
         PlayerAppearancePreferences.progressStyleKey,
         PlayerAppearancePreferences.progressThicknessKey,
@@ -850,7 +855,7 @@ final class InterfaceLayoutSync {
         PlayerAppearancePreferences.motionArtworkServiceSourceKey,
         // 动态封面源列表(取代旧版的单个服务地址, 旧键只在升级时读一次, 不再同步)。
         PlayerAppearancePreferences.motionArtworkEndpointsKey,
-        // 歌词外观(字号 `lyricsFontScale` 早已单独同步): 当前行颜色、对齐、字体、模糊、
+        // 歌词外观(字号 `lyricsFontScale` 早已单独同步): 当前行颜色、对齐、字体、行距、逐字波浪、模糊、
         // 轻点跳转、定位标尺、间奏三个点(连同没轮到时显不显示)。
         PlayerAppearancePreferences.lyricsColorModeKey,
         PlayerAppearancePreferences.customLyricsColorHexKey,
@@ -862,6 +867,8 @@ final class InterfaceLayoutSync {
         PlayerAppearancePreferences.lyricsWeightKey,
         PlayerAppearancePreferences.lyricsSyllableGlowKey,
         LyricSyllableWavePolicy.preferenceKey,
+        LyricSyllableWaveFeel.preferenceKey,
+        LyricLineSpacing.preferenceKey,
         PlayerAppearancePreferences.blursInactiveLyricsKey,
         PlayerAppearancePreferences.lyricsMotionKey,
         PlayerAppearancePreferences.tapLyricsToSeekKey,

@@ -137,6 +137,11 @@ final class TVMusicPanelTests: XCTestCase {
         defaults.set(true, forKey: TVTuningView.pinKey)
         store.queueIndex = 1
         store.nowPlaying = playing(songs[1])
+        for content in [AudioQualityBadgeContent.words, .symbolOnly] {
+            defaults.set(content.rawValue, forKey: AudioQualityBadgeContent.televisionStorageKey)
+            try await checkPage(TVNowPlayingView(), named: "Badge-" + content.rawValue, store: store, defaults: defaults)
+        }
+        defaults.removeObject(forKey: AudioQualityBadgeContent.televisionStorageKey)
         store.nowPlaying.title = "从暮色苍茫的河岸出发，去看冰川尽头第一次升起的太阳"
         store.nowPlaying.album = "远岸来信 · 录音室特别版 · 附加现场录音与未收录曲目（全长混音版）"
         try await checkPage(TVNowPlayingView(), named: "FullSpecs", store: store, defaults: defaults)
@@ -319,6 +324,31 @@ final class TVMusicPanelTests: XCTestCase {
         XCTAssertEqual(TVHomeLayout.rows(active).map(\.blocks), [[genre, block]])
         XCTAssertEqual(genre.displayStyle, .coverCarousel)
         XCTAssertNotEqual(TVHomeLayout.storageKey, HomeFreeformWorkspace.storageKey)
+    }
+
+    /// 首页顶上这颗菜单跟着版面一起换掉：点下去当场不动，等菜单收好（大约 0.35 秒）再换，只换一次。
+    func testChoosingAHomeLayoutWaitsForTheMenuToClose() async throws {
+        @MainActor final class Stored {
+            var writes: [ContinuousClock.Instant] = []
+            var raw: String { didSet { writes.append(.now) } }
+            init(_ raw: String) { self.raw = raw }
+        }
+        var workspace = HomeFreeformWorkspace()
+        workspace.createScheme(name: "Night")
+        let stored = Stored(workspace.encoded())
+        let picker = TVHomeSchemePicker(rawValue: Binding(get: { stored.raw }, set: { stored.raw = $0 }))
+        let chosen = ContinuousClock.now
+        picker.change { $0.selectClassic() }
+        XCTAssertTrue(stored.writes.isEmpty, "nothing changes while the menu is still closing")
+        while stored.writes.isEmpty, chosen.duration(to: .now) < .seconds(10) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let changed = try XCTUnwrap(stored.writes.first)
+        XCTAssertGreaterThanOrEqual(chosen.duration(to: changed), .milliseconds(350))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(stored.writes.count, 1)
+        XCTAssertEqual(HomeFreeformWorkspace.decode(stored.raw).activeMode, .classic)
+        XCTAssertEqual(HomeFreeformWorkspace.decode(stored.raw).schemes, workspace.schemes)
     }
 
     func testTVHomeGenresSchemesAndBlockEditorHaveFocus() async throws {

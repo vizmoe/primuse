@@ -102,9 +102,7 @@ struct SongRowView: View {
     /// 标签编辑器翻页到的那一首。nil 表示还停在本行这首歌上。
     @State private var tagEditorSongID: String?
     @State private var showSimilarSongs = false
-    @State private var deleteErrorMessage: String?
-    /// 源端明确拒绝且重试不会有别的结果时，失败弹窗要给出「仅从本机移除」。
-    @State private var deleteFailureIsLocallyResolvable = false
+    @State private var showsOfflineFailureAlert = false
     @State private var showLocalRemovalConfirm = false
     @State private var localRemovalErrorMessage: String?
     @State private var sourceCheckMessage: String?
@@ -157,11 +155,9 @@ struct SongRowView: View {
     }
 
     /// 高解析与 DSD 才标：无损太常见，标出来只是噪音。
-    private var qualityBadge: String? {
-        switch song.audioQuality {
-        case .dsd, .hiRes: song.audioQuality.displayName
-        case .lossless, .standard: nil
-        }
+    private var badgedQuality: AudioQuality? {
+        let quality = song.audioQuality
+        return quality == .dsd || quality == .hiRes ? quality : nil
     }
 
     var body: some View {
@@ -179,9 +175,7 @@ struct SongRowView: View {
         .songRowContextMenu(isEnabled: actionRequest == nil && !actionsOnly) {
             // Mac 上右键点在多选中选中的行上:菜单作用于全部选中的歌。
             SongSelectionAwareContextMenu(selection: selection, songID: song.id) {
-                if !hidesContextMenuDuringSelection {
-                    SongRowDeferredMenuContent { songActionMenuContent(entryPoint: .songRowContextMenu, offline: offlineSnapshot) }
-                }
+                if !hidesContextMenuDuringSelection { stableActionMenu(.songRowContextMenu) }
             }
         }
         .menuOrder(.fixed)
@@ -220,7 +214,7 @@ struct SongRowView: View {
         showScrapeOptions || showNoScraperSourceAlert || showAddToPlaylist
             || showSongInfo || playbackRangeEditorRequest != nil || deletionTarget != nil || showBareAlert || showTagEditor
             || serverDeletionRequest != nil
-            || showLyricsEditor || showSimilarSongs || deleteErrorMessage != nil
+            || showLyricsEditor || showSimilarSongs || showsOfflineFailureAlert
             || cueRemovalTarget != nil || showLocalRemovalConfirm || localRemovalErrorMessage != nil
             || sourceCheckMessage != nil || tagReadMessage != nil || presentedShareSong != nil
             || unreachableSourceNoticeTitle != nil || appleMusicNotice != nil
@@ -291,25 +285,14 @@ struct SongRowView: View {
         .songFileDeletionConfirmation($deletionTarget, using: batchRemoval, perform: confirmDeleteSong)
         .serverSongDeletionConfirmation($serverDeletionRequest)
         .alert(
-            String(localized: "delete_song_failed_title"),
-            isPresented: Binding(
-                get: { deleteErrorMessage != nil },
-                set: {
-                    if !$0 {
-                        deleteErrorMessage = nil
-                        deleteFailureIsLocallyResolvable = false
-                    }
-                }
-            )
+            String(localized: "offline_download_failed"),
+            isPresented: $showsOfflineFailureAlert
         ) {
-            if deleteFailureIsLocallyResolvable {
-                Button(String(localized: "song_remove_from_device"), role: .destructive) {
-                    removeSongFromThisDevice(reason: .remoteDeletionDenied)
-                }
-            }
             Button(String(localized: "done"), role: .cancel) {}
         } message: {
-            Text(deleteErrorMessage ?? "")
+            let reason = sourceManager.offlineAudioSnapshotEntry(for: song).snapshot.errorMessage?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            Text(verbatim: reason.isEmpty ? String(localized: "offline_download_failed") : LogRedactionPolicy.redact(reason))
         }
         .alert(
             String(localized: "song_remove_from_device"),
@@ -535,8 +518,8 @@ struct SongRowView: View {
                         }
                         SongRowSourceBadge(name: sourceName, iconName: sourceIconName, leadingSeparator: true)
                     } else {
-                        if style.showsQualityBadge, let qualityBadge {
-                            SongRowQualityBadge(text: qualityBadge)
+                        if style.showsQualityBadge, let badgedQuality {
+                            SongRowQualityBadge(quality: badgedQuality)
                         }
                         if unreachable || restriction != nil {
                             SongRowPlaybackStatus(
@@ -695,6 +678,9 @@ struct SongRowView: View {
                 .compactMap { $0 }
                 .joined(separator: " — ")
         ))
+        .modifier(SongRowOfflineFailureAccessibilityAction(isFailed: offlineSnapshot.state == .failed) {
+            showsOfflineFailureAlert = true
+        })
         // Only songs with nothing to play (no path and no duration) intercept
         // taps with a hint; metadata-pending cloud songs stay tappable and
         // play — the player resolves their duration on the fly.
@@ -802,9 +788,17 @@ struct SongRowView: View {
         player.insertNextInQueue([song])
     }
 
+    /// 长按菜单和尾部 ⋯ 菜单都从这里拿内容。返回类型写明套着 `SongRowStableMenuContent`:少了它,后台每写回一首歌,
+    /// 开着的菜单就重建、滚回顶部(REQ-451)。
+    private func stableActionMenu(_ entryPoint: SingleSongScrapeEntryPoint) -> SongRowStableMenuContent<some View> {
+        SongRowStableMenuContent(key: menuKey(entryPoint)) {
+            songActionMenuContent(entryPoint: entryPoint, offline: offlineSnapshot)
+        }
+    }
+
     private var songActionMenu: some View {
         Menu {
-            SongRowDeferredMenuContent { songActionMenuContent(entryPoint: .songRowActionMenu, offline: offlineSnapshot) }
+            stableActionMenu(.songRowActionMenu)
         } label: {
             SongRowActionMenuLabel(followsPreferences: !actionsOnly)
         }
@@ -919,7 +913,10 @@ struct SongRowView: View {
 
                     spokenWordClassificationButton
 
-                    metadataRecoveryButtons()
+                    SongRowTagRecoveryItems(
+                        song: song, offersSourceCheck: showsDetailsStatus && detailsState != .reading,
+                        onReread: rereadTags, onRestore: restoreFileTags, onCheckSource: checkSource
+                    )
                 } label: {
                     Label(String(localized: "edit"), systemImage: "pencil")
                 }
@@ -927,11 +924,7 @@ struct SongRowView: View {
 
             if shown.contains(.radio), song.isPlayable {
                 Button {
-                    let seed = song
-                    Task { @MainActor in
-                        let radio = await SongRadioBuilder.queueForPlayback(from: seed, in: library)
-                        await radio?.play(on: player)
-                    }
+                    SongRadioStarter.shared.start(from: song, in: library, on: player)
                 } label: {
                     Label(String(localized: "start_song_radio"), systemImage: "dot.radiowaves.left.and.right")
                 }
@@ -970,11 +963,11 @@ struct SongRowView: View {
 
         Section {
             removeFromPlaylistMenuButton
-            let target = SourceFileDeletionPolicy.isFileSegment(song) ? (library.song(id: song.id) ?? song) : song
-            let isSegment = SourceFileDeletionPolicy.isFileSegment(target)
+            // 整库里任何一首写回都会让 `library.song(id:)` 作废:点下去再取,菜单不跟着重建。
+            let isSegment = SourceFileDeletionPolicy.isFileSegment(song)
             if isSegment {
                 Button(role: .destructive) {
-                    cueRemovalTarget = target
+                    cueRemovalTarget = library.song(id: song.id) ?? song
                 } label: {
                     Label("cue_remove_track_from_device", systemImage: "minus.circle")
                 }
@@ -982,12 +975,13 @@ struct SongRowView: View {
             }
             if canDeleteSourceFile {
                 Button(role: .destructive) {
+                    let target = isSegment ? (library.song(id: song.id) ?? song) : song
                     deletionTarget = SongFileDeletionRequest(song: target, library: library)
                 } label: {
                     Label(isSegment ? String(localized: "batch_delete_source_files") : String(localized: "delete_song"),
                           systemImage: "trash")
                 }
-                .disabled(isSegment && batchRemoval.isBusy)
+                .disabled(batchRemoval.isBusy)
             }
             if !isSegment { localRemovalMenuButton }
         }
@@ -1001,42 +995,9 @@ struct SongRowView: View {
         )
     }
 
-    @ViewBuilder
-    private func metadataRecoveryButtons() -> some View {
-        if backfill.canRereadTags(for: song) {
-            Button {
-                rereadTags()
-            } label: {
-                Label(
-                    String(localized: backfill.isRereadingTags(songID: song.id)
-                        ? "reread_song_tags_in_progress"
-                        : "reread_song_tags"),
-                    systemImage: "arrow.clockwise"
-                )
-            }
-            .disabled(backfill.isRereadingTags(songID: song.id))
-        }
-
-        // 手动编辑或刮削改过的歌才有可恢复的东西。
-        if song.userMetadataEditedAt != nil {
-            Button(action: restoreFileTags) {
-                Label(String(localized: "restore_file_tags"), systemImage: "arrow.uturn.backward")
-            }
-            .disabled(backfill.isRereadingTags(songID: song.id))
-        }
-
-        if showsDetailsStatus, detailsState != .reading {
-            Button {
-                checkSource()
-            } label: {
-                Label(String(localized: "song_details_check_source"), systemImage: "network")
-            }
-        }
-    }
-
     private func rereadTags() {
         Task {
-            let result = await backfill.rereadTags(songID: song.id)
+            let result = await backfill.rereadTags(songID: song.id, takesEmbeddedCover: true)
             switch result {
             case .completed(let kind):
                 CachedArtworkView.invalidateCache(for: song.id)
@@ -1159,33 +1120,8 @@ struct SongRowView: View {
         guard SourceFileDeletionPolicy.shouldShowDeleteAction(
             for: song, sourceType: sourcesStore.source(id: song.sourceID)?.type
         ) else { return }
-        if SourceFileDeletionPolicy.isFileSegment(song) {
-            batchRemoval.remove([song], mode: .sourceFiles)
-            return
-        }
-        Task {
-            // Stop if currently playing
-            if player.currentSong?.id == song.id {
-                await player.next()
-            }
-            let deleteSidecars = await CatalogSidecarDeletion.shouldDeleteSidecars(for: song, in: library)
-            let result = await sourceManager.deleteSourceFilesAndCaches(
-                for: song,
-                deleteSidecars: deleteSidecars
-            )
-            guard result.shouldRemoveLibraryRecord else {
-                deleteFailureIsLocallyResolvable = SongLocalRemovalPolicy.canResolveLocally(
-                    failureReasons: Set(result.failedPaths.map(\.reason))
-                )
-                deleteErrorMessage = deletionFailureMessage(result)
-                return
-            }
-            // Remove from library and keep the source badge in sync.
-            // 源文件已经确认删掉了 —— 日后同一路径上出现的另一个文件是用户
-            // 重新放回来的, 墓碑该让路。
-            let remaining = library.deleteSong(song, sourceFileDeleted: true)
-            sourcesStore.updateLocal(song.sourceID) { $0.songCount = remaining }
-        }
+        // 统一交由根级 SongBatchRemovalService 执行并反馈，避免懒加载行滚出视口后丢失远程删歌失败提示与本机移除出口。
+        batchRemoval.remove([song], mode: .sourceFiles)
     }
 
     /// 点下去这一行就从列表里消失，也就是承载菜单的子树在菜单收起过程中被拆掉。
@@ -1226,10 +1162,8 @@ struct SongRowView: View {
                 let remainingCounts = try library.removeSongsFromThisDevice(
                     [song],
                     reason: reason,
-                    detailsBySongID: deleteErrorMessage.map { [song.id: $0] } ?? [:]
+                    detailsBySongID: [:]
                 )
-                deleteErrorMessage = nil
-                deleteFailureIsLocallyResolvable = false
                 for (sourceID, remaining) in remainingCounts {
                     sourcesStore.updateLocal(sourceID) { $0.songCount = remaining }
                 }
@@ -1237,12 +1171,6 @@ struct SongRowView: View {
                 localRemovalErrorMessage = error.localizedDescription
             }
         }
-    }
-
-    private func deletionFailureMessage(_ result: SongFileDeletionResult) -> String {
-        let summary = String(localized: "delete_song_failed_message")
-        guard let detail = result.failedPaths.first?.message, !detail.isEmpty else { return summary }
-        return "\(summary)\n\(detail)"
     }
 
     private func formatDuration(_ duration: TimeInterval) -> String {
@@ -1736,20 +1664,6 @@ private extension View {
     }
 }
 
-/// 正在播那一行的波形。单独一个视图:播放、暂停只重画这一个图标;只有正在播的那一行会建它,
-/// 别的行不观察播放状态。播放时律动,暂停时停在完整的静止波形。
-struct SongRowPlayingWaveform: View {
-    @Environment(AudioPlayerService.self) private var player
-    let tint: Color
-
-    var body: some View {
-        Image(systemName: "waveform")
-            .font(.caption)
-            .foregroundStyle(tint)
-            .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
-    }
-}
-
 struct OfflineAudioStatusBadge: View {
     let snapshot: OfflineAudioCacheSnapshot
     var reservesSpace = false
@@ -1857,9 +1771,10 @@ struct SimilarSongsSheet: View {
     @State private var results: [MusicDiscoveryResult] = []
     @State private var resultsLoaded: Bool = false
 
-    /// 点"歌曲电台"时要等 Last.fm(最多几秒)再加一次全库扫描, 给按钮一个
-    /// loading 态, 让 spinner 先上屏。
-    @State private var isBuildingRadio: Bool = false
+    /// 点"歌曲电台"要等服务器和 Last.fm, 头一次可能几十秒: 按钮上转圈, 再点一下就不等了。
+    private let radio = SongRadioStarter.shared
+    /// 电台没生成起来的原因。底部的提示条被这一页挡着, 写在按钮下面。
+    @State private var radioFailure: String?
 
     var body: some View {
         NavigationStack {
@@ -1872,13 +1787,16 @@ struct SimilarSongsSheet: View {
                         } label: {
                             HStack {
                                 Label(String(localized: "start_song_radio"), systemImage: "dot.radiowaves.left.and.right")
-                                if isBuildingRadio {
+                                if radio.isBuilding(from: seed) {
                                     Spacer()
                                     ProgressView().controlSize(.small)
+                                    Text("cancel").foregroundStyle(.secondary)
                                 }
                             }
                         }
-                        .disabled(isBuildingRadio)
+                        if let radioFailure {
+                            Text(verbatim: radioFailure).font(.footnote).foregroundStyle(.secondary)
+                        }
 
                         Button {
                             startSimilarMix()
@@ -1936,6 +1854,12 @@ struct SimilarSongsSheet: View {
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
+                    } else if let lastFmError {
+                        Section(header: Text("similar_section_lastfm")) {
+                            Text(verbatim: lastFmError)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -1946,8 +1870,8 @@ struct SimilarSongsSheet: View {
                     Button(String(localized: "done")) { dismiss() }
                 }
             }
-            .task { await loadLocalResults() }
-            .task { await loadLastFmSimilar() }
+            .task(id: seed.id) { await loadLocalResults() }
+            .task(id: seed.id) { await loadLastFmSimilar() }
         }
     }
 
@@ -1955,32 +1879,47 @@ struct SimilarSongsSheet: View {
     /// 绑定的全库扫描, 没法真正搬到后台线程; 这里先 yield 让 sheet 上屏再跑同步
     /// 计算, 避免打开瞬间卡住转场动画。
     private func loadLocalResults() async {
-        guard !resultsLoaded else { return }
+        results = []
+        resultsLoaded = false
         await Task.yield()
+        guard !Task.isCancelled else { return }
         // 歌曲模型放掉了:在曲库目录建的特征表上算(R1);目录答不了才占用、装回来再算;等不到时不算成「没有相似的歌」。
-        guard let found = await MusicDiscoveryEngine.similarSongsAnswer(to: seed, in: library, limit: 30, fallback: .hold(.userAction))
+        guard let found = await MusicDiscoveryEngine.similarSongsAnswer(to: seed, in: library, limit: 30, fallback: .hold(.userAction)),
+              !Task.isCancelled
         else { return }
         results = found
         resultsLoaded = true
     }
 
     private func loadLastFmSimilar() async {
+        lastFmCandidates = []
+        lastFmError = nil
+        isLoadingLastFm = true
         guard !LastFmCredentialsStore.effectiveAPIKey().isEmpty else {
             isLoadingLastFm = false
             return
         }
         let service = AppServices.shared.similarTracks
         // 对回库里的歌:放掉了在曲库目录里流式对(R1);目录答不了才装回来,等不到就不对。
-        guard let pool = await SimilarTrackLibrary.answering(library, fallback: .hold(.userAction)) else { isLoadingLastFm = false; return }
+        guard let pool = await SimilarTrackLibrary.answering(library, fallback: .hold(.userAction)),
+              !Task.isCancelled else {
+            if !Task.isCancelled { isLoadingLastFm = false }
+            return
+        }
         do {
-            lastFmCandidates = try await service.fetchSimilar(
+            let fetched = try await service.fetchSimilar(
                 to: seed,
                 limit: 30,
                 in: pool,
                 excluding: library.dislikedSongIDs,
                 includeUnmatched: false
             )
+            guard !Task.isCancelled else { return }
+            lastFmCandidates = fetched
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             lastFmError = error.localizedDescription
         }
         isLoadingLastFm = false
@@ -2035,16 +1974,8 @@ struct SimilarSongsSheet: View {
     }
 
     private func startSongRadio() {
-        guard !isBuildingRadio else { return }
-        isBuildingRadio = true
-        Task { @MainActor in
-            await Task.yield()
-            let radio = await SongRadioBuilder.queueForPlayback(from: seed, in: library)
-            isBuildingRadio = false
-            guard let radio else { return }
-            dismiss()
-            await radio.play(on: player)
-        }
+        radioFailure = nil
+        radio.toggle(from: seed, in: library, on: player, willPlay: { dismiss() }, failed: { radioFailure = $0 })
     }
 
     private func play(_ song: Song) {
@@ -2256,23 +2187,6 @@ extension EnvironmentValues {
     var songRowStyle: SongRowStyle {
         get { self[SongRowStyleEnvironmentKey.self] }
         set { self[SongRowStyleEnvironmentKey.self] = newValue }
-    }
-}
-
-/// 副标题前的「Hi-Res」「DSD」小标。
-private struct SongRowQualityBadge: View {
-    let text: String
-
-    private static let tint = Color(red: 0.72, green: 0.52, blue: 0.08)
-
-    var body: some View {
-        Text(verbatim: text)
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(Self.tint)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .background(Self.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-            .fixedSize()
     }
 }
 
@@ -2491,13 +2405,24 @@ struct SongOfflineActionButtons: View {
     @Environment(SourceManager.self) private var sourceManager
     @Environment(SourcesStore.self) private var sourcesStore
 
-    private var allowsDownload: Bool {
-        sourcesStore.allowsOfflineDownload(for: song)
+    private struct Shown: Equatable {
+        let song: Song
+        let state: OfflineAudioCacheState
+        let allowsDownload: Bool
+    }
+
+    /// 能不能下载要问音乐源:扫描每改一次源的歌曲数、下载进度每走一点,这里都会重算。显示的没变,开着的菜单不跟着重建。
+    var body: some View {
+        StableMenuContent(Shown(
+            song: song, state: snapshot.state, allowsDownload: sourcesStore.allowsOfflineDownload(for: song)
+        )) { shown in
+            buttons(for: shown.state, allowsDownload: shown.allowsDownload)
+        }
     }
 
     @ViewBuilder
-    var body: some View {
-        switch snapshot.state {
+    private func buttons(for state: OfflineAudioCacheState, allowsDownload: Bool) -> some View {
+        switch state {
         case .downloading:
             Button {} label: {
                 Label(String(localized: "offline_downloading"), systemImage: "arrow.down.circle")
@@ -2612,16 +2537,16 @@ struct ListeningKindMoveButtons: View {
         }
     }
 
-    /// 当前分类以外的几项, 顺序固定。
+    /// 当前分类以外的几项, 顺序固定。「其他」「不放进资料库」只标在文件夹上。
     static func targets(from current: ListeningContentKind?, separatesAmbient: Bool = true) -> [ListeningContentKind] {
-        ListeningContentKind.allCases.filter { $0 != current && ($0 != .ambient || separatesAmbient) }
+        ListeningContentKind.allCases.filter { $0 != current && !$0.isPlacementOnly && ($0 != .ambient || separatesAmbient) }
     }
 
     @MainActor
     static func label(for kind: ListeningContentKind) -> (title: String, systemImage: String) {
         // 三条分支各写各的 key: 拼出来的键提取不到, 会以键名原样上屏。
         switch kind {
-        case .music:
+        case .music, .folderOnly, .excluded:
             (String(localized: "mark_as_music"), "music.note")
         case .spokenWord:
             (String(localized: "mark_as_spoken_word"), "books.vertical")
@@ -2644,60 +2569,6 @@ struct ListeningKindMoveButtons: View {
             return ambientIDs.contains(id) ? .ambient : .music
         })
         return kinds.count == 1 ? kinds.first : nil
-    }
-}
-
-/// 单曲菜单里的「喜欢 / 不喜欢」(#193),歌曲菜单与 Mac 右键菜单共用。两者互斥,点了一个
-/// 就撤掉另一个。单独成一个视图:喜欢状态只在这里读,别处喜欢一首歌时只重画这两项,
-/// 不让整张列表的每一行都跟着重建 (#156)。
-struct SongFeedbackMenuButtons: View {
-    @Environment(MusicLibrary.self) private var library
-    let songID: String
-
-    var body: some View {
-        let isLiked = library.isLiked(songID: songID)
-        let isDisliked = library.isDisliked(songID: songID)
-        Button {
-            PMHaptics.likeToggled(isLiked: !isLiked)
-            library.toggleLiked(songID: songID)
-        } label: {
-            if isLiked {
-                Label(String(localized: "a11y_unlike"), systemImage: LikeSymbolStyle.current.filled)
-                    .labelStyle(.titleAndIcon)
-            } else {
-                Label(String(localized: "a11y_like"), systemImage: LikeSymbolStyle.current.outline)
-                    .labelStyle(.titleAndIcon)
-            }
-        }
-        // 有声书的章节、环境音本来就不会被随机或推荐挑中,「不喜欢」对它们没有意义。
-        if !library.nonMusicSongIDs.contains(songID) {
-            Button {
-                library.toggleDisliked(songID: songID)
-            } label: {
-                if isDisliked {
-                    Label(String(localized: "song_undislike"), systemImage: "hand.thumbsdown.fill")
-                        .labelStyle(.titleAndIcon)
-                } else {
-                    Label(String(localized: "song_dislike"), systemImage: "hand.thumbsdown")
-                        .labelStyle(.titleAndIcon)
-                }
-            }
-        }
-    }
-}
-
-/// 单曲菜单里的「随机时连播」(#335):这首和专辑里相邻的上一首 / 下一首,随机播放时连着放。
-/// 单独成一个视图,理由同 `SongFeedbackMenuButtons`。没有专辑曲序可依的歌(散曲、有声内容)不出现。
-struct SongShuffleLinkMenu: View {
-    @Environment(MusicLibrary.self) private var library
-    let songID: String
-
-    var body: some View {
-        if let state = ShuffleLinkMenuState(songID: songID, library: library) {
-            ShuffleLinkMenu(state: state) { direction, isLinked in
-                library.setShuffleLinked(songID: songID, direction: direction, isLinked: isLinked)
-            }
-        }
     }
 }
 

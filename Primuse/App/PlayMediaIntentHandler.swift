@@ -64,12 +64,8 @@ final class PlayMediaIntentHandler: NSObject,
                !asksForMusicOverOtherListening,
                identifiers.isEmpty,
                !query.hasSearchTerm,
-               player.currentSong != nil {
-                Self.applyPlaybackOptions(
-                    from: intent,
-                    to: player,
-                    appliesSpeed: player.currentListeningSpace == .music
-                )
+               let current = player.currentSong {
+                Self.applyPlaybackOptions(from: intent, to: player, appliesSpeed: player.currentListeningSpace == .music, songs: [current])
                 player.resume()
                 Self.respond(
                     .success,
@@ -106,7 +102,7 @@ final class PlayMediaIntentHandler: NSObject,
 
             // A book keeps its own speed (set below); a station or an episode
             // plays at theirs. Only songs take the music speed.
-            Self.applyPlaybackOptions(from: intent, to: player, appliesSpeed: target.isSongs)
+            Self.applyPlaybackOptions(from: intent, to: player, appliesSpeed: target.isSongs, songs: target.namedSongs)
 
             switch target {
             case .songs(var queue, let shouldShuffle, let songRadio):
@@ -1066,7 +1062,7 @@ final class PlayMediaIntentHandler: NSObject,
         guard let seed else { return nil }
 
         guard let radio = await SongRadioBuilder.intentQueue(from: seed, in: services.musicLibrary) else { return nil }
-        return .songs(radio.songs, shouldShuffle: false, songRadio: radio.context)
+        return .songs(radio.songs, shouldShuffle: false, songRadio: radio)
     }
 
     @MainActor
@@ -1332,7 +1328,8 @@ final class PlayMediaIntentHandler: NSObject,
     private static func applyPlaybackOptions(
         from intent: INPlayMediaIntent,
         to player: AudioPlayerService,
-        appliesSpeed: Bool
+        appliesSpeed: Bool,
+        songs: [Song] = []
     ) {
         switch intent.playbackRepeatMode {
         case .none:
@@ -1350,15 +1347,15 @@ final class PlayMediaIntentHandler: NSObject,
 
         if appliesSpeed, let speed = intent.playbackSpeed, speed.isFinite, speed > 0,
            AppServices.shared.playbackSettingsStore.outputMode == .effects {
-            AppServices.shared.playbackSettingsStore.playbackRate = Float(min(max(speed, 0.5), 2.0))
+            player.setSpeed(Float(min(max(speed, 0.5), 2.0)), requestedFor: songs)
             player.applyPlaybackRate()
         }
     }
 
     @MainActor
-    private static func startPlayback(_ queue: [Song], with player: AudioPlayerService, songRadio: SongRadioContext?) {
+    private static func startPlayback(_ queue: [Song], with player: AudioPlayerService, songRadio: SongRadioQueue?) {
         Task { @MainActor in
-            await player.play(queue: queue, startingAt: 0, songRadio: songRadio, caller: "SiriKit")
+            if let songRadio { _ = await songRadio.play(on: player, caller: "SiriKit") } else { await player.play(queue: queue, caller: "SiriKit") }
         }
     }
 
@@ -1395,7 +1392,7 @@ final class PlayMediaIntentHandler: NSObject,
 }
 
 private enum IntentTarget {
-    case songs([Song], shouldShuffle: Bool, songRadio: SongRadioContext? = nil)
+    case songs([Song], shouldShuffle: Bool, songRadio: SongRadioQueue? = nil)
     /// 点名的歌单:只带成员 id,按 id 排队(歌单再大也不物化成歌曲数组)。
     case memberIDs([String], shouldShuffle: Bool)
     /// 「播放音乐」什么都没点名、现在就放:整库在目录上排队,不先物化成歌曲数组。
@@ -1411,6 +1408,9 @@ private enum IntentTarget {
         case .radio, .book, .podcast: return false
         }
     }
+
+    /// 点到的是哪几首。整个歌单和整库不列:速度给一首还是给所有歌,看的是不是只点了一首。
+    var namedSongs: [Song] { if case .songs(let queue, _, _) = self { queue } else { [] } }
 }
 
 /// Intents completion handlers aren't `@Sendable`; this box crosses into the

@@ -930,6 +930,7 @@
 /* Spoken word in widgets */
 "ext.widget.spokenWord.listening" = "กำลังฟัง";
 "ext.widget.spokenWord.partFormat" = "ตอนที่ %1$ld จาก %2$ld";
+"spoken_word_chapter_number_format" = "บทที่ %ld";
 "ext.widget.spokenWord.remainingFormat" = "เหลือ %@";
 "ext.widget.spokenWord.bookProgress" = "ความคืบหน้าของหนังสือ";
 "ext.widget.spokenWord.skipBackFormat" = "ย้อนกลับ %ld วินาที";
@@ -987,6 +988,7 @@
 "error.audiobookshelf.authenticationFailed" = "ลงชื่อเข้า Audiobookshelf ไม่สำเร็จ โปรดตรวจสอบบัญชี รหัสผ่าน หรือคีย์ API";
 "error.audiobookshelf.http" = "เซิร์ฟเวอร์ Audiobookshelf ตอบกลับ HTTP %@";
 "error.audiobookshelf.invalidResponse" = "Audiobookshelf ส่งข้อมูลที่ไม่ถูกต้องกลับมา: %@";
+"error.audiobookshelf.noBookReadable" = "Audiobookshelf ตอบกลับ แต่อ่านหนังสือหลายเล่มติดต่อกันไม่ได้ การสแกนจึงหยุดลง";
 "src.subtitle.tingReader" = "เซิร์ฟเวอร์หนังสือเสียงที่โฮสต์เอง · API ดั้งเดิม";
 "ext.tv.sources.hint.tingReader" = "API ดั้งเดิมของ Ting Reader";
 "error.tingReader.missingCredential" = "Ting Reader ต้องใช้บัญชีกับรหัสผ่าน";
@@ -1019,6 +1021,12 @@
 "request.rateLimited" = "มีคำขอมากเกินไป โปรดลองอีกครั้งภายหลัง";
 "request.rateLimited.wait" = "มีคำขอมากเกินไป โปรดลองอีกครั้งใน %.0f วินาที";
 "request.rateLimited.after" = "มีคำขอมากเกินไป โปรดลองอีกครั้งใน %@";
+"scan.paused.format" = "%@ หยุดการสแกนชั่วคราว อีกสักครู่จะสแกนต่อเอง";
+"scan.stopped.format" = "%@ ลองหลายครั้งแล้วไม่สำเร็จ การสแกนจึงหยุดอยู่ตรงนี้ บันทึกความคืบหน้าไว้แล้ว";
+"scan.stopped.nothingRead.format" = "%@ ลองหลายครั้งแล้วไม่สำเร็จ";
+"scan.waiting.lowData" = "เปิดโหมดข้อมูลต่ำอยู่ การสแกนกำลังรอ และจะสแกนต่อเองเมื่อปิดโหมดนี้";
+"scan.waiting.thermal" = "เครื่องร้อน การสแกนกำลังรอ และจะสแกนต่อเองเมื่อเครื่องเย็นลง";
+"scan.reason.libraryBusy" = "คลังเพลงกำลังทำงานอยู่";
 
 "infinicloud_app_password_hint" = "เปิดการเชื่อมต่อแอปภายนอกใน My Page ของ InfiniCLOUD แล้วป้อนรหัสผ่านแอปที่สร้างขึ้น";
 "infinicloud_missing_api_key" = "ยังไม่ได้กำหนดค่า InfiniCLOUD ในเวอร์ชันนี้";

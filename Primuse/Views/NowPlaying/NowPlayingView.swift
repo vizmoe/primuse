@@ -430,14 +430,10 @@ struct AdaptiveNowPlayingBackdrop: View {
                 )
             }
         }
-        .onReceive(NotificationCenter.default.publisher(
-            for: Notification.Name.NSProcessInfoPowerStateDidChange
-        )) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name.NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main)) { _ in
             runtimeRevision &+= 1
         }
-        .onReceive(NotificationCenter.default.publisher(
-            for: ProcessInfo.thermalStateDidChangeNotification
-        )) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification).receive(on: DispatchQueue.main)) { _ in
             runtimeRevision &+= 1
         }
         .onAppear {
@@ -1302,6 +1298,8 @@ struct NowPlayingLazyMenu<Label: View>: View {
 final class NowPlayingLyricsPresentation {
     var isVisible = false
     var isSurfaceAwake = true
+    /// 顶上正问着「歌词对不上」（`NowPlayingLyricsCheck`）。
+    var showsCheckPrompt = false
     var hiddenRowLimit: Int?
     // 收起时只记下原来的任务输入。休眠状态已经触发更新，快照本身不应再刷新整页。
     @ObservationIgnored fileprivate var dormantSubject: NowPlayingView.LyricTaskSubject?
@@ -1754,7 +1752,7 @@ struct NowPlayingView: View {
     @Namespace private var layoutNamespace
     #if os(iOS)
     @Namespace private var albumPresentationNamespace
-    @State private var presentedAlbum: Album?
+    @State var presentedAlbum: Album?
     @State private var albumPresentationSourceID: NowPlayingAlbumTransitionID?
     /// 「转到这本书」: 有声内容的书详情, 用法同 `presentedAlbum`。
     @State private var presentedBook: NowPlayingBookRoute?
@@ -1785,6 +1783,7 @@ struct NowPlayingView: View {
     /// 歌词页自动收起控件用的操作记录(见 `NowPlayingLyricsChromeAutoHider`)。普通引用:拖动时每一帧都写。
     @State private var lyricsChromeIdleClock = NowPlayingLyricsChromeIdleClock()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @ScaledMetric(relativeTo: .title3) private var immersiveArtworkHeadingMinHeight: CGFloat = 56
     /// 上一轮已经落定的封面位置。换位置的那一次更新里它还是旧值，
     /// 进场的那一张封面据此判断是不是从另一张手里接过来的。
     private var settledLyricsArtworkPlacement: LyricsArtworkPlacement {
@@ -1834,11 +1833,11 @@ struct NowPlayingView: View {
     /// 页面上那颗按钮此刻用不了时点出来的说明。
     @State private var controlNotice: NowPlayingControlNotice?
     @State private var showQueue = false
-    @State private var rackSheetSize: CGSize = .zero
+    @State private var rackSheet = QueueRackSheetFrame()
     @State private var commentServerStore = CommentAPIServerStore.shared
     /// 「评分与评论」开着时,评论页最上面是自己的评论;没配评论服务也照样有评论入口。
     @AppStorage(LibraryReviewPreferences.enabledKey) private var ownCommentsEnabled = false
-    @State private var showComments = false
+    @State private var commentsTargetSong: Song?
     @State private var lyrics: [LyricLine] = []
     /// 歌词面板、全屏舞台、海报和机翻用的那份：关掉「显示歌词自带的译文」时去掉文件带的
     /// 译文。`lyrics` 仍是原文档，缓存比对照旧拿它。
@@ -1902,7 +1901,7 @@ struct NowPlayingView: View {
     /// 两层同时在场后一层会被系统直接丢掉。
     @State private var presentsLyricPosterAfterShare = false
     @State private var showCastPicker = false
-    @State private var showSongInfo = false
+    @State private var songInfoTargetSong: Song?
     /// 「更多」› 播放时间段 打开的编辑面板；打开时冻结目标，自然切歌后仍改这一首。
     @State private var playbackRangeEditorRequest: SongPlaybackRangeEditor.Request?
     @State private var savedTransitionRequest: SavedTransitionEditorRequest?
@@ -1923,15 +1922,14 @@ struct NowPlayingView: View {
     @State private var cueRemovalTarget: Song?
     /// 从音乐服务器删歌的第二次确认。
     @State private var serverDeletionRequest: ServerSongDeletionRequest?
+    @State private var pendingServerDeletionTask: Task<Void, Never>?
+    @State private var pendingKaraokePresentationTask: Task<Void, Never>?
     @State private var deleteErrorMessage: String?
-    @State private var showTagEditor = false
+    @State private var tagEditorTargetSong: Song?
     /// 歌词编辑跟标签编辑平级；打开时冻结目标，避免自然切歌后写错歌曲。
     @State private var lyricsEditorTargetSong: Song?
     @State private var lyricsEditorAutoStartsAudioTranscription = false
-    @State private var showSimilarSongs = false
-    @State private var isStartingSongRadio = false
-    @State private var songRadioNoticeMessage: String?
-    @State private var songRadioNoticeTask: Task<Void, Never>?
+    @State private var similarSongsTargetSong: Song?
     @State private var showMusicVideoFullScreen = false
     #if os(iOS)
     @State private var windowSafeAreaInsets = UIEdgeInsets.zero
@@ -1982,18 +1980,18 @@ struct NowPlayingView: View {
     /// 会遮挡整张播放页（含封面）的弹窗或警告。半屏播放队列（`showQueue`）露着上半屏封面，
     /// 不阻断封面动态播放，仍计入 `hasBlockingNowPlayingPresentation` 以拦截横屏全屏与自动藏控件。
     private var hasArtworkBlockingPresentation: Bool {
-        showComments
+        commentsTargetSong != nil
             || showsImmersiveEffectPicker
             || scrapeTargetSong != nil
             || libraryActions.playlistSong != nil
             || libraryActions.failureMessage != nil
             || shareSong != nil
-            || showSongInfo
+            || songInfoTargetSong != nil
             || playbackRangeEditorRequest != nil || savedTransitionRequest != nil
-            || showTagEditor
+            || tagEditorTargetSong != nil
             || lyricsEditorTargetSong != nil
             || lyricPosterComposer != nil
-            || showSimilarSongs
+            || similarSongsTargetSong != nil
             || showCastPicker
             || showMusicVideoFullScreen
             || isAlbumPresentationActive
@@ -2011,6 +2009,13 @@ struct NowPlayingView: View {
             || transcriptImportRequest != nil
             || deleteErrorMessage != nil
             || showNoScraperSourceAlert
+            || showKaraoke
+            || showsTranscriptReader
+            || showChapterList
+            || transcriptGenerationSong != nil
+            || lyricsExportRequest != nil
+            || radioDetailStationID != nil
+            || pendingMedleySongs != nil
     }
 
     var hasBlockingNowPlayingPresentation: Bool {
@@ -2074,8 +2079,8 @@ struct NowPlayingView: View {
     /// 下面两个回调写成方法, 链上只剩一个引用。
     private func configureHandoffActivity(_ activity: NSUserActivity) {
         guard let song = player.currentSong, !player.isLiveRadio else { return }
-        let by = library.artistDisplayName(for: song).map { " — \($0)" } ?? ""
-        activity.title = "\(song.title)\(by)"
+        let by = (player.spokenWordNames?.itemSubtitle ?? library.artistDisplayName(for: song)).map { " — \($0)" } ?? ""
+        activity.title = "\(player.nowPlayingItemText.title)\(by)"
         activity.isEligibleForHandoff = true
         // 不把 song.id 暴露给搜索 / 公开索引,handoff 直接拿去就好
         activity.isEligibleForSearch = false
@@ -2136,8 +2141,10 @@ struct NowPlayingView: View {
 
     /// 标签编辑器改的那一行。Apple Music 正在放的可能是目录里的那一份(id 不同),改动要存在
     /// 资料库那一行上;资料库里没有的目录歌没处存,不给改。
-    private var tagEditorSong: Song? {
-        guard let song = player.currentSong else { return nil }
+    private var tagEditorSong: Song? { resolvedTagEditorSong(for: player.currentSong) }
+
+    private func resolvedTagEditorSong(for song: Song?) -> Song? {
+        guard let song else { return nil }
         guard song.sourceID == AppleMusicLibraryService.systemSourceID else { return song }
         return library.song(id: NowPlayingLibraryActions.locationSongID(for: song, library: library))
     }
@@ -2208,6 +2215,10 @@ struct NowPlayingView: View {
     /// "喜欢"是 heart 按钮 toggle 这个固定 system 歌单。播客单集记在播客自己的喜欢里。
     private var isCurrentLiked: Bool {
         guard let song = player.currentSong else { return false }
+        return isSongLiked(song)
+    }
+
+    private func isSongLiked(_ song: Song) -> Bool {
         if PodcastPlaybackSong.isEpisode(song) { return PodcastStore.shared.isLiked(episodeID: song.id) }
         let canonical = AppServices.shared.appleMusicLibrary.canonicalLibrarySong(for: song)
         return library.isLiked(songID: canonical.id) || library.searchFavorites.isLiked(song.id, library: library)
@@ -2232,7 +2243,7 @@ struct NowPlayingView: View {
     private var currentArtists: [Artist] {
         guard let song = player.currentSong else { return [] }
         if library.catalogHost == nil { return library.linkedArtists(for: song) }
-        return resolvedSongLinks.identity == NowPlayingSongLinkIdentity(song: song) ? resolvedSongLinks.artists : []
+        return resolvedSongLinks.knownArtists(for: song)
     }
 
     var currentArtist: Artist? {
@@ -2248,7 +2259,7 @@ struct NowPlayingView: View {
         guard let song = player.currentSong else { return nil }
         let linked = library.catalogHost == nil
             ? library.linkedAlbum(for: song)
-            : (resolvedSongLinks.identity == NowPlayingSongLinkIdentity(song: song) ? resolvedSongLinks.album : nil)
+            : resolvedSongLinks.knownAlbum(for: song)
         return linked ?? CatalogAlbumNavigation.fallbackCatalogAlbum(for: song, in: library)
     }
 
@@ -2439,25 +2450,25 @@ struct NowPlayingView: View {
         SpokenWordPlayerText.podcastShareURL(player)
     }
 
-    private func toggleLikedCurrent() {
-        guard let song = player.currentSong, !libraryActions.isBusy else { return }
-        let desired = !isCurrentLiked
-        if PodcastPlaybackSong.isEpisode(song) {
+    private func toggleLikedCurrent(song: Song? = nil) {
+        guard let target = song ?? player.currentSong, !libraryActions.isBusy else { return }
+        let desired = !isSongLiked(target)
+        if PodcastPlaybackSong.isEpisode(target) {
             PMHaptics.likeToggled(isLiked: desired)
-            player.toggleLikeForCurrentPodcastEpisode()
+            player.toggleLike(forPodcastEpisode: target)
             return
         }
         Task {
-            if await libraryActions.perform(.like(desired), song: song, library: library) {
+            if await libraryActions.perform(.like(desired), song: target, library: library) {
                 PMHaptics.likeToggled(isLiked: desired)
             }
         }
     }
 
-    private func addCurrentSongToPlaylist() {
-        guard let song = player.currentSong, !libraryActions.isBusy else { return }
+    private func addCurrentSongToPlaylist(song: Song? = nil) {
+        guard let target = song ?? player.currentSong, !libraryActions.isBusy else { return }
         Task {
-            await libraryActions.perform(.addToPlaylist, song: song, library: library)
+            await libraryActions.perform(.addToPlaylist, song: target, library: library)
         }
     }
 
@@ -2514,6 +2525,29 @@ struct NowPlayingView: View {
     }
 
     #if os(iOS)
+    private func scheduleDelayedKaraokePresentation(handedOffFromCarousel: Bool) {
+        pendingKaraokePresentationTask?.cancel()
+        if handedOffFromCarousel { carouselState.isKaraokeHandedOff = true }
+        pendingKaraokePresentationTask = Task { @MainActor in
+            defer { pendingKaraokePresentationTask = nil }
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, !isPlayerDormant, isVisualSceneActive else {
+                if handedOffFromCarousel { carouselState.isKaraokeHandedOff = false }
+                return
+            }
+            showKaraoke = true
+        }
+    }
+
+    func cancelPendingKaraokePresentation() {
+        pendingKaraokePresentationTask?.cancel(); pendingKaraokePresentationTask = nil
+        if !showKaraoke, carouselState.isKaraokeHandedOff { carouselState.isKaraokeHandedOff = false }
+    }
+
+    private func cancelPendingTransientTasks() {
+        cancelPendingKaraokePresentation(); pendingServerDeletionTask?.cancel(); pendingServerDeletionTask = nil
+    }
+
     /// 全屏效果页上点卡拉 OK:先收起全屏回到播放页,再和播放页上一样盖上卡拉 OK,不在全屏上面再叠一层。
     /// 全屏收起后普通播放页重新装上,转轮回到进全屏前那一面;那一面是舞台的话它自己那一份卡拉 OK
     /// 先别挂(`isKaraokeHandedOff`),盖上的这一份收起后再挂回来 —— 同一时刻只能有一场卡拉 OK。
@@ -2522,15 +2556,10 @@ struct NowPlayingView: View {
             showKaraoke = true
             return
         }
-        if usesPlayerCarousel, carouselState.currentOrSuspendedPage == .panel(.stage) {
-            carouselState.isKaraokeHandedOff = true
-        }
+        let handedOff = usesPlayerCarousel && carouselState.currentOrSuspendedPage == .panel(.stage)
         dismissFullscreenPlayer()
         // 等全屏那一层卸下(频谱、舞台随之停下)再盖上,和从转轮舞台进卡拉 OK 全屏同一个间隔。
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(120))
-            showKaraoke = true
-        }
+        scheduleDelayedKaraokePresentation(handedOffFromCarousel: handedOff)
     }
     #endif
 
@@ -2584,6 +2613,7 @@ struct NowPlayingView: View {
         lyricsPresentation.dormantSubject = currentLyricTaskSubject
         immersiveControlsAutoHideTask?.cancel()
         compactLandscapeUnlockAutoHideTask?.cancel()
+        cancelPendingTransientTasks()
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -2597,24 +2627,27 @@ struct NowPlayingView: View {
                 compactLandscapeLockState = .inactive
             }
             isLyricsChromeCollapsed = false
+            showsLyricsTimingRuler = false
             showsImmersiveEffectPicker = false
             showChapterList = false
             transcriptGenerationSong = nil
+            lyricsExportRequest = nil
+            pendingMedleySongs = nil
             presentedAlbum = nil
             presentedBook = nil
             presentedPodcastSheet = nil
             showsTranscriptReader = false
             showQueue = false
-            showComments = false
+            commentsTargetSong = nil
             scrapeTargetSong = nil
             libraryActions.playlistSong = nil
             libraryActions.failureMessage = nil
             shareSong = nil
             presentsLyricPosterAfterShare = false
             lyricPosterComposer = nil
-            showSongInfo = false
+            songInfoTargetSong = nil
             (playbackRangeEditorRequest, savedTransitionRequest) = (nil, nil)
-            showTagEditor = false
+            tagEditorTargetSong = nil
             showKaraoke = false
             lyricsEditorTargetSong = nil
             showCastPicker = false
@@ -2634,7 +2667,7 @@ struct NowPlayingView: View {
             deletionTarget = nil
             serverDeletionRequest = nil
             deleteErrorMessage = nil
-            showSimilarSongs = false
+            similarSongsTargetSong = nil
         }
         // 转轮转回播放器:卡拉 OK 那一面收起时跟着卸下(会话停掉),下次展开是播放器本身;
         // 转横屏、进全屏前停着的那一面与临时指定的全屏效果也一并忘掉。
@@ -3225,14 +3258,14 @@ struct NowPlayingView: View {
     }
 
     /// 评论键与「更多」里的「查看评论」:能分栏时翻到右栏的「评论」页(右栏收着就打开),其它时候弹出评论页。
-    private func openComments() {
+    private func openComments(for song: Song? = nil) {
         if isPlayerSplit {
             selectSidePane(.comments)
         } else if hostsTabletopPane {
             if tabletopPaneShowing && tabletopSelectedTab == .comments { toggleTabletopPane(isShowing: true) }
             else { selectTabletopPane(.comments) }
         } else {
-            showComments = true
+            commentsTargetSong = song ?? player.currentSong
         }
     }
 
@@ -3500,7 +3533,7 @@ struct NowPlayingView: View {
                         }
 
                         if showsColumnAirPlay {
-                            AirPlayButton(glyphFont: .system(size: itemSize * 0.4, weight: .semibold))
+                            AirPlayButton(glyphFont: NowPlayingBarColumnIcon.glyphFont(size: itemSize))
                                 .frame(width: itemSize * 0.62, height: itemSize * 0.62)
                                 .frame(width: itemSize, height: itemSize)
                         }
@@ -3963,6 +3996,7 @@ struct NowPlayingView: View {
                     tertiary: appearance.tertiary,
                     accent: themedControlAccent,
                     showsVolume: showsPlayerVolumeBar,
+                    isRenderingVisible: isNowPlayingSurfaceExposed && isVisualSceneActive,
                     volume: { playerVolumeRow },
                     onShowSleepTimer: { showSleepTimer = true },
                     onEnterFullscreen: { presentImmersiveLyrics() }
@@ -4219,7 +4253,7 @@ struct NowPlayingView: View {
                 NowPlayingCarouselSoundFace(
                     context: context,
                     appearance: appearance,
-                    onShowSongInfo: { showSongInfo = true },
+                    onShowSongInfo: { songInfoTargetSong = player.currentSong },
                     onShowCastPicker: { showCastPicker = true }
                 )
             )
@@ -4231,7 +4265,7 @@ struct NowPlayingView: View {
                     state: state,
                     onOpenAlbum: { album in presentAlbum(album, prefersMatchedArtworkSource: false) },
                     onOpenArtist: { artist in onOpenArtist?(artist) },
-                    onShowAllSimilar: { showSimilarSongs = true }
+                    onShowAllSimilar: { similarSongsTargetSong = player.currentSong }
                 )
             )
         case .upNext:
@@ -4316,11 +4350,7 @@ struct NowPlayingView: View {
             }
         case .karaokeStage:
             // 面里那一份先卸下(会话停掉),全屏那一份再挂上:同一时刻只能有一场卡拉 OK。
-            carouselState.isKaraokeHandedOff = true
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(120))
-                showKaraoke = true
-            }
+            scheduleDelayedKaraokePresentation(handedOffFromCarousel: true)
         case .albumPage:
             guard let album = currentAlbum else { return }
             presentAlbum(album, prefersMatchedArtworkSource: false)
@@ -4506,11 +4536,20 @@ struct NowPlayingView: View {
                     onAction: { applyLandscapeFullscreenAction($0) }
                 )
                 .onChange(of: isFullscreenPlayerPresented) { _, isPresented in
-                    if !isPresented, !isLyricsImmersive { enteredFullscreenForLandscape = false }
+                    if !isPresented, !isLyricsImmersive, !showKaraoke, carouselState.landscapeDestination != .albumPage { enteredFullscreenForLandscape = false }
                 }
                 .onChange(of: isLyricsImmersive) { _, isImmersive in
-                    if !isImmersive, !isFullscreenPlayerPresented { enteredFullscreenForLandscape = false }
+                    if !isImmersive, !isFullscreenPlayerPresented, !showKaraoke, carouselState.landscapeDestination != .albumPage { enteredFullscreenForLandscape = false }
                     if !isImmersive { restoreCarouselAfterImmersiveLyrics() }
+                }
+                .onChange(of: showKaraoke) { _, isPresented in
+                    if !isPresented, !isFullscreenPlayerPresented, !isLyricsImmersive, carouselState.landscapeDestination != .albumPage { enteredFullscreenForLandscape = false }
+                    if !isPresented, carouselState.landscapeDestination == .karaokeStage { carouselState.landscapeDestination = nil }
+                }
+                .onChange(of: presentedAlbum != nil) { _, isPresented in
+                    guard !isPresented, carouselState.landscapeDestination == .albumPage else { return }
+                    carouselState.landscapeDestination = nil
+                    if !isFullscreenPlayerPresented, !isLyricsImmersive, !showKaraoke { enteredFullscreenForLandscape = false }
                 }
                 .onChange(of: usesPlayerCarousel) { _, enabled in
                     if !enabled { carouselState.reset() }
@@ -4721,7 +4760,7 @@ struct NowPlayingView: View {
                     // 拉到一半碰到状态栏、被通知中心接走时手势没有结束回调,照松手没收起弹回去。
                     #if os(iOS)
                     // 歌词对不上时顶上那一句(设置 › 歌词设置 ›「歌词对不上时」)。
-                    .modifier(NowPlayingLyricsCheck(song: player.currentSong, lines: lyrics, linesSongID: lyricsSongID, topInset: topSafeArea + 28))
+                    .modifier(NowPlayingLyricsCheck(song: player.currentSong, lines: lyrics, linesSongID: lyricsSongID, topInset: topSafeArea + 28, presentation: lyricsPresentation))
                     #endif
                     .environment(\.nowPlayingEdgeSwipeZone, suppressesPlayerMinimizeGesture ? nil
                         : NowPlayingEdgeSwipeZone(containerWidth: geo.size.width, isRightToLeft: layoutDirection == .rightToLeft, minimizeDrag: minimizeDragActivity))
@@ -4780,6 +4819,12 @@ struct NowPlayingView: View {
                     .zIndex(100)
                 }
 
+                if !isFullscreenPlayerPresented {
+                    SongRadioPageNotice(lyrics: lyricsPresentation, placement: SongRadioNoticePlacement(
+                        safeTop: topSafeArea, layoutMode: arrangement == nil ? playerLayoutMode : .portrait,
+                        hasCarouselDial: usesPlayerCarousel, isLyricsImmersive: isLyricsImmersive
+                    )).zIndex(102)
+                }
                 if !isPlayerDormant, !isCompactLandscapeLocked, !showKaraoke, !showsImmersiveEffectPicker, !showsLyricsTimingRuler {
                     SingAlongMixDock(size: geo.size, insets: safeInsets, dock: singAlongDock, fullscreen: isFullscreenPlayerPresented, onOpenStage: presentKaraokeLeavingFullscreenPlayer).zIndex(101)
                 }
@@ -4964,6 +5009,12 @@ struct NowPlayingView: View {
             } else {
                 immersiveControlsAutoHideTask?.cancel()
                 compactLandscapeUnlockAutoHideTask?.cancel()
+                #if os(iOS)
+                cancelPendingTransientTasks()
+                #else
+                pendingServerDeletionTask?.cancel()
+                pendingServerDeletionTask = nil
+                #endif
                 minimizeDragActivity.axis = nil
                 minimizeDragActivity.startLocation = nil
                 if surfaceMotion.isDragging { surfaceMotion.isDragging = false }
@@ -4973,6 +5024,12 @@ struct NowPlayingView: View {
             if isEnabled {
                 immersiveControlsAutoHideTask?.cancel()
                 compactLandscapeUnlockAutoHideTask?.cancel()
+                if isLyricsImmersive {
+                    let revealed = immersiveControlsState.revealingForAccessibility()
+                    if revealed != immersiveControlsState {
+                        withAnimation(.easeInOut(duration: 0.2)) { immersiveControlsState = revealed }
+                    }
+                }
             } else {
                 if isLyricsImmersive, immersiveControlsState.isVisible {
                     scheduleImmersiveControlsAutoHide()
@@ -5035,7 +5092,7 @@ struct NowPlayingView: View {
         // 照 App 的外观画;音乐的播放队列默认也是,设置里打开「播放队列跟随播放页深色」时跟播放页走。
         playerObservingLyrics.sheet(isPresented: $showQueue) {
             QueueView(player: player)
-                .environment(\.queueRackSheetSize, $rackSheetSize)
+                .environment(\.queueRackSheetFrame, rackSheet)
                 .queueSheetPresentation()
                 .playerQueuePresentation()
         }
@@ -5132,27 +5189,20 @@ struct NowPlayingView: View {
     }
 
     private var mediaPresentations: some View {
-        libraryPresentations.sheet(isPresented: $showSongInfo) {
-            if let song = player.currentSong {
-                SongInfoSheet(song: song)
-                    .songInfoPresentationStyle()
-                    .playerPresentationColorScheme()
-            }
+        libraryPresentations.sheet(item: $songInfoTargetSong) { song in
+            SongInfoSheet(song: song)
+                .songInfoPresentationStyle()
+                .playerPresentationColorScheme()
         }
         .sheet(item: $playbackRangeEditorRequest) { SongPlaybackRangeEditor(song: $0.song, purpose: $0.purpose).playerPresentationColorScheme() }
         .sheet(item: $savedTransitionRequest) { SavedTransitionEditor(request: $0).playerPresentationColorScheme() }
-        .sheet(isPresented: $showTagEditor) {
-            if let song = tagEditorSong {
-                TagEditorView(song: song) { updated in
-                    // 元数据变更后,封面缓存可能 stale; 同步路径由 PrimuseApp
-                    // 监听 songReplacementToken 统一处理 player / theme,
-                    // 这里只重拉歌词(标题改了可能影响 LRC 命中)。
-                    Task { await loadLyrics() }
-                    _ = updated
-                }
-                .presentationDetents([.large])
-                .playerPresentationColorScheme()
+        .sheet(item: $tagEditorTargetSong) { song in
+            TagEditorView(song: song) { updated in
+                guard tagEditorSong?.id == updated.id else { return }
+                Task { await loadLyrics() }
             }
+            .presentationDetents([.large])
+            .playerPresentationColorScheme()
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showKaraoke) {
@@ -5199,9 +5249,9 @@ struct NowPlayingView: View {
                 .presentationDetents([.large])
                 #endif
         }
-        .similarSongsPanel(isPresented: $showSimilarSongs, seed: player.currentSong)
-        .sheet(isPresented: $showComments) {
-            SongCommentsSheet(song: player.currentSong).songCommentsPresentation()
+        .similarSongsPanel(item: $similarSongsTargetSong)
+        .sheet(item: $commentsTargetSong) { song in
+            SongCommentsSheet(song: song).songCommentsPresentation()
         }
         .sheet(isPresented: $showCastPicker) {
             CastDevicePickerSheet()
@@ -5235,6 +5285,8 @@ struct NowPlayingView: View {
             }
         }
         .onChange(of: player.currentSong?.id) { _, _ in
+            pendingServerDeletionTask?.cancel()
+            pendingServerDeletionTask = nil
             if player.isMusicVideoPlaybackActive, let videoPlayer = player.musicVideoPlayer {
                 fullScreenMusicVideoPlayer = videoPlayer
             } else {
@@ -5356,6 +5408,14 @@ struct NowPlayingView: View {
         .onDisappear {
             immersiveControlsAutoHideTask?.cancel()
             compactLandscapeUnlockAutoHideTask?.cancel()
+            lyricsResolutionTimeoutTask?.cancel()
+            lyricsResolutionTimeoutTask = nil
+            #if os(iOS)
+            cancelPendingTransientTasks()
+            #else
+            pendingServerDeletionTask?.cancel()
+            pendingServerDeletionTask = nil
+            #endif
         }
         // Handoff 保留当前歌曲、进度和播放状态。队列只取含当前曲及前五首的 50 首窗口，限制接力数据量。
         .userActivity(
@@ -5929,7 +5989,7 @@ struct NowPlayingView: View {
             showSleepTimer = true
         } label: {
             if let endDate = player.sleepTimerEndDate {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
+                TimelineView(.animation(minimumInterval: 1, paused: !(isNowPlayingSurfaceExposed && isVisualSceneActive))) { context in
                     let remaining: TimeInterval = max(0, endDate.timeIntervalSince(context.date))
                     HStack(spacing: 5) {
                         Image(systemName: "moon.zzz.fill")
@@ -6069,7 +6129,7 @@ struct NowPlayingView: View {
             showSleepTimer = true
         } label: {
             if let endDate = player.sleepTimerEndDate {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
+                TimelineView(.animation(minimumInterval: 1, paused: !(isNowPlayingSurfaceExposed && isVisualSceneActive))) { context in
                     let remaining: TimeInterval = max(0, endDate.timeIntervalSince(context.date))
                     HStack(spacing: 4) {
                         Image(systemName: "moon.zzz.fill")
@@ -6137,7 +6197,7 @@ struct NowPlayingView: View {
             Image(systemName: "speaker.fill")
                 .font(.caption2)
                 .foregroundStyle(appearance.tertiary)
-            #if os(iOS) && !targetEnvironment(simulator)
+            #if os(iOS)
             PlayerOutputVolumeSlider(trackStyle: trackStyle, fillTint: volumeTint, fillGradient: volumeGradient)
                 .frame(maxWidth: .infinity)
                 .frame(height: SystemVolumeSlider.compactHeight)
@@ -6146,16 +6206,6 @@ struct NowPlayingView: View {
             // 硬件音量，其余情况走应用增益。各处各写一份曾让这里在高保真下
             // 读到恒为 1 的值，拖完立刻弹回。
             PMPlaybackVolumeSlider(tint: themedControlAccent)
-            #else
-            VolumeSlider(
-                value: Binding(
-                    get: { Double(player.audioEngine.userVolume) },
-                    set: { player.setPlaybackVolume(Float($0)) }
-                ),
-                trackStyle: trackStyle,
-                fillTint: volumeTint,
-                fillGradient: volumeGradient
-            )
             #endif
             Image(systemName: "speaker.wave.3.fill")
                 .font(.caption2)
@@ -6716,11 +6766,11 @@ struct NowPlayingView: View {
                 .lyricsHeaderReveal(isArtwork: true)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    playerMarquee(player.currentSong?.title ?? "", font: .title3.weight(.bold))
+                    playerMarquee(player.nowPlayingItemText.title, font: .title3.weight(.bold))
                         .foregroundStyle(appearance.primary)
                         .contentTransition(.opacity)
                         .pmAnimation(.trackChange, value: player.currentSong?.id)
-                    playerMarquee(currentArtistDisplayName, font: .subheadline)
+                    playerMarquee(player.spokenWordNames?.itemSubtitle ?? currentArtistDisplayName, font: .subheadline)
                         .foregroundStyle(appearance.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -6735,7 +6785,7 @@ struct NowPlayingView: View {
 
     private var compactLandscapeTitle: some View {
         HStack(spacing: 8) {
-            playerMarquee(player.currentSong?.title ?? "", font: .largeTitle.weight(.bold))
+            playerMarquee(player.nowPlayingItemText.title, font: .largeTitle.weight(.bold))
                 .foregroundStyle(appearance.primary)
                 .contentTransition(.opacity)
                 .pmAnimation(.trackChange, value: player.currentSong?.id)
@@ -6837,7 +6887,7 @@ struct NowPlayingView: View {
     /// 一个条目, 切到下一条目等于整本跳过; 真实需求是漏听一句往回倒。
     /// 电台那套控件在另一处单独实现, 不受影响。
     /// 「更多」里的「生成文字稿」:没有文字稿的有声内容给「生成」,生成过的给「重新生成」,
-    /// 生成中写进度;自带文字稿(节目给的、源里的)不给(#314)。
+    /// 生成中写到了哪一步;自带文字稿(节目给的、源里的)不给(#314)。
     private var transcriptGenerationMenuItem: SpokenTranscriptGenerationMenuItem? {
         guard usesSpokenWordTransport,
               let song = player.currentSong,
@@ -6846,7 +6896,7 @@ struct NowPlayingView: View {
         if let job = generator.activeJob, job.song.id == song.id {
             return SpokenTranscriptGenerationMenuItem(
                 titleKey: "transcript_generation_menu_running",
-                detail: SpokenTranscriptGenerationSheet.phaseText(job.phase),
+                detail: SpokenTranscriptGenerationSheet.menuPhaseText(job.phase),
                 isRunning: true
             )
         }
@@ -7568,10 +7618,10 @@ struct NowPlayingView: View {
                     HStack(spacing: 10) {
                         lyricsThumbnailArtwork(size: 40, cornerRadius: 7)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(player.currentSong?.title ?? "")
+                            Text(verbatim: player.nowPlayingItemText.title)
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
-                            Text(currentArtistDisplayName)
+                            Text(player.spokenWordNames?.itemSubtitle ?? currentArtistDisplayName)
                                 .font(.caption)
                                 .foregroundStyle(appearance.secondary)
                                 .lineLimit(1)
@@ -7641,7 +7691,7 @@ struct NowPlayingView: View {
                         .animation(.spring(response: 0.5, dampingFraction: 0.76), value: artworkAppearsPlaying)
 
                     VStack(alignment: .leading, spacing: 4) {
-                        playerMarquee(player.currentSong?.title ?? "", font: .title3.weight(.bold))
+                        playerMarquee(player.nowPlayingItemText.title, font: .title3.weight(.bold))
                             .foregroundStyle(appearance.primary)
                         nowPlayingMetadataLinks(font: .subheadline, scrolls: true)
                     }
@@ -7806,9 +7856,6 @@ struct NowPlayingView: View {
                     if (retainsCompactLyricsMiddle || !showLyrics || !isLyricsImmersive), !fullBleedArtwork,
                        let error = player.lastPlaybackError {
                         playbackErrorToast(error)
-                    } else if (retainsCompactLyricsMiddle || !showLyrics || !isLyricsImmersive), !fullBleedArtwork,
-                              let radioNotice = songRadioNoticeMessage {
-                        songRadioToast(radioNotice)
                     }
                     // 文字稿那一页空着时进度就画在那一页上,这里不再重复。
                     if !retainsCompactLyricsMiddle, !showLyrics || (!isLyricsImmersive && !lyrics.isEmpty) {
@@ -7840,8 +7887,6 @@ struct NowPlayingView: View {
                             VStack(spacing: 0) {
                                 if usesFullBleedArtwork, let error = player.lastPlaybackError {
                                     playbackErrorToast(error)
-                                } else if usesFullBleedArtwork, let radioNotice = songRadioNoticeMessage {
-                                    songRadioToast(radioNotice)
                                 }
                                 portraitCompactLyricsHeader(
                                     insets: insets,
@@ -8028,9 +8073,9 @@ struct NowPlayingView: View {
                     .if(usesTransitionReveal) { $0.lyricsHeaderReveal(isArtwork: true) }
 
                     VStack(alignment: .leading, spacing: 2) {
-                        playerMarquee(player.currentSong?.title ?? "", font: .subheadline.weight(.semibold))
+                        playerMarquee(player.nowPlayingItemText.title, font: .subheadline.weight(.semibold))
                             .foregroundStyle(appearance.primary)
-                        playerMarquee(currentArtistDisplayName, font: .caption)
+                        playerMarquee(player.spokenWordNames?.itemSubtitle ?? currentArtistDisplayName, font: .caption)
                             .foregroundStyle(appearance.secondary)
                     }
                     .if(usesTransitionReveal) { $0.lyricsHeaderReveal() }
@@ -8223,7 +8268,7 @@ struct NowPlayingView: View {
                     isLight: appearance.isLight,
                     strength: AppThemePreferences.normalizedAmbientStrength(ambientStrength),
                     usesIncreasedContrast: colorSchemeContrast == .increased,
-                    allowsLoading: isPresentationSettled,
+                    allowsLoading: isPresentationSettled && isVisualSceneActive,
                     edge: .trailing,
                     fadeFraction: anchor.trailingFade
                 )
@@ -8247,7 +8292,7 @@ struct NowPlayingView: View {
                     isLight: appearance.isLight,
                     strength: AppThemePreferences.normalizedAmbientStrength(ambientStrength),
                     usesIncreasedContrast: colorSchemeContrast == .increased,
-                    allowsLoading: isPresentationSettled
+                    allowsLoading: isPresentationSettled && isVisualSceneActive
                 )
             }
             .ignoresSafeArea()
@@ -9358,53 +9403,13 @@ struct NowPlayingView: View {
         .pmToastTransition(edge: .top)
     }
 
-    private func songRadioToast(_ message: String) -> some View {
-        PMToastCapsule(
-            message: message,
-            systemImage: "dot.radiowaves.left.and.right",
-            tone: .standard,
-            showsProgress: isStartingSongRadio,
-            isCompact: true
-        ) {
-            EmptyView()
-        }
-        .padding(.horizontal, 16)
-        .pmToastTransition(edge: .top)
-    }
+    /// 正在为这首歌生成电台。等服务器可能要几十秒，这时同一颗键、同一项菜单是「取消」。
+    private var isStartingSongRadio: Bool { SongRadioStarter.shared.isBuilding(from: player.currentSong) }
 
-    private func startSongRadioForCurrentSong() {
-        guard !isStartingSongRadio,
-              !usesSpokenWordTransport,
-              !player.isLiveRadio,
-              let seed = player.currentSong else { return }
-        isStartingSongRadio = true
-        songRadioNoticeTask?.cancel()
-        songRadioNoticeMessage = String(localized: "song_radio_building")
-        Task { @MainActor in
-            await Task.yield()
-            let radio = await SongRadioBuilder.queue(from: seed, in: library)
-            isStartingSongRadio = false
-            guard let radio else {
-                showSongRadioNotice(String(localized: "song_radio_no_matches"))
-                return
-            }
-            await radio.play(on: player)
-            showSongRadioNotice(
-                String(format: String(localized: "song_radio_started_format"), radio.songs.count - 1)
-            )
-        }
-    }
-
-    private func showSongRadioNotice(_ message: String) {
-        songRadioNoticeTask?.cancel()
-        songRadioNoticeMessage = message
-        songRadioNoticeTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.4))
-            guard !Task.isCancelled else { return }
-            if songRadioNoticeMessage == message {
-                songRadioNoticeMessage = nil
-            }
-        }
+    private func startSongRadioForCurrentSong(for song: Song? = nil) {
+        guard let seed = song ?? player.currentSong, !player.isRadioPlaybackSong(seed),
+              !PodcastPlaybackSong.isEpisode(seed), !SpokenWordStore.shared.isSpokenWord(seed) else { return }
+        SongRadioStarter.shared.toggle(from: seed, in: library, on: player, fromPlayerPage: true)
     }
 
     private func playbackErrorToastButton(
@@ -9521,7 +9526,7 @@ struct NowPlayingView: View {
         return GeometryReader { geometry in
             if let slot = anchors[placement] {
                 let fitted = showQueue && placement == .cover
-                    ? QueueRecordRackLayout.artworkAboveSheet(in: geometry.size, sheet: rackSheetSize) : nil
+                    ? QueueRecordRackLayout.artworkAboveSheet(in: geometry.size, sheet: rackSheet.size) : nil
                 let anchor = fitted == nil ? slot : LyricsArtworkAnchor(
                     bounds: slot.bounds, cornerRadius: 12, shadow: .init(opacity: 0.24, radius: 14, y: 6), showsVideoPreparation: false)
                 let rect = fitted ?? (anchor.fillsPage ? CGRect(origin: .zero, size: geometry.size) : geometry[anchor.bounds])
@@ -9715,7 +9720,7 @@ struct NowPlayingView: View {
                         artworkRect: rect,
                         topSafeArea: topSafeArea,
                         appearance: appearance,
-                        allowsLoading: isPresentationSettled,
+                        allowsLoading: isPresentationSettled && isVisualSceneActive,
                         pullMotion: surfaceMotion,
                         grabberOffset: (anchor.chromeLeftInset - anchor.chromeRightInset) / 2,
                         framesSubject: anchor.fillsPage,
@@ -9772,7 +9777,7 @@ struct NowPlayingView: View {
             song: song, coverRevision: subject.coverRevision, fillsPage: fillsPage,
             pageAspect: Double(pageSize.width / pageSize.height), contentTop: contentTop / pageSize.height,
             isLight: appearance.isLight, strength: AppThemePreferences.normalizedAmbientStrength(ambientStrength),
-            usesIncreasedContrast: colorSchemeContrast == .increased, allowsLoading: isPresentationSettled
+            usesIncreasedContrast: colorSchemeContrast == .increased, allowsLoading: isPresentationSettled && isVisualSceneActive
         )
     }
 
@@ -9925,8 +9930,12 @@ struct NowPlayingView: View {
             deleteCurrentSong(song)
             return
         }
-        Task { @MainActor in
+        pendingServerDeletionTask?.cancel()
+        pendingServerDeletionTask = Task { @MainActor in
+            defer { pendingServerDeletionTask = nil }
             try? await Task.sleep(for: ServerSongDeletionRequest.presentationDelay)
+            guard !Task.isCancelled, !isPlayerDormant, isVisualSceneActive,
+                  player.currentSong?.id == song.id else { return }
             serverDeletionRequest = request
         }
     }
@@ -10061,7 +10070,7 @@ struct NowPlayingView: View {
             let topReserve = max(0, max(topSafeArea, 10) + 8 + 44 + 20 - contentTopInset)
             let bottomReserve = Self.immersiveDockBottomInset(bottomSafeArea: bottomSafeArea, isLandscape: false)
                 + Self.plainDockHeight + 20
-            let headingHeight: CGFloat = 56
+            let headingHeight = max(56, immersiveArtworkHeadingMinHeight)
             let spacing: CGFloat = 22
             let side = max(0, min(
                 proxy.size.width - 56,
@@ -10092,15 +10101,15 @@ struct NowPlayingView: View {
                     }
 
                     VStack(spacing: 4) {
-                        Text(player.currentSong?.title ?? "")
+                        Text(verbatim: player.nowPlayingItemText.title)
                             .font(.title3.weight(.bold))
                             .foregroundStyle(appearance.primary)
-                        Text(currentArtistDisplayName)
+                        Text(player.spokenWordNames?.itemSubtitle ?? currentArtistDisplayName)
                             .font(.subheadline)
                             .foregroundStyle(appearance.secondary)
                     }
                     .lineLimit(1)
-                    .frame(height: headingHeight)
+                    .frame(minHeight: headingHeight)
                     .padding(.horizontal, 28)
                 }
                 Spacer(minLength: 0)
@@ -10225,11 +10234,12 @@ struct NowPlayingView: View {
         .modifier(NowPlayingControlDragCancellation())
     }
 
+    /// 返回类型写明整份套着 `StableMenuContent`:少了它,后台每写回一首歌,开着的菜单就重建、弹回顶部(REQ-451)。
     private func buildMoreMenu(
         columnOverflow: NowPlayingBarColumnOverflow,
         controlSurface: NowPlayingControlSurface?,
         offersImmersiveArtworkToggle: Bool, lyricsOnly: Bool = false
-    ) -> some View {
+    ) -> StableMenuContent<NowPlayingMoreMenuSnapshot, NowPlayingMoreMenuItems> {
         // 有声内容只留听书用得上的项: 相似歌曲、串烧、卡拉OK、全屏效果、随机、
         // 在线刮削(查的是音乐库)与歌词动效都是音乐的玩法, 「转到专辑」换成
         // 「转到这本书」。
@@ -10278,12 +10288,18 @@ struct NowPlayingView: View {
         columnOverflow.like = columnOverflow.like && shows(.like)
         columnOverflow.effect = columnOverflow.effect && shows(.fullScreenEffect)
         columnOverflow.lock = columnOverflow.lock && shows(.lockControls)
-        let librarySong = player.currentSong.flatMap { library.song(id: $0.id) }
-        let removalSong = librarySong ?? player.currentSong
-        let isSegment = removalSong.map(SourceFileDeletionPolicy.isFileSegment) == true
+        let playing = player.currentSong
+        let menuIsSpokenWord = playing.map { SpokenWordStore.shared.isSpokenWord($0) || PodcastPlaybackSong.isEpisode($0) } ?? isSpokenWord
+        let menuAlbum = currentAlbum
+        let menuArtist = currentArtist
+        let menuAppleMusicURL = appleMusicCatalogURL
+        let song = NowPlayingMoreMenuSnapshot.CurrentSong.shown(
+            player: player, library: library, sourcesStore: sourcesStore,
+            hidden: menuSuppressed.contains(.dislike) ? menuHidden.union([.dislike]) : menuHidden
+        )
         let snapshot = NowPlayingMoreMenuSnapshot(
             hiddenMenuItems: lyricsOnly ? [.lyricsTiming] : menuHidden, lyricsOnly: lyricsOnly,
-            songID: player.currentSong?.id,
+            song: song,
             isSpokenWord: isSpokenWord,
             isPodcastEpisode: isPodcastEpisode,
             canOpenPodcastEpisode: isPodcastEpisode && currentPodcastEpisodeID != nil
@@ -10297,7 +10313,7 @@ struct NowPlayingView: View {
             transcriptGeneration: transcriptGenerationMenuItem.flatMap {
                 shows(.generateTranscript) || $0.isRunning ? $0 : nil
             },
-            canImportTranscripts: isSpokenWord && !isPodcastEpisode && librarySong != nil && shows(.importTranscripts),
+            canImportTranscripts: isSpokenWord && !isPodcastEpisode && song.isInLibrary && shows(.importTranscripts),
             textExportFormats: textExportFormats(showsItem: shows(.exportText)),
             podcastShareURL: podcastShareURL,
             canOpenBook: isSpokenWord && !currentItemIsPodcast && player.currentBookID != nil && shows(.goToBook),
@@ -10307,21 +10323,12 @@ struct NowPlayingView: View {
             canReloadLyricsFromSource: canReloadLyricsFromSource && shows(.reloadLyrics),
             isReloadingLyricsFromSource: isReloadingLyricsFromSource,
             isAppleMusicMode: player.isAppleMusicMode,
-            showsCueRemoval: shows(.delete) && isSegment && librarySong != nil,
-            canDeleteSourceFile: shows(.delete) && (removalSong.map {
-                SourceFileDeletionPolicy.shouldShowDeleteAction(
-                    for: $0,
-                    sourceType: sourcesStore.source(id: $0.sourceID)?.type
-                )
-            } ?? false),
             appleMusicCatalogURL: shows(.openInAppleMusic) ? appleMusicCatalogURL : nil,
             // 有声内容没有文字时歌词页是空的, 字号与翻译无从调起。
             offersTextPreferences: lyricsOnly || (showLyrics && (!isSpokenWord || !lyrics.isEmpty)),
             showsLyricsWeight: lyricsOnly || (showLyrics && (!isSpokenWord || !lyrics.isEmpty) && shows(.lyricsWeight)),
             showsFullScreenAction: !isSpokenWord && !isLyricsImmersive && !isFullscreenPlayerPresented
                 && !menuSuppressed.contains(.fullScreen) && shows(.fullScreen),
-            albumID: currentAlbum?.id,
-            artistID: currentArtist?.id,
             canOpenAlbum: canOpenCurrentAlbum && shows(.goToAlbum),
             canOpenArtist: currentArtist != nil && onOpenArtist != nil && shows(.goToArtist),
             canShare: (isPodcastEpisode ? podcastShareURL != nil : player.currentSong != nil)
@@ -10358,8 +10365,9 @@ struct NowPlayingView: View {
                 ? 1
                 : (player.currentItemIsSpokenWord
                     ? player.currentSpokenWordRate
-                    : playbackSettings.playbackRate),
-            pitchSemitones: playbackSettings.pitchSemitones,
+                    : player.speedPitch.playbackRate),
+            isSpeedOnlyForThisSong: player.speedPitch.isOnlyForThisSong,
+            pitchSemitones: player.speedPitch.pitchSemitones,
             pitchAvailability: currentPitchAvailability,
             isLyricsTranslationEnabled: LyricsTranslationSettingsStore.shared.isEnabled,
             lyricsTranslationMode: LyricsTranslationSettingsStore.shared.mode,
@@ -10386,18 +10394,11 @@ struct NowPlayingView: View {
             colorSchemeContrast: colorSchemeContrast,
             columnOverflow: columnOverflow,
             barToolColumnSide: barToolColumnOfferedSide,
+            isBarToolColumnOn: barToolColumnEnabled,
             isCurrentLiked: isCurrentLiked,
             isSavingLibrarySong: libraryActions.isBusy,
-            canDislike: player.canDislikeCurrentSong && !menuSuppressed.contains(.dislike) && shows(.dislike),
-            isCurrentDisliked: isCurrentDisliked,
-            playbackRangeSong: player.isAppleMusicMode || player.isLiveRadio
-                || (!shows(.playbackRange) && !shows(.clipExport)) ? nil : player.currentSong?.withoutAppliedPlaybackRange,
-            savedTransitionRequest: isSpokenWord || !shows(.savedTransition) ? nil : player.savedTransitionEditorRequest(),
             showsPlaybackRange: shows(.playbackRange),
             showsClipExport: shows(.clipExport),
-            shuffleLink: isSpokenWord || player.isAppleMusicMode || player.isLiveRadio || !shows(.shuffleLink)
-                ? nil
-                : player.currentSong.flatMap { ShuffleLinkMenuState(songID: $0.id, library: library) },
             showsScrape: shows(.scrape),
             showsSongRadio: !isSpokenWord && !player.isLiveRadio
                 && !menuSuppressed.contains(.songRadio) && shows(.songRadio),
@@ -10415,7 +10416,7 @@ struct NowPlayingView: View {
             menuOrder: isSpokenWord ? .default : musicControlLayout.menuOrder
         )
 
-        return NowPlayingMoreMenuItems(
+        let items = NowPlayingMoreMenuItems(
             snapshot: snapshot,
             barToolColumn: $barToolColumnEnabled.pmAnimated(.panel),
             lyricsFontScale: $lyricsFontScale,
@@ -10430,61 +10431,66 @@ struct NowPlayingView: View {
             pitchSemitones: currentPitchBinding,
             equalizer: player.equalizerService,
             onEnterFullScreen: { presentImmersiveLyrics() },
-            onAddToPlaylist: { addCurrentSongToPlaylist() },
-            onScrape: { openScrapeForCurrentSong() },
-            onReloadLyricsFromSource: { reloadLyricsFromSource() },
-            onStartSongRadio: { startSongRadioForCurrentSong() },
-            onShowSimilarSongs: { showSimilarSongs = true },
-            onShowComments: { openComments() },
-            onEditTags: { showTagEditor = true },
+            onAddToPlaylist: { addCurrentSongToPlaylist(song: playing) },
+            onScrape: { openScrapeForCurrentSong(for: playing) },
+            onReloadLyricsFromSource: { reloadLyricsFromSource(for: playing) },
+            onStartSongRadio: { startSongRadioForCurrentSong(for: playing) },
+            onShowSimilarSongs: { similarSongsTargetSong = playing },
+            onShowComments: { openComments(for: playing) },
+            onEditTags: { tagEditorTargetSong = resolvedTagEditorSong(for: playing) },
             onEditLyrics: {
                 lyricsEditorAutoStartsAudioTranscription = false
-                lyricsEditorTargetSong = player.currentSong
+                lyricsEditorTargetSong = playing
             },
-            onShowSongInfo: { showSongInfo = true },
+            onShowSongInfo: { songInfoTargetSong = playing },
             onOpenAlbum: {
-                guard let album = currentAlbum else { return }
+                guard let album = menuAlbum else { return }
                 presentAlbum(
                     album,
                     prefersMatchedArtworkSource: !showLyrics
                 )
             },
             onOpenArtist: {
-                guard let artist = currentArtist else { return }
+                guard let artist = menuArtist else { return }
                 onOpenArtist?(artist)
             },
             onOpenBook: { presentCurrentBook() },
             onOpenPodcastShow: { openCurrentPodcastShow?() },
-            onMarkPodcastPlayed: { player.markCurrentPodcastEpisodePlayed() },
+            onMarkPodcastPlayed: {
+                if let playing { player.markPodcastEpisodePlayed(for: playing) }
+            },
             onSetShowsSpokenWordVideo: { player.setShowsSpokenWordVideo($0) },
-            onGenerateTranscript: { transcriptGenerationSong = player.currentSong },
+            onGenerateTranscript: { transcriptGenerationSong = playing },
             onImportTranscripts: {
                 transcriptImportRequest = SpokenTranscriptImportRequest.currentBook(player: player, library: library)
             },
             onExportText: { format in
-                guard let song = player.currentSong else { return }
-                lyricsExportRequest = LyricsExportRequest(song: song, format: format, isTranscript: isSpokenWord)
+                guard let song = playing else { return }
+                lyricsExportRequest = LyricsExportRequest(song: song, format: format, isTranscript: menuIsSpokenWord)
             },
             onShowChapterList: { openContentsPanel() },
             onOpenInAppleMusic: {
-                guard let url = appleMusicCatalogURL else { return }
+                guard let url = menuAppleMusicURL else { return }
                 openURL(url)
             },
-            onShare: { shareSong = player.currentSong },
+            onShare: { shareSong = playing },
             onShowCastPicker: { showCastPicker = true },
-            onToggleLike: { toggleLikedCurrent() },
+            onToggleLike: { toggleLikedCurrent(song: playing) },
             onToggleLyrics: { toggleLyricsForLayout() },
             onOpenQueue: { openQueue() },
             onAddBookmark: { _ = player.addSpokenWordBookmark() },
             onOpenUpNext: { openContentsPanel(tab: .upNext) },
-            onToggleDislike: { player.toggleDislikeForCurrentSong() },
+            onToggleDislike: {
+                if let playing { player.toggleDislike(for: playing) }
+            },
+            playbackRangeSong: { playing?.withoutAppliedPlaybackRange },
             onEditPlaybackRange: { purpose in
-                guard let song = player.currentSong?.withoutAppliedPlaybackRange else { return }
+                guard let song = playing?.withoutAppliedPlaybackRange else { return }
                 playbackRangeEditorRequest = .init(song: song, purpose: purpose)
             },
-            onSaveTransition: { savedTransitionRequest = $0 },
+            onSaveTransition: { savedTransitionRequest = player.savedTransitionEditorRequest() },
             onSetShuffleLink: { direction, isLinked in
-                guard let songID = player.currentSong?.id else { return }
+                guard let songID = playing?.id else { return }
                 library.setShuffleLinked(songID: songID, direction: direction, isLinked: isLinked)
             },
             onShowEffectPicker: {
@@ -10516,7 +10522,7 @@ struct NowPlayingView: View {
             },
             onOpenAudioPanel: openAudioPanel,
             onShowEqualizerBypassNotice: { showEqualizerBypassNotice = true },
-            onShowPitchNotice: { showPitchNotice(currentPitchAvailability) },
+            onShowPitchNotice: { showSpeedPitchNotice(title: $0, message: $1) },
             onToggleShuffle: { player.shuffleEnabled.toggle() },
             onSelectShufflePreference: { playbackSettings.shufflePreference = $0 },
             onSelectRepeatBehavior: { behavior in
@@ -10534,31 +10540,32 @@ struct NowPlayingView: View {
             onContinueMedleySongInFull: { Task { await player.continueCurrentMedleySongInFull() } },
             onStartKaraoke: { showKaraoke = true },
             singAlongDock: singAlongDock,
-            onRemoveCueTrack: { cueRemovalTarget = librarySong },
+            onRemoveCueTrack: { cueRemovalTarget = playing.flatMap { library.song(id: $0.id) } },
             onDelete: {
-                guard let removalSong else { return }
-                deletionTarget = SongFileDeletionRequest(song: removalSong, library: library)
+                guard let playing else { return }
+                deletionTarget = SongFileDeletionRequest(song: library.song(id: playing.id) ?? playing, library: library)
             }
         )
-        .equatable()
+        // 要显示的变了才重建，开着的菜单停在原来滚到的位置(REQ-451)。
+        return StableMenuContent(snapshot) { _ in items }
     }
 
     /// 「更多」里和页面上那颗速度键共用:有声内容与音乐各记一档速度, 改的是正在播的这一类;
-    /// 有声按书记,每本书可以有自己的速度。
+    /// 有声按书记,每本书可以有自己的速度。音乐打开了「只用于这首歌」时改的是这首自己的(`speedPitch`)。
     private var currentPlaybackRateBinding: Binding<Float> {
         Binding(
             get: {
                 guard canChangeCurrentPlaybackRate else { return 1 }
                 return player.currentItemIsSpokenWord
                     ? player.currentSpokenWordRate
-                    : playbackSettings.playbackRate
+                    : player.speedPitch.playbackRate
             },
             set: {
                 guard canChangeCurrentPlaybackRate else { return }
                 if player.currentItemIsSpokenWord {
                     player.setSpokenWordRateForCurrentBook($0)
                 } else {
-                    playbackSettings.playbackRate = $0
+                    player.speedPitch.playbackRate = $0
                 }
             }
         )
@@ -10575,25 +10582,22 @@ struct NowPlayingView: View {
         )
     }
 
-    /// 「更多」里和速度键里那一项共用,改的是存下来的整体升降调(只作用在音乐上)。
+    /// 「更多」里和速度键里那一项共用,改的是存下来的升降调(只作用在音乐上):通用的,或者这首歌自己的。
     private var currentPitchBinding: Binding<Int> {
         Binding(
-            get: { playbackSettings.pitchSemitones },
-            set: { playbackSettings.pitchSemitones = $0 }
+            get: { player.speedPitch.pitchSemitones },
+            set: { player.speedPitch.pitchSemitones = $0 }
         )
     }
 
     /// 此刻真正听得到的升降调:用不了的时候照样存着,但不算开着。
     private var audiblePitchSemitones: Int {
-        currentPitchAvailability == .available ? playbackSettings.pitchSemitones : 0
+        currentPitchAvailability == .available ? player.speedPitch.pitchSemitones : 0
     }
 
-    private func showPitchNotice(_ availability: PlaybackPitchPolicy.Availability) {
-        guard let message = PlaybackPitchText.message(availability) else { return }
+    private func showSpeedPitchNotice(title: String, message: String) {
         controlNotice = NowPlayingControlNotice(
-            title: String(localized: "karaoke_key"),
-            message: message,
-            offersEffectsOutput: availability == .highFidelity
+            title: title, message: message, offersEffectsOutput: currentPitchAvailability == .highFidelity
         )
     }
 
@@ -10625,7 +10629,7 @@ struct NowPlayingView: View {
             isPlaying: player.isPlaying,
             isSurfaceVisible: isNowPlayingSurfaceExposed,
             isSceneActive: isVisualSceneActive,
-            allowsImageLoading: isPresentationSettled,
+            allowsImageLoading: isPresentationSettled && isVisualSceneActive,
             motion: surfaceMotion,
             mode: currentBackdropMode
         )
@@ -11257,7 +11261,7 @@ struct NowPlayingView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 // 歌名与下面的艺人都只占一行,放不下时慢慢滚动(#192)。
-                playerMarquee(player.currentSong?.title ?? "", font: titleFont.weight(.bold))
+                playerMarquee(player.nowPlayingItemText.title, font: titleFont.weight(.bold))
                     .foregroundStyle(appearance.primary)
                     .contentTransition(.opacity)
                     .pmAnimation(.trackChange, value: player.currentSong?.id)
@@ -11558,7 +11562,7 @@ struct NowPlayingView: View {
         let albumTitle = showsAlbumInSubtitle || usesSpokenWordTransport
             ? player.currentSong?.albumDisplayTitle ?? ""
             : ""
-        let metadata = [artistName, albumTitle].filter { !$0.isEmpty }.joined(separator: " · ")
+        let metadata = player.spokenWordNames?.itemSubtitle ?? [artistName, albumTitle].filter { !$0.isEmpty }.joined(separator: " · ")
         let label = Group {
             if scrolls {
                 playerMarquee(metadata, font: font)
@@ -11654,7 +11658,7 @@ struct NowPlayingView: View {
 
     @ViewBuilder private func minimalLyricsTools(size: CGFloat, includesPlay: Bool = false) -> some View {
         if includesPlay {
-            transportPlayButton(diameter: size).buttonStyle(.plain)
+            NowPlayingBarColumnPlayButton(appearance: appearance, size: size)
         }
         controlButton(.singAlong, style: .column(size))
         NowPlayingLazyMenu {
@@ -11856,7 +11860,7 @@ struct NowPlayingView: View {
         case .glass:
             compactLandscapeAirPlayButton
         case .column(let itemSize):
-            AirPlayButton(glyphFont: .system(size: itemSize * 0.4, weight: .semibold))
+            AirPlayButton(glyphFont: NowPlayingBarColumnIcon.glyphFont(size: itemSize))
                 .frame(width: itemSize * 0.62, height: itemSize * 0.62)
                 .frame(width: itemSize, height: itemSize)
         case .header:
@@ -12188,12 +12192,14 @@ struct NowPlayingView: View {
                     NowPlayingPitchMenuItem(
                         semitones: currentPitchBinding,
                         availability: pitchAvailability,
-                        onShowUnavailableNotice: { showPitchNotice(pitchAvailability) }
+                        onShowUnavailableNotice: { showSpeedPitchNotice(title: $0, message: $1) }
                     )
+                    SongSpeedPitchMenuItem(availability: pitchAvailability) { showSpeedPitchNotice(title: $0, message: $1) }
                 }
             }
         } label: {
             controlLabel(face, style: style)
+                .overlay { SongSpeedPitchKeyMark(player: player, style: style, appearance: appearance, accent: themedControlAccent) }
         }
         .frame(width: style.fixedFrame, height: style.fixedFrame)
         .disabled(player.currentSong == nil)
@@ -12202,12 +12208,9 @@ struct NowPlayingView: View {
     }
 
     private var playbackSpeedAccessibilityValue: String {
-        if player.isVarispeedEffective {
-            return "\(VarispeedPolicy.signedPercentLabel(forRate: playbackSettings.varispeedRate)), \(VarispeedText.semitoneDisplay(forRate: playbackSettings.varispeedRate))"
-        }
-        let speed = String(format: "%.2f×", Double(currentPlaybackRateBinding.wrappedValue))
-        guard audiblePitchSemitones != 0 else { return speed }
-        return "\(speed), \(PlaybackPitchText.menuTitle(audiblePitchSemitones))"
+        SongSpeedPitchText.spokenValue(
+            player, rate: currentPlaybackRateBinding.wrappedValue, audiblePitchSemitones: audiblePitchSemitones
+        )
     }
 
     @ViewBuilder
@@ -12421,7 +12424,7 @@ struct NowPlayingView: View {
         case .songRadio:
             return NowPlayingControlFace(
                 symbol: "dot.radiowaves.left.and.right",
-                label: String(localized: "start_song_radio"),
+                label: String(localized: isStartingSongRadio ? "song_radio_cancel" : "start_song_radio"),
                 isActive: isStartingSongRadio,
                 requiresSong: true
             )
@@ -12746,10 +12749,10 @@ struct NowPlayingView: View {
         }
     }
 
-    private func reloadLyricsFromSource() {
+    private func reloadLyricsFromSource(for song: Song? = nil) {
         guard !isReloadingLyricsFromSource,
-              let song = player.currentSong else { return }
-        if usesSpokenWordTransport {
+              let song = song ?? player.currentSong else { return }
+        if SpokenWordStore.shared.isSpokenWord(song) || PodcastPlaybackSong.isEpisode(song) {
             reloadServerTranscript(song: song, replacingUserTranscript: false)
             return
         }
@@ -12761,7 +12764,7 @@ struct NowPlayingView: View {
             return
         }
 
-        let currentDocument = lyrics.isEmpty ? nil : lyrics
+        let currentDocument = (player.currentSong?.id == song.id && !lyrics.isEmpty) ? lyrics : nil
         sourceLyricsReloadingSongID = song.id
         Task { @MainActor in
             let result = await LyricsLoader.refreshFromSource(
@@ -13330,8 +13333,8 @@ struct NowPlayingView: View {
     /// lyrics-only automatic scrape immediately here, which meant tapping the
     /// nominally manual action silently overwrote the cached lyrics and could
     /// choose a different provider result on every tap.
-    private func openScrapeForCurrentSong() {
-        guard let displayedSong = player.currentSong else { return }
+    private func openScrapeForCurrentSong(for song: Song? = nil) {
+        guard let displayedSong = song ?? player.currentSong else { return }
         guard !isScrapeActionUnavailable else { return }
 
         scraperSettings.performSingleSongScrapeAction(
@@ -13588,73 +13591,6 @@ struct MusicVideoSurface: View {
 }
 
 #if os(iOS)
-/// Uses the public scene-geometry API to make MV fullscreen behave like a video
-/// player on iPhone. The previous orientation is restored when the cover closes,
-/// so the rest of the app does not get stranded in landscape.
-@MainActor
-private enum MusicVideoOrientationController {
-    private static var restoreMask: UIInterfaceOrientationMask?
-
-    static func enterLandscape() {
-        // 宽内屏是 regular 宽度，不接受界面朝向请求，只在 compact 宽度下切换。
-        guard UIDevice.current.userInterfaceIdiom == .phone,
-              let scene = foregroundWindowScene,
-              scene.traitCollection.horizontalSizeClass == .compact else { return }
-
-        if restoreMask == nil {
-            restoreMask = mask(for: scene.interfaceOrientation)
-        }
-        // 设置里固定了竖屏、或者播放页按住了竖屏时，先放开横屏，否则这次请求会被系统拒掉。
-        PlayerOrientationControl.beginContentOrientation(landscape: true)
-        request([.landscapeLeft, .landscapeRight], in: scene)
-    }
-
-    static func enterPortrait() {
-        guard let scene = foregroundWindowScene else { return }
-        request(.portrait, in: scene)
-    }
-
-    static func restorePreviousOrientation() {
-        PlayerOrientationControl.endContentOrientation()
-        guard let restoreMask,
-              UIDevice.current.userInterfaceIdiom == .phone,
-              let scene = foregroundWindowScene,
-              scene.traitCollection.horizontalSizeClass == .compact else { return }
-        self.restoreMask = nil
-        request(restoreMask, in: scene)
-    }
-
-    private static var foregroundWindowScene: UIWindowScene? {
-        let applicationScenes = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .filter {
-                $0.activationState == .foregroundActive
-                    && $0.session.role == .windowApplication
-            }
-        // CarPlay and external-display scenes can be foreground-active at the
-        // same time as the phone. Only the main application scene may receive
-        // phone orientation requests; prefer its key window when available.
-        return applicationScenes.first { $0.keyWindow != nil }
-            ?? applicationScenes.first
-    }
-
-    private static func mask(for orientation: UIInterfaceOrientation) -> UIInterfaceOrientationMask {
-        switch orientation {
-        case .landscapeLeft: return .landscapeLeft
-        case .landscapeRight: return .landscapeRight
-        case .portraitUpsideDown: return .portraitUpsideDown
-        default: return .portrait
-        }
-    }
-
-    private static func request(_ orientations: UIInterfaceOrientationMask, in scene: UIWindowScene) {
-        // 系统拒绝请求时在后台队列回调:闭包不能沿用外面的主线程隔离,否则运行时的隔离检查当场崩溃。
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientations)) { @Sendable error in
-            plog("⚠️ MV orientation request failed: \(error.localizedDescription)")
-        }
-    }
-}
-
 private struct PlatformMusicVideoSurface: UIViewRepresentable {
     let player: AVPlayer
 
@@ -14358,6 +14294,7 @@ struct ProgressSlider: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.playerSurfaceIsAwake) private var surfaceIsAwake
     @Environment(ThemeService.self) private var theme
@@ -14621,23 +14558,30 @@ struct ProgressSlider: View {
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .updating($isPressing) { _, pressing, _ in pressing = true }
                     .onChanged { gesture in
-                        var session = scrubSession ?? ProgressScrubSession.starting(interactionID: interactionID, edgeSwipeZone: edgeSwipeZone,
-                            startGlobalX: gesture.startLocation.x, trackFrame: geo.frame(in: .global), value: displayValue, duration: safeTotal)
+                        let isRTL = layoutDirection == .rightToLeft
+                        let frame = geo.frame(in: .global)
+                        var session = scrubSession ?? ProgressScrubSession.starting(
+                            interactionID: interactionID, edgeSwipeZone: edgeSwipeZone,
+                            startGlobalX: gesture.startLocation.x, trackFrame: frame,
+                            value: displayValue, duration: safeTotal, isRightToLeft: isRTL
+                        )
                         session.update(
-                            horizontalTranslation: Double(gesture.translation.width),
+                            horizontalTranslation: NowPlayingInteractionPolicy.logicalHorizontalTranslation(Double(gesture.translation.width), isRightToLeft: isRTL),
                             verticalTranslation: Double(gesture.translation.height),
-                            location: Double(gesture.location.x - geo.frame(in: .global).minX),
+                            location: NowPlayingInteractionPolicy.localTrackPosition(globalX: Double(gesture.location.x), trackMinX: Double(frame.minX), trackMaxX: Double(frame.maxX), isRightToLeft: isRTL),
                             trackWidth: Double(width),
                             duration: safeTotal
                         )
                         scrubSession = session
                     }
                     .onEnded { gesture in
+                        let isRTL = layoutDirection == .rightToLeft
+                        let frame = geo.frame(in: .global)
                         let seekTime = scrubSession?.committedValue(
                             currentInteractionID: interactionID,
-                            horizontalTranslation: Double(gesture.translation.width),
+                            horizontalTranslation: NowPlayingInteractionPolicy.logicalHorizontalTranslation(Double(gesture.translation.width), isRightToLeft: isRTL),
                             verticalTranslation: Double(gesture.translation.height),
-                            location: Double(gesture.location.x - geo.frame(in: .global).minX),
+                            location: NowPlayingInteractionPolicy.localTrackPosition(globalX: Double(gesture.location.x), trackMinX: Double(frame.minX), trackMaxX: Double(frame.maxX), isRightToLeft: isRTL),
                             trackWidth: Double(width),
                             duration: safeTotal
                         )
@@ -14916,42 +14860,6 @@ private struct ProgressWaveShape: Shape {
 // MARK: - Volume Slider (thin, matching ProgressSlider style)
 
 #if os(iOS)
-/// 播放页音量条:默认是系统音量;打开「应用内音量」后改调 Primuse 自己的音量(#463),
-/// 在系统音量之上再压低。Apple Music 歌曲和投放时这一级管不到,仍是系统音量。
-struct PlayerOutputVolumeSlider: View {
-    @Environment(AudioPlayerService.self) private var player
-    var trackStyle: PlayerVolumeTrackStyle
-    var fillTint: Color?
-    var fillGradient: [Color]
-    /// 拖动中只改音量不落盘,松手存一次。
-    @State private var isEditing = false
-
-    var body: some View {
-        if player.showsApplicationVolume {
-            VolumeSlider(
-                value: Binding(
-                    get: { ApplicationVolumeCurve.position(forGain: player.audioEngine.userVolume) },
-                    set: {
-                        player.setPlaybackVolume(
-                            ApplicationVolumeCurve.gain(forPosition: $0),
-                            persist: !isEditing
-                        )
-                    }
-                ),
-                trackStyle: trackStyle,
-                fillTint: fillTint,
-                fillGradient: fillGradient,
-                onEditingChanged: { editing in
-                    isEditing = editing
-                    if !editing { player.audioEngine.persistVolume() }
-                }
-            )
-        } else {
-            SystemVolumeSlider(trackStyle: trackStyle, fillTint: fillTint, fillGradient: fillGradient)
-        }
-    }
-}
-
 /// 系统滑块负责音量与交互，轨道单独绘制，避免系统切换控件状态时替换轨道图片。
 struct SystemVolumeSlider: UIViewRepresentable {
     static let compactHeight: CGFloat = 24
@@ -15342,28 +15250,20 @@ final class SystemVolumeTrackView: UIView {
         guard let context = UIGraphicsGetCurrentContext() else { return }
         let width = abs(end.x - start.x)
         guard width > 0 else { return }
-        let (height, knob, effectiveOpacity) = trackAppearance
         let filledWidth = width * fraction
         let direction: CGFloat = end.x >= start.x ? 1 : -1
-        let scale = contentScaleFactor
+        // 各部分画多大、画在哪都由 `VolumeTrackGeometry` 给，这里不再取整。
+        let geometry = trackGeometry(start: start, isMirrored: direction < 0)
+        let heights = style.heightExtent(reduceMotion: reduceMotion)
+        let height = geometry.size(heights)
+        let effectiveOpacity = fillOpacity(at: geometry.progress)
         context.translateBy(x: start.x, y: start.y)
         context.scaleBy(x: direction, y: 1)
 
-        // SwiftUI 的 Shape 布局会对齐像素边界，细轨道也按相同规则避免半像素的淡边。
-        func alignedRect(_ rect: CGRect) -> CGRect {
-            func x(_ value: CGFloat) -> CGFloat {
-                (((start.x + direction * value) * scale).rounded() / scale - start.x) * direction
-            }
-            let minY = ((start.y + rect.minY) * scale).rounded() / scale - start.y
-            let maxY = ((start.y + rect.maxY) * scale).rounded() / scale - start.y
-            return CGRect(x: x(rect.minX), y: minY, width: x(rect.maxX) - x(rect.minX), height: maxY - minY)
-        }
-
-        func capsule(x: CGFloat, width: CGFloat, color: UIColor) {
-            guard width > 0 else { return }
+        func capsule(from lower: CGFloat, to upper: CGFloat, color: UIColor) {
+            guard upper > lower else { return }
             context.setFillColor(color.cgColor)
-            let rect = alignedRect(CGRect(x: x, y: -height / 2, width: width, height: height))
-            context.addPath(Capsule().path(in: rect).cgPath)
+            context.addPath(Capsule().path(in: geometry.bar(from: lower, to: upper, height: heights)).cgPath)
             context.fillPath()
         }
         var fillAlpha: CGFloat = 1
@@ -15385,7 +15285,7 @@ final class SystemVolumeTrackView: UIView {
             )
             resolvedTrack = track.withAlphaComponent(adjustedTrackAlpha)
         }
-        capsule(x: style.isWave ? filledWidth : 0, width: style.isWave ? width - filledWidth : width, color: resolvedTrack)
+        capsule(from: style.isWave ? filledWidth : 0, to: width, color: resolvedTrack)
 
         if style.glows {
             context.setShadow(offset: .zero, blur: 6, color: resolvedFill.withAlphaComponent(0.85 * effectiveOpacity).cgColor)
@@ -15402,7 +15302,7 @@ final class SystemVolumeTrackView: UIView {
             context.setLineJoin(.round)
             context.strokePath()
         } else {
-            capsule(x: 0, width: filledWidth, color: resolvedFill)
+            capsule(from: 0, to: filledWidth, color: resolvedFill)
         }
         // 渐变盖在上面那层单色(连同它的光晕)之上,光晕仍是播放头那头的颜色。
         if resolvedGradient.count >= 2, filledWidth > 0,
@@ -15416,16 +15316,16 @@ final class SystemVolumeTrackView: UIView {
                 context.setLineJoin(.round)
                 context.replacePathWithStrokedPath()
             } else {
-                context.addPath(Capsule().path(in: alignedRect(CGRect(x: 0, y: -height / 2, width: filledWidth, height: height))).cgPath)
+                context.addPath(Capsule().path(in: geometry.bar(from: 0, to: filledWidth, height: heights)).cgPath)
             }
             context.clip()
             context.drawLinearGradient(shading, start: CGPoint(x: 0, y: 0), end: CGPoint(x: filledWidth, y: 0),
                                        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             context.restoreGState()
         }
-        if let knob {
+        if let knobs = style.knobExtent(reduceMotion: reduceMotion) {
             context.setFillColor(resolvedFill.cgColor)
-            context.fillEllipse(in: alignedRect(CGRect(x: filledWidth - knob / 2, y: -knob / 2, width: knob, height: knob)))
+            context.fillEllipse(in: geometry.knob(at: filledWidth, diameter: knobs))
         }
     }
 }
@@ -15447,13 +15347,13 @@ struct VolumeSlider: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var isDragging = false
     @State private var localValue: Double?
     @State private var scrubSession: VolumeScrubSession?
     @GestureState private var isPressing = false
-    @Environment(\.layoutDirection) private var layoutDirection
     /// 开始拖、拖到一头各震一次(PRIM-45)。
     @State private var dragFeedbackToken = 0
     @State private var edgeFeedbackToken = 0
@@ -15573,7 +15473,7 @@ struct VolumeSlider: View {
         #endif
         .accessibilityElement()
         .accessibilityLabel(Text("volume"))
-        .accessibilityValue(Text(verbatim: "\(Int((displayValue * 100).rounded()))%"))
+        .accessibilityValue(Text(verbatim: "\(NowPlayingInteractionPolicy.clampedVolumePercent(displayValue))%"))
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: value = min(1, value + 0.0625)
@@ -16110,7 +16010,8 @@ struct NowPlayingMoreMenuSnapshot: Equatable {
 
     func shows(_ item: NowPlayingMenuItem) -> Bool { !hiddenMenuItems.contains(item) }
 
-    let songID: String?
+    /// 正在放的这首的事都在这一份里,别处不放 `Song`:它的标签、封面被后台换掉不算菜单变了。
+    let song: CurrentSong
     /// 正在播有声内容: 菜单收起音乐专属的项。
     let isSpokenWord: Bool
     /// 播客单集: 不在曲库里, 收起加歌单、改标签与歌词; 「歌曲信息」换成单集详情。
@@ -16136,14 +16037,10 @@ struct NowPlayingMoreMenuSnapshot: Equatable {
     let canReloadLyricsFromSource: Bool
     let isReloadingLyricsFromSource: Bool
     let isAppleMusicMode: Bool
-    let showsCueRemoval: Bool
-    let canDeleteSourceFile: Bool
     let appleMusicCatalogURL: URL?
     let offersTextPreferences: Bool
     let showsLyricsWeight: Bool
     let showsFullScreenAction: Bool
-    let albumID: String?
-    let artistID: String?
     let canOpenAlbum: Bool
     let canOpenArtist: Bool
     let canShare: Bool
@@ -16174,6 +16071,8 @@ struct NowPlayingMoreMenuSnapshot: Equatable {
     /// 高保真直通的图里没有均衡器。
     let equalizerBypassTitle: String?
     let playbackRate: Float
+    /// 正在放的这首用的是自己的速度与升降调,速度那一行要写明(REQ-495)。
+    let isSpeedOnlyForThisSong: Bool
     /// 播放速度旁的升降调(#332):存下的半音数与此刻能不能用。
     let pitchSemitones: Int
     let pitchAvailability: PlaybackPitchPolicy.Availability
@@ -16209,20 +16108,12 @@ struct NowPlayingMoreMenuSnapshot: Equatable {
     /// iPhone Duo 竖栏那一列放不下(或关掉了)时收进这里的按钮;「按钮放在侧边竖栏」那个快捷开关在哪一侧(不给时 nil)。
     let columnOverflow: NowPlayingBarColumnOverflow
     let barToolColumnSide: HorizontalEdge?
+    let isBarToolColumnOn: Bool
     let isCurrentLiked: Bool
     let isSavingLibrarySong: Bool
-    /// 曲库里的音乐才能标「不喜欢」(#193)。
-    let canDislike: Bool
-    let isCurrentDisliked: Bool
-    /// 能设播放时间段的当前歌曲(整首);有声内容、Apple Music、电台为 nil。
-    let playbackRangeSong: Song?
-    /// 「存下到下一首的过渡」那一对;没有下一首、不是音乐时为 nil(#519)。
-    let savedTransitionRequest: SavedTransitionEditorRequest?
     /// 播放时间段与「铃声与导出」在菜单设置里各有一个开关。
     let showsPlaybackRange: Bool
     let showsClipExport: Bool
-    /// 「随机时连播」(#335);有声内容、Apple Music、电台,或这首没有专辑曲序可依时为 nil。
-    let shuffleLink: ShuffleLinkMenuState?
     /// 下面几项在「播放页按钮 › 『更多』菜单」里可以关掉(#198)。
     let showsScrape: Bool
     let showsSongRadio: Bool
@@ -16308,29 +16199,23 @@ private struct NowPlayingSpokenWordTextPresentations: ViewModifier {
     private var transcriptReader: SpokenWordTranscriptReader {
         SpokenWordTranscriptReader(
             lines: transcriptReaderLines(),
-            title: player.currentSong?.title ?? "",
+            title: player.nowPlayingItemText.title,
             player: player,
             translatedTextByLineID: transcriptTranslations()
         )
     }
 }
 
-/// Keeps the existing SwiftUI `Menu` interaction and visual design, while using
-/// an equatable update boundary to stop unrelated parent updates from rebuilding
-/// the menu hierarchy and resetting its internal scroll position.
-struct NowPlayingMoreMenuItems: View, @MainActor Equatable {
+/// 「更多」里的各项，外面套着 `StableMenuContent`：`snapshot` 没变就不重建，开着的菜单不会弹回顶部。
+/// 所以这里不读 `@AppStorage` 和可观察对象，自己读状态的项各成一个视图；动作要用歌的资料时点下去再取。
+struct NowPlayingMoreMenuItems: View {
     let snapshot: NowPlayingMoreMenuSnapshot
     @Binding var barToolColumn: Bool
     @Binding var lyricsFontScale: Double
     @Binding var lyricsTranslationFontScale: Double
     @Binding var playbackRate: Float
     @Binding var pitchSemitones: Int
-    @AppStorage(ImmersiveLyricsMotionSettings.storageKey)
-    var lyricsMotionEnabled = ImmersiveLyricsMotionSettings.defaultValue
-    /// 歌词页换句时整份滚动还是层叠弹性,和设置 › 歌词里同一个键。
-    @AppStorage(PlayerAppearancePreferences.lyricsMotionKey)
-    var lyricsScrollMotionRawValue = PlayerLyricsMotion.defaultValue.rawValue
-    /// 同一个实例一直不变,不进相等比较;子菜单自己读它的状态。
+    /// 同一个实例一直不变;子菜单自己读它的状态。
     let equalizer: EqualizerService
 
     let onEnterFullScreen: () -> Void
@@ -16362,8 +16247,10 @@ struct NowPlayingMoreMenuItems: View, @MainActor Equatable {
     let onAddBookmark: () -> Void
     let onOpenUpNext: () -> Void
     let onToggleDislike: () -> Void
+    /// 正在放的这首(整首)此刻的资料。
+    let playbackRangeSong: () -> Song?
     let onEditPlaybackRange: (SongPlaybackRangeEditor.Purpose) -> Void
-    let onSaveTransition: (SavedTransitionEditorRequest) -> Void
+    let onSaveTransition: () -> Void
     let onSetShuffleLink: (ShuffleLinkDirection, Bool) -> Void
     let onShowEffectPicker: () -> Void
     let onAdjustLyricsTiming: () -> Void
@@ -16377,7 +16264,7 @@ struct NowPlayingMoreMenuItems: View, @MainActor Equatable {
     let onToggleRepeatChapter: () -> Void
     let onOpenAudioPanel: (NowPlayingAudioPanel) -> Void
     let onShowEqualizerBypassNotice: () -> Void
-    let onShowPitchNotice: () -> Void
+    let onShowPitchNotice: (_ title: String, _ message: String) -> Void
     let onToggleShuffle: () -> Void
     let onSelectShufflePreference: (ShufflePreference) -> Void
     let onSelectRepeatBehavior: (RepeatBehavior) -> Void
@@ -16387,10 +16274,6 @@ struct NowPlayingMoreMenuItems: View, @MainActor Equatable {
     let singAlongDock: SingAlongDockPresentation
     let onRemoveCueTrack: () -> Void
     let onDelete: () -> Void
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.snapshot == rhs.snapshot
-    }
 
     #if !os(iOS)
     /// 文字稿时间:这一集 / 这本书往前、往后挪(#320)。iPhone、iPad 上换成底部那块面板(#423)。
@@ -16455,7 +16338,7 @@ struct NowPlayingMoreMenuItems: View, @MainActor Equatable {
             snapshot.showsFullScreenAction,
             snapshot.immersiveShowsArtwork != nil,
             snapshot.canShare,
-            snapshot.canDeleteSourceFile && !snapshot.showsCueRemoval,
+            snapshot.song.canDeleteSourceFile && !snapshot.song.offersCueRemoval,
         ]
             .filter { $0 }
             .count
@@ -16622,7 +16505,7 @@ struct NowPlayingMoreMenuItems: View, @MainActor Equatable {
                     addToPlaylistButton(inQuickRow: true)
                 }
 
-                if snapshot.canDeleteSourceFile && !snapshot.showsCueRemoval {
+                if snapshot.song.canDeleteSourceFile && !snapshot.song.offersCueRemoval {
                     Button(role: .destructive, action: onDelete) {
                         Label(String(localized: "delete"), systemImage: "trash")
                     }
@@ -16630,12 +16513,12 @@ struct NowPlayingMoreMenuItems: View, @MainActor Equatable {
                 }
             }
 
-            if snapshot.showsCueRemoval {
+            if snapshot.song.offersCueRemoval {
                 Section {
                     Button(role: .destructive, action: onRemoveCueTrack) {
                         Label("cue_remove_track_from_device", systemImage: "minus.circle")
                     }
-                    if snapshot.canDeleteSourceFile {
+                    if snapshot.song.canDeleteSourceFile {
                         Button(role: .destructive, action: onDelete) {
                             Label("batch_delete_source_files", systemImage: "trash")
                         }
@@ -17386,17 +17269,16 @@ struct LyricsScrollView: View, @MainActor Equatable {
     private var lyricsColors = PlayerLyricsColors()
     @AppStorage(PlayerAppearancePreferences.blursInactiveLyricsKey)
     private var blursInactiveLyrics = PlayerAppearancePreferences.blursInactiveLyricsByDefault
-    @AppStorage(PlayerAppearancePreferences.tapLyricsToSeekKey)
-    private var tapLyricsToSeek = PlayerAppearancePreferences.tapLyricsToSeekByDefault
+    @AppStorage(PlayerAppearancePreferences.tapLyricsToSeekKey) private var tapLyricsToSeek = PlayerAppearancePreferences.tapLyricsToSeekByDefault
     @AppStorage(PlayerAppearancePreferences.showsLyricsBrowseTimelineKey)
     private var showsLyricsBrowseTimeline = PlayerAppearancePreferences.showsLyricsBrowseTimelineByDefault
-    @AppStorage(PlayerAppearancePreferences.showsLyricsSourceKey)
-    private var showsLyricsSource = PlayerAppearancePreferences.showsLyricsSourceByDefault
+    @AppStorage(PlayerAppearancePreferences.showsLyricsSourceKey) private var showsLyricsSource = PlayerAppearancePreferences.showsLyricsSourceByDefault
     @AppStorage(PlayerAppearancePreferences.showsLyricsInterludeKey)
     private var showsLyricsInterlude = PlayerAppearancePreferences.showsLyricsInterludeByDefault
     @AppStorage(PlayerAppearancePreferences.showsLyricsInterludeAlwaysKey)
     private var showsLyricsInterludeAlways = PlayerAppearancePreferences.showsLyricsInterludeAlwaysByDefault
     private var syllableEffects = LyricsSyllableEffectPreferences()
+    @AppStorage(LyricLineSpacing.preferenceKey) private var lineSpacingRawValue = LyricLineSpacing.defaultValue.rawValue
     @AppStorage(PlayerAppearancePreferences.lyricsMotionKey)
     private var lyricsMotionRawValue = PlayerLyricsMotion.defaultValue.rawValue
     /// 「层叠弹性」时每一格额外的纵向偏移:换句那一刻整份歌词瞬间滚到位、各格先补回这段滚动差
@@ -17459,14 +17341,15 @@ struct LyricsScrollView: View, @MainActor Equatable {
     private static let lyricsMinScale: Double = 0.7
     private static let lyricsMaxScale: Double = 1.8
 
-    /// 字号或字体(#332)变了,各行的高度跟着变,当前行要重新对准。
+    /// 字号、字体(#332)或行距变了,各行的高度和位置跟着变,当前行要重新对准。
     private struct LyricsTypography: Equatable {
         let fontScale: Double
         let typeface: LyricsTypeface
+        let rowSpacing: CGFloat
     }
 
     private var lyricsTypography: LyricsTypography {
-        LyricsTypography(fontScale: lyricsFontScale * canvasFontScale, typeface: lyricsTypeface)
+        LyricsTypography(fontScale: lyricsFontScale * canvasFontScale, typeface: lyricsTypeface, rowSpacing: lyricsRowSpacing)
     }
     /// Keep every row on one stable layout size. Current-line emphasis is a
     /// render-layer scale, so a takeover does not reflow the surrounding rows.
@@ -17812,7 +17695,7 @@ struct LyricsScrollView: View, @MainActor Equatable {
 
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
-                    LyricsRowStack(isLazy: usesLazyRows, spacing: Self.lyricsRowSpacing) {
+                    LyricsRowStack(isLazy: usesLazyRows, spacing: lyricsRowSpacing) {
                         // Give the first and last rows enough physical room to
                         // reach the same visual anchor as every middle row.
                         Spacer().frame(height: size.height * Self.lyricsVisualAnchor)
@@ -17955,7 +17838,7 @@ struct LyricsScrollView: View, @MainActor Equatable {
             let isDuet = isDuetLyrics
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
-                    LyricsRowStack(isLazy: usesLazyRows, spacing: Self.lyricsRowSpacing) {
+                    LyricsRowStack(isLazy: usesLazyRows, spacing: lyricsRowSpacing) {
                         Spacer().frame(height: size.height * Self.lyricsVisualAnchor)
 
                         lyricRowCells(pass: pass, isDuet: isDuet, textWidth: textWidth) { index in
@@ -18623,11 +18506,11 @@ struct LyricsScrollView: View, @MainActor Equatable {
         .frame(maxWidth: .infinity, alignment: alignment.frameAlignment)
         .frame(height: Self.interludeMarkerHeight)
         // 展开时自带一份行间距(这一格和上一句同在一个 spacing 0 的 VStack 里)。
-        .padding(spacingEdge, Self.lyricsRowSpacing)
+        .padding(spacingEdge, lyricsRowSpacing)
         .opacity(isActive || showsLyricsInterludeAlways ? 1 : 0)
         .frame(
             height: isActive || showsLyricsInterludeAlways
-                ? Self.interludeMarkerHeight + Self.lyricsRowSpacing
+                ? Self.interludeMarkerHeight + lyricsRowSpacing
                 : 0,
             alignment: .top
         )
@@ -18635,8 +18518,8 @@ struct LyricsScrollView: View, @MainActor Equatable {
     }
 
     private static let interludeMarkerHeight: CGFloat = 24
-    /// 歌词列表里行与行之间的距离(两种列表的 VStack spacing)。
-    private static let lyricsRowSpacing: CGFloat = 12
+    /// 歌词列表里行与行之间的距离(两种列表的 VStack spacing),标准是 12,按「歌词行距」收紧或放宽。
+    private var lyricsRowSpacing: CGFloat { CGFloat(LyricLineSpacing.resolved(rawValue: lineSpacingRawValue).distance(standard: 12)) }
 
     /// 普通歌词也只排屏幕附近的行，转屏时不必重新测量整首歌的换行。
     /// 层叠动效依赖相邻行的真实位置，短列表仍保留完整布局。
@@ -18667,7 +18550,7 @@ struct LyricsScrollView: View, @MainActor Equatable {
             scheme: colorScheme, contrast: colorSchemeContrast, reduceMotion: reduceMotion,
             transparency: reduceTransparency, blur: blursInactiveLyrics, seek: tapLyricsToSeek,
             interludes: showsLyricsInterlude, alwaysShowInterludes: showsLyricsInterludeAlways,
-            words: highlightsWords, glow: syllableEffects.glows, waves: syllableEffects.waves,
+            words: highlightsWords, glow: syllableEffects.glows, waves: syllableEffects.waves, waveFeel: syllableEffects.waveFeel, rowSpacing: lyricsRowSpacing,
             colorMode: lyricsColors.mode, custom: lyricsColors.customHex,
             gradientStart: lyricsColors.startHex, gradientEnd: lyricsColors.endHex,
             artwork: lyricsColors.mode == .artwork ? lyricsColors.artworkTint : nil
@@ -19147,7 +19030,7 @@ struct LyricsScrollView: View, @MainActor Equatable {
                 deactivationTime: dimmedByAmbient ? deactivationTime : nil,
                 holdsCompletedFillOnDeactivation: dimmedByAmbient && !isBackground,
                 glowsSungSyllables: syllableEffects.glows && !appearance.isLight,
-                wavesSyllables: syllableEffects.waves && !isSpokenWordTranscript
+                wavesSyllables: syllableEffects.waves && !isSpokenWordTranscript, waveFeel: syllableEffects.waveFeel
             )
         } else {
             lyricsTypeface.text(line.text, size: fontSize, weight: weight)
@@ -19815,160 +19698,6 @@ extension PlaybackProgressBar {
 extension PlaybackProgressBar where CenterAccessory == EmptyView {
     init(fillTint: Color? = nil, usesArtworkColors: Bool = true) {
         self.init(fillTint: fillTint, usesArtworkColors: usesArtworkColors) { EmptyView() }
-    }
-}
-
-// MARK: - 底部状态行
-
-/// 播放页最底下那一行:不止一个音乐源时写这首歌来自哪个源;声音没从手机扬声器出(耳机、蓝牙、
-/// 隔空播放、车载、投放到 DLNA 设备)时写设备名,开着睡眠定时时写还剩多久。
-/// 几项排成一组整体居中,中间用「·」隔开,不往两端分。
-/// 什么都没有就空着。落在 Home 指示条那一带,只是文字、不可点。自己读播放器状态,
-/// 倒计时每秒只重画这一行。
-struct NowPlayingStatusLine: View {
-    /// 有声内容的定时写在下面的「定时」块里,这里不重复;「播放页按钮」里也能关掉。
-    let showsSleepTimer: Bool
-    let showsOutput: Bool
-    let source: NowPlayingSourceLabel?
-    let tint: Color
-    @Environment(AudioPlayerService.self) private var player
-
-    #if DEBUG
-    /// 取证用:`PRIMUSE_DEBUG_SLEEP_MINUTES=<分钟>` 一出现就开一个睡眠定时。冒充输出设备见 `NowPlayingOutputDevice`。
-    private static let debugSleepMinutes = ProcessInfo.processInfo.environment["PRIMUSE_DEBUG_SLEEP_MINUTES"]
-        .flatMap(Int.init)
-    #endif
-
-    private struct Output: Equatable {
-        let symbol: String
-        let name: String
-    }
-
-    @AppStorage(NowPlayingControlLayout.musicStorageKey) private var storage = ""
-    @AppStorage(WordLyricsDiscoveryPreferences.showsActivityKey)
-    private var showsActivity = WordLyricsDiscoveryPreferences.showsActivityByDefault
-    @AppStorage(PlayerAppearancePreferences.airPlayShowsOutputDeviceKey)
-    private var airPlayShowsOutputDevice = PlayerAppearancePreferences.airPlayShowsOutputDeviceByDefault
-    @AppStorage(PlayerAppearancePreferences.airPlayBluetoothGlyphKey)
-    private var bluetoothGlyphRawValue = EQOutputDevice.BluetoothGlyphPreference.automatic.rawValue
-
-    var body: some View {
-        let layout = NowPlayingControlLayout.decode(storage)
-        let output = showsOutput ? self.output : nil
-        // 上方底栏的 AirPlay 键已换成当前设备图标时，状态行只保留设备名，避免上下叠两个重复图标。
-        let hidesDuplicateOutputSymbol = airPlayShowsOutputDevice
-            && layout.bar.contains(.airPlay)
-            && player.castingRenderer == nil
-            && output.map { $0.symbol != "airplayaudio" } == true
-        let showsSleep = showsSleepTimer && player.isSleepTimerActive
-        let activity = showsActivity ? PlayerActivityStore.shared.status(for: player.currentSong?.id) : nil
-        let items = layout.statusItems.filter { item in
-            guard SongRowPreferences.shared.showsPlayerStatusItem(item, in: layout) else { return false }
-            switch item {
-            case .source: return source != nil
-            case .output: return output != nil
-            case .sleepTimer: return showsSleep
-            case .activity: return activity != nil
-            }
-        }
-        PlayerStatusItemsRow(items: items) { item in
-            switch item {
-            case .source:
-                if let source {
-                    Label(source.name, systemImage: source.iconName)
-                        .labelStyle(.titleAndIcon)
-                }
-            case .output:
-                if let output {
-                    if hidesDuplicateOutputSymbol {
-                        Text(verbatim: output.name)
-                    } else {
-                        Label(output.name, systemImage: output.symbol)
-                            .labelStyle(.titleAndIcon)
-                    }
-                }
-            case .sleepTimer:
-                sleepLabel.fixedSize().layoutPriority(1)
-            case .activity:
-                if let activity {
-                    PlayerActivityStatusView(status: activity)
-                }
-            }
-        }
-        .foregroundStyle(tint)
-        .accessibilityElement(children: .combine)
-        .pmAnimation(.control, value: output)
-        .pmAnimation(.control, value: showsSleep)
-        .pmAnimation(.trackChange, value: source)
-        #if DEBUG
-        .task {
-            guard let minutes = Self.debugSleepMinutes, !player.isSleepTimerActive else { return }
-            player.scheduleSleep(minutes: minutes)
-        }
-        #endif
-    }
-
-    private var sleepLabel: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "moon.zzz.fill")
-                .imageScale(.small)
-                .accessibilityLabel(Text("sleep_timer_active"))
-            if let end = player.sleepTimerEndDate {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(verbatim: max(0, end.timeIntervalSince(context.date)).formattedDuration)
-                }
-            } else {
-                Text(verbatim: sleepModeText)
-            }
-        }
-    }
-
-    private var sleepModeText: String {
-        if player.sleepStopAfterChapter != nil {
-            return String(localized: "sleep_at_chapter_end")
-        }
-        if player.sleepStopAfterBook != nil {
-            return String(localized: "sleep_at_book_end")
-        }
-        return String(localized: "Stop After Current Song")
-    }
-
-    /// 投放时写投放的那台;否则是音频会话现在的出口,手机自己的扬声器不写。
-    private var output: Output? {
-        if let renderer = player.castingRenderer {
-            return Output(symbol: "hifispeaker", name: renderer.friendlyName)
-        }
-        guard let device = NowPlayingOutputDevice.current(player),
-              let symbol = device.playerSymbolName(
-                bluetoothPreference: PlayerAppearancePreferences.airPlayBluetoothGlyph(rawValue: bluetoothGlyphRawValue)
-              ) else { return nil }
-        let name = device.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return nil }
-        return Output(symbol: symbol, name: name)
-    }
-}
-
-/// 播放页上用的「声音此刻从哪台设备出来」:隔空播放键的图标与底部状态行都读这里。
-enum NowPlayingOutputDevice {
-    #if DEBUG
-    /// 取证用:模拟器没有耳机,`PRIMUSE_DEBUG_STATUS_OUTPUT=<设备名>` 冒充连着这台蓝牙设备,
-    /// 写成 `airplay:<设备名>` 冒充隔空播放到这台。
-    private static let debugDevice: EQOutputDevice? = {
-        guard let raw = ProcessInfo.processInfo.environment["PRIMUSE_DEBUG_STATUS_OUTPUT"], !raw.isEmpty else { return nil }
-        if raw.hasPrefix("airplay:") {
-            let name = String(raw.dropFirst("airplay:".count))
-            return EQOutputDevice(id: raw, name: name, kind: .airPlay)
-        }
-        return EQOutputDevice(id: raw, name: raw, kind: .bluetooth)
-    }()
-    #endif
-
-    @MainActor
-    static func current(_ player: AudioPlayerService) -> EQOutputDevice? {
-        #if DEBUG
-        if let debugDevice { return debugDevice }
-        #endif
-        return player.equalizerService.currentOutputDevice
     }
 }
 

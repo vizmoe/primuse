@@ -44,6 +44,7 @@
 "home_freeform_style_coverGrid" = "Сетка обложек";
 "home_freeform_style_heroBanner" = "Крупный баннер";
 "home_freeform_style_collageCard" = "Коллаж обложек";
+"home_freeform_style_artistCards" = "Карточки с портретом";
 "home_freeform_granularity_songs" = "Треки";
 "home_freeform_granularity_albums" = "Альбомы";
 "home_freeform_granularity_summaryCard" = "Сводная карточка";
@@ -141,6 +142,8 @@
 "home_freeform_granularity_label" = "Что показывать";
 "home_freeform_rows_label" = "Число строк";
 "home_freeform_columns_label" = "Число столбцов";
+"home_freeform_columns_phone_label" = "Столбцы (iPhone вертикально)";
+"home_freeform_columns_phone_note" = "Сколько элементов помещается в ряд на iPhone в вертикальной ориентации. На более широких экранах (iPhone горизонтально, раскрытый iPhone Duo, iPad, Mac) их больше — сколько позволяет ширина; чем больше число, тем мельче элементы.";
 "home_freeform_cover_large" = "Крупные обложки";
 "home_freeform_cover_small" = "Компактные обложки";
 "home_freeform_sort_label" = "Сортировка";

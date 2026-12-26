@@ -552,31 +552,47 @@ final class ImmersiveTheaterBackdrop: @unchecked Sendable {
     }
 }
 
-/// 最近几张背景：换镜头时先看有没有画好的，没有就在后台画；同一张同时只画一次。
+/// 最近几张背景：换镜头时先看有没有画好的，没有就在后台画；同一张同时只画一次；退后台或内存告警时释放。
 @MainActor
 enum ImmersiveTheaterBackdropCache {
     private static var entries: [ImmersiveTheaterBackdrop] = []
     private static var inFlight: [String: Task<ImmersiveTheaterBackdrop?, Never>] = [:]
+    private static var generation: UInt64 = 0
     static let capacity = 4
+
+    static var cachedCount: Int { entries.count }
 
     static func cached(_ spec: ImmersiveTheaterBackdropSpec) -> ImmersiveTheaterBackdrop? {
         let key = spec.key
         return entries.first { $0.key == key }
     }
 
+    /// 正在画的让它画完，交给等着它的舞台（见 `paint`），只是不再留在这里。
+    static func purge() {
+        generation &+= 1
+        inFlight.removeAll()
+        entries.removeAll()
+    }
+
     static func paint(_ spec: ImmersiveTheaterBackdropSpec) async -> ImmersiveTheaterBackdrop? {
+        ImmersiveWatercolorCaches.installObserversIfNeeded()
         if let hit = cached(spec) { return hit }
         let key = spec.key
+        let gen = generation
         let task: Task<ImmersiveTheaterBackdrop?, Never>
         if let running = inFlight[key] {
             task = running
         } else {
             task = Task.detached(priority: .utility) {
-                ImmersiveTheaterBackdropPainter.paint(spec)
+                autoreleasepool {
+                    ImmersiveTheaterBackdropPainter.paint(spec)
+                }
             }
             inFlight[key] = task
         }
         let value = await task.value
+        // 画的途中清过缓存（退到后台、内存警告）：不留下，但要给出去，不然这一镜一直没有背景。
+        guard gen == generation else { return value }
         inFlight[key] = nil
         if let hit = cached(spec) { return hit }
         if let value {

@@ -19,10 +19,15 @@ struct HomeInterfaceEditor: View {
     @AppStorage(HomeCoverSize.legacyStorageKey) private var legacyCoverSize: HomeCoverSize = .large
     @AppStorage(HomeHeroStyle.storageKey) private var heroStyle: HomeHeroStyle = .carousel
     @AppStorage(HomeFreeformWorkspace.storageKey) private var freeformRawValue = ""
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.pmHeightClass) private var heightClass
+    @Environment(\.pmIsPhoneIdiom) private var isPhoneIdiom
+    @Environment(\.pmWindowCanvasSize) private var windowCanvasSize
+    /// 自由排版编辑页滚动区的尺寸,和首页量的是同一块地方。
+    @State private var editorCanvasSize: CGSize = .zero
     @State private var showsCustomizeSheet = false
     @State private var arrangeRequest: HomeArrangeSheetRequest?
-    @State private var showsAddBlockSheet = false
-    @State private var editingBlock: HomeFreeformBlock?
+    @State private var blockRequest: HomeBlockSheetRequest?
     @State private var spokenWordBooks = SpokenWordBooksModel()
 
     private var freeformWorkspace: HomeFreeformWorkspace {
@@ -31,7 +36,9 @@ struct HomeInterfaceEditor: View {
 
     var body: some View {
         let workspace = freeformWorkspace
-        Group {
+        // 顶栏和几张面板挂在这一层外面，换方案时只换里面的页面。不用 Group：它的修饰符是分给里面每一种页面的，
+        // 换一次页面，顶栏上那颗菜单、正开着的面板都可能跟着重建。
+        ZStack {
             if let activeScheme = workspace.activeFreeformScheme {
                 freeformEditorBody(scheme: activeScheme)
             } else if let homeModel {
@@ -80,19 +87,27 @@ struct HomeInterfaceEditor: View {
                 HomeClassicArrangeSheet(focusedID: request.focusedID)
             }
         }
-        .sheet(isPresented: $showsAddBlockSheet) {
-            HomeFreeformBlockEditorSheet(initialBlock: nil) { newBlock in
-                mutateActiveScheme { $0.addBlock(newBlock) }
-            }
-        }
-        .sheet(item: $editingBlock) { block in
-            HomeFreeformBlockEditorSheet(initialBlock: block) { updated in
-                mutateActiveScheme { $0.replaceBlock(updated) }
+        .sheet(item: $blockRequest) { request in
+            HomeFreeformBlockEditorSheet(initialBlock: request.block) { saved in
+                mutateScheme(request.schemeID) { $0.replaceBlock(saved) }
             }
         }
     }
 
+    /// 自由排版的预览按首页同一套判断取尺寸档位、排法与网格列数,才和真首页一个样。
+    private var canvasTraits: HomeCanvasTraits {
+        let canvas = windowCanvasSize ?? editorCanvasSize
+        return HomeCanvasTraits(
+            isPhone: isPhoneIdiom,
+            isRegularWidth: sizeClass == .regular,
+            isCompactHeight: heightClass.isCompact,
+            width: Double(canvas.width),
+            height: Double(canvas.height)
+        )
+    }
+
     private func freeformEditorBody(scheme: HomeFreeformScheme) -> some View {
+        let canvas = canvasTraits
         let context = homeModel.map { HomeFreeformSnapshotContext(iosSnapshot: $0.snapshot) }
             ?? HomeFreeformSnapshotContext()
         return ScrollView {
@@ -102,17 +117,22 @@ struct HomeInterfaceEditor: View {
                     snapshot: context,
                     books: books,
                     editorMode: true,
+                    usesWideMetrics: canvas.usesPadMetrics,
+                    isCompactHeight: canvas.isCompactHeight,
+                    allowsWideArrangement: canvas.isWide,
+                    gridCanvas: canvas.grid,
                     cardSurface: Color(uiColor: .secondarySystemBackground),
                     onOpenSlice: { _ in },
-                    onUpdateScheme: { updated in
-                        mutateActiveScheme { $0 = updated }
+                    onUpdateScheme: { mutation in
+                        mutateScheme(scheme.id, mutation)
                     },
-                    onRequestAddBlock: { showsAddBlockSheet = true },
-                    onRequestEditBlock: { editingBlock = $0 }
+                    onRequestAddBlock: { blockRequest = HomeBlockSheetRequest(schemeID: scheme.id, block: nil) },
+                    onRequestEditBlock: { blockRequest = HomeBlockSheetRequest(schemeID: scheme.id, block: $0) }
                 )
                 .padding(.vertical, 12)
             }
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { editorCanvasSize = $0 }
         .spokenWordBooksRefresh(model: spokenWordBooks)
     }
 
@@ -129,10 +149,10 @@ struct HomeInterfaceEditor: View {
         FavoriteCollectionStore.shared.restoreDefaultEntries(library: library)
     }
 
-    private func mutateActiveScheme(_ mutation: (inout HomeFreeformScheme) -> Void) {
-        var next = HomeFreeformWorkspace.decode(freeformRawValue)
-        next.updateActiveScheme(mutation)
-        freeformRawValue = next.encoded()
+    /// 按编号找到那一套方案再改，不认「现在用着的那一套」（见 `HomeFreeformWorkspace.editing`）。
+    private func mutateScheme(_ id: String, _ mutation: (inout HomeFreeformScheme) -> Void) {
+        guard let next = HomeFreeformWorkspace.editing(freeformRawValue, schemeID: id, mutation) else { return }
+        freeformRawValue = next
     }
 }
 

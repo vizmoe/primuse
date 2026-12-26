@@ -44,8 +44,13 @@ extension MetadataBackfillService {
         let catalog: LibraryCatalog
         /// 还在路上、目录镜像还没落下的按 id 改动:刚发布完上一批就紧接着选下一批时,时长等字段按最新一版算。
         let pending: [String: LibrarySongOverlay.Lookup]
+        /// 「不放进资料库」的标签,只拿来问还在路上的那几首。目录里的按类别就能去掉(`LibraryCatalog.everythingListed`),
+        /// 选一批要走大半个曲库,不逐行拿路径去比标签。
+        var hiddenFolders: SpokenWordFolderRules?
         /// 这台设备移除了的行目录里可能还在(别的设备的快照带来的),选批时跳过。
         let admits: @Sendable (Song) -> Bool
+        /// 只看还有事的那几行(要读的都在里面);nil 时整段走。
+        var plan: LibraryInspectionPlan? = nil
     }
 
     /// 目录答得了时给目录选批输入。
@@ -58,7 +63,7 @@ extension MetadataBackfillService {
             backfillableSourceIDs().map { ($0, library.sourceIdentityResolver?($0)) }.compactMap { id, prefix in prefix.map { (id, $0) } },
             uniquingKeysWith: { first, _ in first }
         )
-        return CatalogBatchSelection(catalog: catalog, pending: pending) { song in
+        return CatalogBatchSelection(catalog: catalog, pending: pending, hiddenFolders: library.shownExclusions) { song in
             exclusions.isEmpty || LibrarySongAdmissionPolicy.verdict(
                 for: song, prefix: prefixes[song.sourceID], tombstones: [], deviceExclusions: exclusions
             ) != .blockedByDeviceExclusion
@@ -88,13 +93,9 @@ extension MetadataBackfillService {
         guard let store = input.maintenance else { throw LibraryCatalogReaderError.unavailable }
         let catalog = selection.catalog
         // 单源补读直接按源索引遍历。尚未落库的更新可能把歌曲移入或移出该源，须按原行序叠加后再筛选。
-        let scope: LibrarySongScope
-        if let sourceID = input.scopedSourceID, selection.pending.isEmpty {
-            scope = .source(sourceID)
-        } else {
-            scope = .everything
-        }
-        let total = try catalog.songCount(scope)
+        let scopedSourceID = selection.pending.isEmpty ? input.scopedSourceID : nil
+        let scope = try catalog.everythingListed(sourceID: scopedSourceID)
+        let total = try catalog.listedSongCount(sourceID: scopedSourceID)
         let pendingBaseOffset = 1_000_000_000
         let renamedTargets = CatalogSongStreamSnapshot.renamedTargets(from: selection.pending)
         var restarts = !cursor.usesCatalog
@@ -125,7 +126,9 @@ extension MetadataBackfillService {
             let resumed = cursor.offset > 0
             var seenPending = Set<String>()
             if cursor.offset < pendingBaseOffset {
-                try catalog.forEachSongMaintenance(scope, afterRowid: Int32(clamping: cursor.offset)) { rowid, song, stored in
+                try catalog.forEachSongMaintenance(
+                    scope, afterRowid: Int32(clamping: cursor.offset), plan: selection.plan
+                ) { rowid, song, stored in
                     visited += 1
                     if visited % 512 == 0, Task.isCancelled {
                         cancelled = true
@@ -144,6 +147,7 @@ extension MetadataBackfillService {
                         currentSong = moved
                     case .present(let updated)?:
                         seenPending.insert(song.id)
+                        guard selection.hiddenFolders?.excludes(updated) != true else { return true }
                         currentSong = updated
                     case .renamed?:
                         seenPending.insert(song.id)
@@ -174,18 +178,14 @@ extension MetadataBackfillService {
                 for start in stride(from: startIndex, to: sortedPendingIDs.count, by: LibraryScale.importBatchSize) {
                     if Task.isCancelled { return picked }
                     let end = min(start + LibraryScale.importBatchSize, sortedPendingIDs.count)
-                    // 续选时本轮只看到了游标之后的行。按页核对行号，避免把前一批已经读过的更新又当作新歌。
-                    if resumed {
-                        let ids = sortedPendingIDs[start..<end]
-                        let rows = try catalog.rowids(forIDs: Array(ids))
-                        for (id, row) in zip(ids, rows) where row != nil { seenPending.insert(id) }
-                    }
+                    // 续选时本轮只看到了游标之后的行。按页核对在不在范围里，避免把前一批已经读过的更新又当作新歌。
+                    if resumed { seenPending.formUnion(try catalog.songIDs(sortedPendingIDs[start..<end], inScope: scope)) }
                     for idx in start..<end {
                         let id = sortedPendingIDs[idx]
                         cursor.offset = pendingBaseOffset + idx + 1
                         cursor.previousSongID = id
                         guard !seenPending.contains(id),
-                              case .present(let added)? = selection.pending[id],
+                              case .present(let added)? = selection.pending[id], selection.hiddenFolders?.excludes(added) != true,
                               input.admits(added), selection.admits(added),
                               let priority = selectionPriority(added, input: input, row: store.row(id))
                         else { continue }
@@ -224,9 +224,12 @@ extension MetadataBackfillService {
     private func selectBatchOffMain(limit: Int, allowedSourceIDs: Set<String>?) async -> [Song]? {
         let input = makeBatchSelectionInput(limit: limit, allowedSourceIDs: allowedSourceIDs)
         let (cursor, catalog) = (batchSelectionCursor, catalogBatchSelection())
+        let wanted: Set<String> = input.scopedSourceID.map { [$0] } ?? input.sourceIDs
+        let rows = catalog.map { unfinishedRows(ofSources: wanted, in: $0.catalog, pending: $0.pending) }
         let walk = Task.detached(priority: .utility) {
-            var next = cursor
-            let selection = Self.selectBatch(input, cursor: &next, catalog: catalog)
+            var (next, source) = (cursor, catalog)
+            source?.plan = rows?.plan()
+            let selection = Self.selectBatch(input, cursor: &next, catalog: source)
             return (selection, next)
         }
         let result = await withTaskCancellationHandler { await walk.value } onCancel: { walk.cancel() }
@@ -241,6 +244,8 @@ extension MetadataBackfillService {
     struct CatalogRemainingCountsSource: Sendable {
         let catalog: LibraryCatalog
         let pending: [String: LibrarySongOverlay.Lookup]
+        /// 同 `CatalogBatchSelection.hiddenFolders`。
+        var hiddenFolders: SpokenWordFolderRules?
         let admits: @Sendable (Song) -> Bool
     }
 
@@ -255,57 +260,10 @@ extension MetadataBackfillService {
             backfillableSourceIDs().map { ($0, library.sourceIdentityResolver?($0)) }.compactMap { id, prefix in prefix.map { (id, $0) } },
             uniquingKeysWith: { first, _ in first }
         )
-        return CatalogRemainingCountsSource(catalog: catalog, pending: pending) { song in
+        return CatalogRemainingCountsSource(catalog: catalog, pending: pending, hiddenFolders: library.shownExclusions) { song in
             exclusions.isEmpty || LibrarySongAdmissionPolicy.verdict(
                 for: song, prefix: prefixes[song.sourceID], tombstones: [], deviceExclusions: exclusions
             ) != .blockedByDeviceExclusion
-        }
-    }
-
-    nonisolated static func streamRemainingCounts(
-        from source: CatalogRemainingCountsSource,
-        sourceIDs: Set<String>,
-        maintenance: MetadataBackfillMaintenanceStore,
-        visit: (Song, LibraryCatalogMaintenanceRow) -> Bool
-    ) throws {
-        // 没有跨源在途改动且只问一个源(状态页)时按源查;否则整库按库内顺序。
-        let scope: LibrarySongScope = sourceIDs.count == 1 && source.pending.isEmpty
-            ? .source(sourceIDs.first!)
-            : .everything
-        let renamedTargets = CatalogSongStreamSnapshot.renamedTargets(from: source.pending)
-        var seenPending = Set<String>()
-        var stopped = false
-        let walk = maintenance.beginWalk() // 叠账按遍历登记(见 `MetadataBackfillMaintenanceStore.Walk`)
-        defer { maintenance.endWalk(walk) }
-        try source.catalog.forEachSongMaintenance(scope) { _, song, row in
-            let current: Song
-            switch source.pending[song.id] {
-            case .deleted?:
-                seenPending.insert(song.id)
-                guard let newID = renamedTargets[song.id] else { return true }
-                seenPending.insert(newID)
-                var moved = song
-                moved.id = newID
-                current = moved
-            case .present(let updated)?:
-                seenPending.insert(song.id)
-                current = updated
-            case .renamed?:
-                seenPending.insert(song.id)
-                current = song
-            case .unknown?, nil:
-                current = song
-            }
-            guard sourceIDs.contains(current.sourceID), source.admits(current) else { return true }
-            let keepGoing = visit(current, maintenance.overlaid(row, for: current.id, in: walk))
-            if !keepGoing { stopped = true }
-            return keepGoing
-        }
-        guard !stopped, !source.pending.isEmpty else { return }
-        for id in source.pending.keys.sorted() where !seenPending.contains(id) {
-            guard case .present(let added)? = source.pending[id],
-                  sourceIDs.contains(added.sourceID), source.admits(added) else { continue }
-            if !visit(added, maintenance.row(id)) { return }
         }
     }
 
@@ -482,11 +440,12 @@ extension MetadataBackfillService {
         guard let stream = makeCatalogSongStream(extraSourceIDs: [sourceID]) else { return nil }
         let reasons = makeRowWorkReasons()
         let store = maintenance
+        let rows = unfinishedRows(ofSources: [sourceID], in: stream.catalog, pending: stream.pending)
         return await Task.detached(priority: .utility) { () -> (ids: Set<String>, allParked: Bool)? in
             var ids = Set<String>()
             var allParked = true
             do {
-                try stream.forEachSongWithMaintenance(scope: .source(sourceID), store: store) { current, row in
+                try stream.forEachSongWithMaintenance(scope: .source(sourceID), store: store, plan: rows.plan()) { current, row in
                     guard !row.flags.contains(.failed), !row.flags.contains(.sourceIssue),
                           !reasons(current, row).isEmpty else { return true }
                     ids.insert(current.id)

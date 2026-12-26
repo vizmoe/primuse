@@ -3,17 +3,26 @@ import Observation
 import PrimuseKit
 
 @MainActor @Observable
-private final class ReplayGainAnalysisPresentation {
+final class ReplayGainAnalysisPresentation {
     private var songKey: String?
     private var status: PrimuseKit.ReplayGainAnalysisStatus = .unavailable
 
+    init() {}
+}
+
+extension ReplayGainAnalysisPresentation {
     struct Identity: Equatable {
         let songKey: String?
         let needsAnalysis: Bool
+        let isSceneActive: Bool
     }
 
-    static func identity(song: Song?, info: ReplayGainPlaybackInfo) -> Identity {
-        Identity(songKey: song.map { ReplayGainAnalysisCache.key(for: $0) }, needsAnalysis: info.showsBadge && !info.isActive)
+    static func identity(song: Song?, info: ReplayGainPlaybackInfo, isSceneActive: Bool) -> Identity {
+        Identity(
+            songKey: song.map { ReplayGainAnalysisCache.key(for: $0) },
+            needsAnalysis: info.showsBadge && !info.isActive,
+            isSceneActive: isSceneActive
+        )
     }
 
     func state(song: Song?, info: ReplayGainPlaybackInfo) -> ReplayGainDisplayState {
@@ -21,18 +30,32 @@ private final class ReplayGainAnalysisPresentation {
         return info.displayState(analysis: songKey == key ? status : .unavailable)
     }
 
-    func observe(song: Song?, info: ReplayGainPlaybackInfo) async {
+    /// 监听单曲分析状态：按服务的状态变更事件唤醒，不再按 1 秒定时轮询；不支持分析或进入后台即停止。
+    func observe(
+        song: Song?,
+        info: ReplayGainPlaybackInfo,
+        isSceneActive: Bool,
+        statusProvider: @Sendable (Song) async -> (status: PrimuseKit.ReplayGainAnalysisStatus, revision: UInt64) = {
+            await ReplayGainAnalysisService.shared.statusSnapshot(for: $0)
+        },
+        waitForChange: @Sendable (UInt64) async -> UInt64 = {
+            await ReplayGainAnalysisService.shared.waitForStateChange(after: $0)
+        },
+        supportsAnalysis: @MainActor (Song) -> Bool = { ReplayGainAnalysisService.supports($0) }
+    ) async {
         guard !Task.isCancelled else { return }
         songKey = song.map { ReplayGainAnalysisCache.key(for: $0) }
         status = .unavailable
-        guard info.showsBadge, !info.isActive, let song else { return }
-        while !Task.isCancelled {
-            let value = await ReplayGainAnalysisService.shared.status(for: song)
+        guard isSceneActive, info.showsBadge, !info.isActive, let song else { return }
+        let supported = supportsAnalysis(song)
+        while await AppBackgroundFlag.flag.waitUntilCleared() {
+            let snapshot = await statusProvider(song)
             guard !Task.isCancelled else { return }
-            status = value
-            if value == .cached { return }
-            do { try await Task.sleep(for: .seconds(1)) }
-            catch { return }
+            if status != snapshot.status { status = snapshot.status }
+            if snapshot.status == .cached { return }
+            if snapshot.status == .unavailable && !supported { return }
+            let nextRevision = await waitForChange(snapshot.revision)
+            guard !Task.isCancelled, nextRevision != snapshot.revision else { return }
         }
     }
 }
@@ -41,6 +64,7 @@ struct ReplayGainBadge: View {
     let info: ReplayGainPlaybackInfo
     let song: Song?
     let tint: Color
+    @Environment(\.isRenderingSceneActive) private var isRenderingSceneActive
     @State private var analysis = ReplayGainAnalysisPresentation()
 
     var body: some View {
@@ -66,8 +90,8 @@ struct ReplayGainBadge: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("replay_gain"))
         .accessibilityValue(Text(LocalizedStringKey(state.localizationKey)))
-        .task(id: ReplayGainAnalysisPresentation.identity(song: song, info: info)) {
-            await analysis.observe(song: song, info: info)
+        .task(id: ReplayGainAnalysisPresentation.identity(song: song, info: info, isSceneActive: isRenderingSceneActive)) {
+            await analysis.observe(song: song, info: info, isSceneActive: isRenderingSceneActive)
         }
     }
 
@@ -100,6 +124,7 @@ struct ReplayGainInfoView: View {
     let info: ReplayGainPlaybackInfo
     let song: Song?
 
+    @Environment(\.isRenderingSceneActive) private var isRenderingSceneActive
     @State private var analysis = ReplayGainAnalysisPresentation()
 
     var body: some View {
@@ -129,8 +154,8 @@ struct ReplayGainInfoView: View {
         .font(.subheadline)
         .lineLimit(nil)
         .fixedSize(horizontal: false, vertical: true)
-        .task(id: ReplayGainAnalysisPresentation.identity(song: song, info: info)) {
-            await analysis.observe(song: song, info: info)
+        .task(id: ReplayGainAnalysisPresentation.identity(song: song, info: info, isSceneActive: isRenderingSceneActive)) {
+            await analysis.observe(song: song, info: info, isSceneActive: isRenderingSceneActive)
         }
     }
 

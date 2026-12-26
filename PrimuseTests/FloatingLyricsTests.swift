@@ -714,10 +714,10 @@ final class MiniPlayerLyricsRenderingTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(maxRedY, refMaxY - 1, "iso=\(isolated) glow=\(glow) clipped active descender")
             }
 
-            // 扫到 "you" 中途时，已经扫过的 y 下沉笔画也必须完整上色。
+            // 扫到 "you" 中途时，已经扫过的 y 下沉笔画也必须完整上色。一秒长的字匀速扫，到 0.85 秒时左边三分之一都扫过了。
             let midView = KaraokeLineView(
                 line: midLine, isDuet: false, fontSize: 32, weight: .bold,
-                activeColor: .red, inactiveColor: .blue, timeAt: { _ in 0.45 }, fixedTime: 0.45,
+                activeColor: .red, inactiveColor: .blue, timeAt: { _ in 0.85 }, fixedTime: 0.85,
                 isPlaybackActive: false, isAnimationEnabled: true, animatesSyllableBounce: false,
                 isolatesAnimatedProgressFromLayout: isolated, glowsSungSyllables: false
             ).environment(\.lyricsTypeface, typeface).padding(20).frame(width: 180, height: 120, alignment: .topLeading)
@@ -736,9 +736,9 @@ final class MiniPlayerLyricsRenderingTests: XCTestCase {
             }
             XCTAssertEqual(leftBlue, 0, "iso=\(isolated) exposed inactive descender on swept y")
             // 正在唱的字两层一起略微上浮(非隔离模式),整个字形比没唱时高一两个像素:亮色那层要盖到这一帧里字形的最底下,
-            // 字形本身也要到得了没唱时下沉笔画的位置(容上浮的 2 点)。
+            // 字形本身也要到得了没唱时下沉笔画的位置(容上浮的 3 点;下沉笔画有 7 点左右,被裁掉时差得更多)。
             XCTAssertGreaterThanOrEqual(midMaxRedY, midGlyphMaxY - 1, "iso=\(isolated) clipped swept y descender")
-            XCTAssertGreaterThanOrEqual(midGlyphMaxY, midRefMaxY - 4, "iso=\(isolated) swept y lost its descender")
+            XCTAssertGreaterThanOrEqual(midGlyphMaxY, midRefMaxY - 6, "iso=\(isolated) swept y lost its descender")
         }
 
         // 换行且第二行未唱时，第一行下沉出血不能串染到第二行顶部。
