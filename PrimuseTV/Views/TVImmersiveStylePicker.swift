@@ -41,13 +41,13 @@ struct TVFullscreenEffectPicker: View {
     /// 有歌在放时预览里放这首，没有（或在听电台）才用演示内容。
     private var previewSong: ImmersivePreviewSong? {
         let np = store.nowPlaying
-        let title = np.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = store.nowPlayingItemText.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard store.hasNowPlaying, !store.isLiveRadio, !title.isEmpty else { return nil }
         return ImmersivePreviewSong(
             id: np.songID,
             title: title,
-            artist: np.artist,
-            album: np.album,
+            artist: store.nowPlayingItemText.subtitle,
+            album: store.publishedNames == nil ? np.album : store.nowPlayingItemText.detail,
             format: TVPlaybackAudioInfo(playing: np, store: store).stageText(showSpecs: showsFullSpecs),
             artwork: { side in AnyView(TVEffectPreviewArtwork(nowPlaying: np, side: side)) }
         )
@@ -194,6 +194,7 @@ private struct TVImmersiveStylePickerContent: View {
         TVImmersiveStyleChip.visible(
             previewed: preview.previewed,
             focused: focusedEffect,
+            focusedChip: focusedChip,
             rotation: rotationMode,
             screenIdle: screenIdleMode
         )
@@ -609,7 +610,15 @@ private struct TVImmersiveStylePickerContent: View {
             .defaultFocus($focusedEffect, preview.previewed, priority: .userInitiated)
             // 设置栏在屏幕最上面，中间隔着不可选的预览窗，系统按位置找不到它(真机上按上不动):按上直接交给设置栏。
             .onMoveCommand { direction in
-                guard direction == .up, focusedEffect != nil else { return }
+                guard direction == .up, let effect = focusedEffect else { return }
+                if effect == .kineticLyrics, preview.previewed != .kineticLyrics {
+                    let duration = reduceMotion
+                        ? TVImmersiveStylePreviewSchedule.reducedTransitionDuration
+                        : TVImmersiveStylePreviewSchedule.transitionDuration
+                    withAnimation(.easeInOut(duration: duration)) {
+                        preview.commit(.kineticLyrics, at: ProcessInfo.processInfo.systemUptime)
+                    }
+                }
                 focusedChip = visibleChips.first
             }
             .onAppear {
@@ -700,12 +709,13 @@ enum TVImmersiveStyleChip: String, CaseIterable, Identifiable, Sendable {
     static func visible(
         previewed: FullscreenPlayerEffect,
         focused: FullscreenPlayerEffect?,
+        focusedChip: TVImmersiveStyleChip? = nil,
         rotation: ImmersiveEffectRotationMode,
         screenIdle: ScreenIdleHoldMode
     ) -> [TVImmersiveStyleChip] {
         allCases.filter { chip in
             switch chip {
-            case .kineticScene: previewed == .kineticLyrics || focused == .kineticLyrics
+            case .kineticScene: previewed == .kineticLyrics || focused == .kineticLyrics || focusedChip == .kineticScene
             case .rotationScope: rotation.isEnabled
             case .screenIdleOutsideImmersive: screenIdle.holdsWhilePlaying
             case .frameRate, .motionIntensity, .rotation, .lyricsMotion, .screenIdle: true

@@ -677,6 +677,7 @@
 "baidu_snapshot_deep_scan_required" = "Інкрементальне сканування виявило забагато змін, тому медіатеку не оновлено. Відкрийте застосунок і виберіть «Повне сканування».";
 "lock_desktop_lyrics" = "Заблокувати тексти пісень на робочому столі";
 "desktop_lyrics_click_through" = "Пропускати клацання крізь текст пісні на робочому столі";
+"desktop_lyrics_click_through_hint" = "Пропуск клацань увімкнено · Вимкніть у меню «Вигляд» або в рядку меню";
 "notify_scrape_missing_done_title" = "Пошук відсутніх метаданих завершено";
 "yearly_personality_efnm_name" = "Нічний бродяга";
 "scraper_review_requests" = "Запити";
@@ -1363,6 +1364,7 @@
 "gapless_desc" = "Плавний перехід між доріжками без перерви в тиші.";
 "auto_continue_similar" = "Продовжувати схожими треками";
 "auto_continue_similar_footer" = "Коли черга закінчиться, відтворення продовжать треки з медіатеки, схожі на останні. У черзі вони показані в розділі «Автовідтворення». На аудіокниги, радіо та повтор це не впливає.";
+"auto_continue_server_radio_footer" = "Якщо в «Джерело радіо за піснею» вибрано «Лише сервер» або «Спочатку сервер», продовження радіо добирає ваш сервер.";
 "music_hold_seek" = "Перемотування музики утриманням";
 "music_hold_seek_smooth" = "Плавне";
 "music_hold_seek_accelerate" = "З прискоренням";
@@ -2164,6 +2166,14 @@
 "metadata_reread_resume" = "Продовжити";
 "metadata_reread_paused_format" = "Призупинено: %1$lld / %2$lld";
 "metadata_reread_cancelled_format" = "Скасовано. Уже прочитані треки збережено: %lld.";
+"tag_reread_counting" = "Підрахунок пісень…";
+"tag_reread_confirm_message" = "Назви, виконавців, альбоми та вбудовані обкладинки буде прочитано з файлів знову. Ваші зміни та вибрані вами обкладинки залишаться без змін.";
+"tag_reread_left_out_format" = "Не ввійдуть (%@): у треків, розділених за CUE, посилань на потоки та пісень із музичних серверів немає тегів файлу, які можна прочитати.";
+"tag_reread_large_note" = "Це може тривати певний час. Призупинити або скасувати можна на сторінці джерела музики. Якщо закрити Primuse, читання продовжиться під час наступного відкриття.";
+"tag_reread_server_tags_format" = "«%@» сам надає назви, виконавців і обкладинки, тому Primuse не читає їх із файлів. Змініть їх там і проскануйте джерело ще раз.";
+"tag_reread_nothing_to_read" = "Тут немає тегів файлів, які можна прочитати. Треки, розділені за CUE, і посилання на потоки не мають власних тегів.";
+"tag_reread_already_listed" = "Ці теги вже читаються знову";
+"tag_reread_stopped_note" = "Primuse двічі поспіль несподівано закрився під час читання в цьому місці, тому читання зупинено. Виберіть «Продовжити», щоб читати далі.";
 "lyrics_editor_mode_structured" = "Рядки";
 "Search…" = "Пошук…";
 "playlist_import_match_path" = "Шлях";
@@ -2482,6 +2492,12 @@
 "desktop_lyrics_no_song" = "Нічого не грає";
 "weekday_thursday_short" = "Чт";
 "server_favorite_update_failed_message" = "Не вдалося оновити фаворит сервера. Primuse повторно синхронізовано або відновлено попередній стан.\n%@";
+"server_song_liked" = "Позначено як «Подобається»";
+"server_song_unliked" = "Вподобання прибрано";
+"server_song_like_failed_format" = "Не вдалося позначити «%1$@» як «Подобається»: %2$@";
+"server_song_unlike_failed_format" = "Не вдалося прибрати вподобання з «%1$@»: %2$@";
+"server_song_removed_on_device" = "Цей трек прибрано з цього пристрою. Спершу відновіть його на сторінці джерела.";
+"server_song_removed_from_library" = "Цей трек видалено з медіатеки.";
 "ai_playlist_prompt_summary_format" = "Створено з “%@”";
 "relay_import_error_title" = "Не вдалося імпортувати пісню";
 "go_to_artist" = "Перейдіть до Виконавця";
@@ -5795,7 +5811,12 @@
 "tv_spoken_word_rate_unavailable" = "Під час відтворення через інший пристрій (наприклад, AirPlay) доступна лише звичайна швидкість.";
 "stats_spoken_word_time" = "Час аудіокниг";
 "directory_tag_menu_title" = "Вміст цієї теки";
-"directory_tag_hint" = "Торкніться мітки біля вибраної теки й виберіть «Аудіокниги», щоб її вміст потрапив на полицю аудіокниг, а не до музики. Вкладені теки наслідують теку вище, і їх можна змінити окремо.";
+"directory_tag_hint" = "Торкніться мітки біля вибраної теки й виберіть «Аудіокниги», щоб її вміст потрапив на полицю аудіокниг, а не до музики. Вкладені теки наслідують теку вище, і їх можна змінити окремо. Виберіть «Не в медіатеці», щоб тека в ній не показувалася; файли залишаться на місці.";
+"directory_tag_folder_only" = "Різне";
+"directory_tag_folder_only_caption" = "Видно лише в теках, але не в піснях і не під час перемішування";
+"directory_tag_excluded" = "Не в медіатеці";
+"directory_tag_excluded_caption" = "Не видно в медіатеці, файли не видаляються";
+"directory_tag_excluded_drive_caption" = "Не видно в медіатеці після сканування, файли не видаляються";
 "directory_tag_follows_format" = "Як у «%@»";
 "directory_tag_follows_parent" = "Як у теці вище";
 "home_filter_clear_hint" = "Торкніться ще раз, щоб показати все";
@@ -5829,6 +5850,22 @@
 "home_spotlight_clear" = "Очистити";
 "home_spotlight_all_radio" = "Усі станції";
 "home_spotlight_all_books" = "Усі аудіокниги";
+"home_playlists_manage" = "Плейлисти на головній";
+"home_playlists_title_header" = "Заголовок";
+"home_playlists_title_footer" = "Показується над цим розділом на головній. Залиште порожнім, щоб повернути звичайний заголовок.";
+"home_playlists_scope" = "Показувати";
+"home_playlists_scope_all" = "Усі плейлисти";
+"home_playlists_scope_chosen" = "Вибрані плейлисти";
+"home_playlists_scope_all_footer" = "У тому самому порядку, що й на сторінці «Плейлісти». Кількість задається в редакторі головної.";
+"home_playlists_scope_chosen_footer_format" = "На головній вони йдуть у порядку нижче, не більше %d. Перетягніть, щоб змінити порядок.";
+"home_playlists_none_title" = "Плейлисти не вибрано";
+"home_playlists_none_message" = "Виберіть плейлисти для головної та розташуйте їх у будь-якому порядку.";
+"home_playlists_unavailable_title" = "Вибрані плейлисти зараз недоступні";
+"home_playlists_unavailable_message" = "Можливо, їх приховано чи видалено, вони належать до вимкненого джерела музики або ще не синхронізовані з цим пристроєм. Щойно вони стануть доступні, то повернуться на головну.";
+"home_playlists_choose" = "Вибрати плейлисти";
+"home_playlists_unlisted_format" = "Плейлисти, недоступні зараз: %d";
+"home_playlists_forget_title" = "Прибрати ці плейлисти з головної?";
+"home_playlists_forget_message" = "Якщо ввімкнено синхронізацію iCloud, вони зникнуть із головної й на інших ваших пристроях, навіть якщо там їх ще можна показати. Самі плейлисти не видаляться.";
 "menu_bar_lyrics" = "Текст пісні в рядку меню";
 "menu_bar_lyrics_description" = "Показує поточний рядок поруч зі значком Primuse у рядку меню. Якщо синхронізованого тексту немає, показується назва пісні.";
 
@@ -5894,6 +5931,7 @@
 "server_playlist_append_partial_message %lld %lld" = "Додано пісень: %1$lld. Ще %2$lld не вдалося зіставити з треками на сервері, їх не додано.";
 "server_playlist_removed_locally" = "Вилучено з цього списку відтворення лише на цьому пристрої.";
 "server_playlist_append_footer" = "Треки додаються до плейлиста на сервері. Щоб видалити їх, відредагуйте плейлист на сервері.";
+"playlist_add_songs_server_scope_format" = "Цей плейлист розміщено на сервері «%@». Можна додавати лише пісні з цього сервера.";
 
 // MARK: - Apple TV scraping
 "tv_scrape_match_title" = "Знайти метадані";
@@ -6121,7 +6159,7 @@
 "home_cover_size_small" = "Малі";
 "home_cover_size_large_label" = "Великі обкладинки";
 "home_cover_size_small_label" = "Малі обкладинки";
-"home_columns_format" = "%d стовпці";
+"home_columns_format" = "Стовпців: %d";
 "home_podcasts_open_all" = "Усі подкасти";
 "podcast_add" = "Додати";
 "podcast_add_by_url" = "Додати за RSS-адресою";
@@ -6795,6 +6833,9 @@
 "catalog_prune_held_format" = "У каталозі сервера більше немає треків, які були там раніше: %1$d. Про всяк випадок їх збережено; залишилося повних сканувань до вилучення: %2$d. Щоб не зберігати їх, виберіть «Вилучати одразу» в пункті «Треки, видалені на сервері».";
 "scan_prune_held_format" = "Під час цього сканування знайдено на %1$d треків менше, ніж минулого разу: можливо, диск або спільна папка зараз не підключені. Про всяк випадок їх збережено; їх буде видалено, якщо ще %2$d повних сканування їх не знайдуть.";
 "scan_skipped_unreadable_folders_format" = "Сканування завершено. Не вдалося прочитати папок: %d, їх пропущено; треки з них, уже додані до медіатеки, збережено.";
+"scan_skipped_unreadable_book_format" = "Сканування завершено. Сервер не зміг віддати «%@», запис пропущено; усе, що з нього вже є в медіатеці, збережено. Перескануйте його на сервері, і він додасться сюди автоматично.";
+"scan_skipped_unreadable_books_format" = "Сканування завершено. Сервер не зміг віддати «%1$@» та інші записи (усього: %2$d), їх пропущено; усе, що з них уже є в медіатеці, збережено. Перескануйте їх на сервері, і вони додадуться сюди автоматично.";
+"scan_refused_cue_sheets_format" = "Сканування завершено. Не вдалося прочитати файлів CUE або образів дисків: %d, тож цього разу їх не розділено на треки; треки, уже додані до медіатеки, збережено. Перевірте, чи обліковий запис цього джерела може читати ці файли, і проскануйте ще раз.";
 "scan_download_quota_deferred_reads_format" = "Сканування завершено. %@: недостатньо трафіку для завантаження, тож CUE та образи дисків цього разу не розділено на треки; треки, уже додані до медіатеки, збережено. Поповніть трафік або оформіть тариф і проскануйте ще раз.";
 "catalog_prune_mode_title" = "Треки, видалені на сервері";
 "catalog_prune_mode_confirm" = "Вилучати після перевірки";
@@ -7492,6 +7533,9 @@
 
 "home_show_library_sections" = "Показувати вкладки категорій";
 
+"home_artist_style_title" = "Стиль виконавців";
+"home_artist_style_round" = "Круглі фото";
+"home_artist_style_portraitCard" = "Картки з портретом";
 "home_hero_style_title" = "Стиль карток";
 "home_hero_style_carousel" = "3D-карусель";
 "home_hero_style_featured" = "Картки добірки";
@@ -7712,6 +7756,8 @@
 
 "library_song_row_swipe_actions" = "Дії під час змахування рядка пісні";
 "library_song_row_show_source" = "Показувати джерело музики";
+"library_song_row_quality_badge" = "Мітка якості у списках пісень";
+"library_song_row_quality_badge_help" = "Лише для мінімального режиму: там списки пісень позначають Hi-Res і DSD перед іменем виконавця.";
 "library_song_row_show_dislike_icon" = "Показувати значок «Не подобається»";
 "library_song_row_playlist_more_button" = "Кнопка «Ще» в списках відтворення";
 "library_song_row_more_button_style" = "Вигляд кнопки «Ще»";
@@ -8068,6 +8114,8 @@
 "source_files_folder_count_format" = "У медіатеці: %d";
 "source_files_folder_outside" = "Не сканується";
 "source_files_not_in_library" = "Ще не в медіатеці";
+"source_files_excluded_hint" = "Ця папка не показується в медіатеці. Її файли й далі можна слухати тут. Змініть мітку папки, і пісні повернуться разом із плейлистами та вподобаннями.";
+"source_files_excluded_drive_hint" = "Пісні, знайдені тут під час сканування, приховуються, коли воно завершиться.";
 "source_files_cue_songs_format" = "Пісень: %d";
 "source_files_other_files_format" = "Інших файлів: %d";
 "source_files_empty" = "Папка порожня";
@@ -8079,6 +8127,7 @@
 "source_file_in_library" = "У медіатеці";
 "source_file_in_library_count_format" = "У медіатеці · пісень: %d";
 "source_file_not_in_library_hint" = "Цього файлу ще немає в медіатеці. Проскануйте папку, і він з’явиться.";
+"source_file_not_scanned_hint" = "Цей файл ще не проскановано. Проскануйте папку, щоб перейменувати його або змінити теги.";
 "source_file_outside_scope_hint" = "Ця папка поза областю сканування. Спершу додайте її в «Керуванні каталогами».";
 "source_file_scan_folder" = "Сканувати папку";
 "source_file_path" = "Шлях";
@@ -8518,6 +8567,13 @@
 "player_lyrics_syllable_glow_description" = "Додає м’яке світіння навколо поточного слова в темній темі. Послівне підсвічування працює й після вимкнення.";
 "player_lyrics_syllable_wave" = "Хвиля по словах";
 "player_lyrics_syllable_wave_description" = "Кожне слово злегка піднімається, коли його співають, і опускається назад — ніби рядком пробігає хвиля, — замість того щоб лишатися піднятим. Лише для текстів із синхронізацією по словах; не працює при «Зменшенні руху» та в режимі енергозбереження.";
+"tv_lyrics_syllable_wave_description" = "Кожне слово злегка піднімається, коли його співають, і опускається назад — ніби рядком пробігає хвиля, — замість того щоб лишатися піднятим. Лише для текстів із синхронізацією по словах; не працює при «Зменшенні руху».";
+"player_lyrics_wave_feel" = "Характер хвилі";
+"player_lyrics_wave_feel_lively" = "Жвавий";
+"player_lyrics_wave_feel_gentle" = "Плавний";
+"player_lyrics_wave_feel_description" = "Жвавий: кожне слово підскакує, коли його співають. Плавний: слова починають підніматися трохи раніше й повільно опускаються, утворюючи одну плавну хвилю.";
+"player_lyrics_line_spacing" = "Інтервал між рядками тексту";
+"player_lyrics_line_spacing_description" = "Відстань між одним рядком тексту пісні та наступним.";
 "player_header_button_style_title" = "Стиль кнопок заголовка";
 "player_header_button_style_footer" = "Змінює вигляд кнопок вподобання та меню біля назви без зменшення зони натискання.";
 "player_header_button_style_plain" = "Без фону";
@@ -8526,6 +8582,7 @@
 "player_progress_opacity" = "Непрозорість смуги прогресу";
 "player_volume_opacity" = "Непрозорість смуги гучності";
 "player_airplay_bluetooth_glyph_title" = "Значок Bluetooth-пристрою";
+"player_airplay_output_glyph_title" = "Значок AirPlay-пристрою";
 "player_airplay_bluetooth_glyph_footer" = "Автоматично розрізняє вкладки, накладні навушники й колонки за назвою, або оберіть типовий значок для звичайних Bluetooth-пристроїв.";
 "player_airplay_bluetooth_glyph_auto" = "Автоматично";
 "player_airplay_bluetooth_glyph_earbuds" = "Вкладки";
@@ -8549,6 +8606,12 @@
 "player_audio_info_detail_hidden" = "Нічого";
 "player_audio_info_show_equalizer" = "Показувати еквалайзер";
 "player_audio_info_show_equalizer_footer" = "Показує активний пресет еквалайзера під смугою прогресу, коли EQ увімкнено й не обійдено.";
+"audio_quality_badge_title" = "Мітка якості";
+"audio_quality_badge_words" = "Текст";
+"audio_quality_badge_symbol_words" = "Значок і текст";
+"audio_quality_badge_symbol" = "Лише значок";
+"audio_quality_badge_mac_help" = "Позначає «Без втрат», Hi-Res, DSD і Dolby Atmos над назвою пісні в плеєрі.";
+"audio_quality_badge_tv_help" = "Показує мітку якості в плеєрі текстом, значком або разом.";
 "now_playing_audio_eq_bypassed" = "%@ (обійдено в режимі Hi-Fi)";
 
 "source_address_reading_fnconnect_gateway %@" = "Шлюз FN Connect (%@)";
@@ -8586,6 +8649,9 @@
 "song_radio_building" = "Створення радіо за треком…";
 "song_radio_started_format" = "Радіо запущено · далі %d";
 "song_radio_no_matches" = "Більше схожих треків не знайдено";
+"song_radio_waiting_server" = "Сервер шукає схожі треки…";
+"song_radio_server_no_answer" = "Сервер не відповів вчасно. Спробуйте ще раз трохи згодом.";
+"song_radio_cancel" = "Скасувати радіо за піснею";
 "song_radio_source" = "Джерело радіо за піснею";
 "song_radio_source_automatic" = "Автоматично";
 "song_radio_source_server_only" = "Лише сервер";
@@ -8643,6 +8709,19 @@
 "varispeed_preset_nightcore" = "Найткор";
 "varispeed_reset" = "Скинути Varispeed";
 "varispeed_semitone_unit" = "пт";
+"song_speed_pitch_only_this_song" = "Лише для цього треку";
+"song_speed_pitch_only_this_song_note" = "Коли ввімкнено, швидкість і тональність тут стосуються лише цього треку. В інших усе лишається, як було.";
+"song_speed_pitch_only_this_song_menu_note" = "В інших треків усе, як було";
+"song_speed_pitch_badge" = "Цей трек";
+"song_speed_pitch_transition_note" = "Якщо у двох треків поспіль різна швидкість або тональність, вони змінюються без кроссфейду й з короткою паузою.";
+"song_speed_pitch_unavailable_casting" = "Під час трансляції звук відтворює інший пристрій, тому швидкість і тональність не діють. Налаштування цього треку зберігаються для відтворення на цьому пристрої.";
+"song_speed_pitch_unavailable_high_fidelity" = "Пряме відтворення високої точності передає звук на пристрій виводу без змін, тому швидкість і тональність не діють. Щоб ними користуватися, перемкніться на вивід з ефектами.";
+"song_speed_pitch_use_general" = "Повернути загальне налаштування";
+"song_speed_pitch_settings_note" = "Трек, що грає зараз, має власну швидкість і тональність, тож зміни тут на нього не впливають.";
+"song_speed_pitch_list" = "Треки з власною швидкістю";
+"song_speed_pitch_list_footer" = "Ці треки грають із власною швидкістю й тональністю, а не із загальним налаштуванням. Щоб додати трек, увімкніть «Лише для цього треку» у плеєрі.";
+"song_speed_pitch_list_empty" = "Поки порожньо. Під час відтворення ввімкніть «Лише для цього треку» поруч зі швидкістю або тональністю, і трек з’явиться тут.";
+"song_speed_pitch_list_limit_format" = "Запам’ятовується до %lld треків, далі першими прибираються найстаріші. Синхронізується з іншими вашими пристроями через iCloud.";
 "music_haptics_title" = "Музична тактильність";
 "music_haptics_enabled" = "Увімкнути музичну тактильність";
 "music_haptics_off" = "Вимк.";
@@ -9196,10 +9275,9 @@
 "about_feedback" = "Відгуки й діагностика";
 "developer_tips" = "Підтримати розробника";
 "developer_tips_keyword" = "Чайові";
-"developer_tips_note" = "Чайові — разовий добровільний платіж. Усі функції залишаються без змін.";
-"developer_tips_thanks_small" = "Дякую за чайові!";
-"developer_tips_thanks_medium" = "Дякую за підтримку!";
-"developer_tips_thanks_large" = "Дякую за вашу щедрість!";
+"developer_tips_note" = "Primuse безкоштовний. Якщо застосунок вам подобається, можна залишити чайові. Без них усе працює так само.";
+"developer_tips_terms" = "Разовий платіж, без автоматичного поновлення.";
+"developer_tips_thanks" = "Дякую за підтримку!";
 "developer_tips_pending" = "Чайові очікують на схвалення";
 "developer_tips_unverified" = "Не вдалося підтвердити платіж. Спершу перевірте історію покупок в App Store.";
 "developer_tips_failed" = "Платіж не завершено. Спробуйте пізніше.";
@@ -9258,4 +9336,13 @@
 "playlist_page_continue_eyebrow" = "Продовжити слухати";
 "playlist_page_album_count_format" = "З %lld альбомів";
 "playlist_page_in_progress" = "Недослухані плейлисти";
+"playlist_page_liked_section" = "Обране";
+"playlist_card_style" = "Стиль карток";
+"playlist_card_style_sleeve" = "Конверт платівки";
+"playlist_card_style_disc" = "Диск";
+"playlist_card_style_mosaic" = "Колаж обкладинок";
 "playlist_page_progress_format" = "Трек %1$lld з %2$lld";
+
+"settings_precondition_enable_audio_cache" = "Увімкніть кеш відтворення, щоб змінити це налаштування.";
+"settings_precondition_default_home_layout" = "Перемкніть схему головної сторінки на стандартну, щоб змінити це налаштування.";
+"recently_deleted_delete_item_confirm_format" = "Видалити «%@» назавжди? Цю дію неможливо скасувати.";

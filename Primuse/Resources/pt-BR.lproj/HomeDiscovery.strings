@@ -44,6 +44,7 @@
 "home_freeform_style_coverGrid" = "Grade de capas";
 "home_freeform_style_heroBanner" = "Destaque amplo";
 "home_freeform_style_collageCard" = "Colagem de capas";
+"home_freeform_style_artistCards" = "Cartões com retrato";
 "home_freeform_granularity_songs" = "Músicas";
 "home_freeform_granularity_albums" = "Álbuns";
 "home_freeform_granularity_summaryCard" = "Cartão resumo";
@@ -141,6 +142,8 @@
 "home_freeform_granularity_label" = "Nível de conteúdo";
 "home_freeform_rows_label" = "Linhas";
 "home_freeform_columns_label" = "Colunas";
+"home_freeform_columns_phone_label" = "Colunas (iPhone na vertical)";
+"home_freeform_columns_phone_note" = "Quantos itens cabem em cada fileira no iPhone na vertical. Em telas mais largas (iPhone na horizontal, iPhone Duo aberto, iPad, Mac) cabem mais, conforme a largura, e um número maior deixa cada item menor.";
 "home_freeform_cover_large" = "Capa grande";
 "home_freeform_cover_small" = "Capa compacta";
 "home_freeform_sort_label" = "Ordenar por";

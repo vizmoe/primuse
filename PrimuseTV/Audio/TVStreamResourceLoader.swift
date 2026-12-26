@@ -229,7 +229,21 @@ final class TVStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate, URL
             // loader 已析构也要给出 TLS 处置,否则握手挂起;沿用同一信任策略。
             await TVServerTrust.disposition(for: challenge)
         }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didReceive challenge: URLAuthenticationChallenge
+        ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+            await TVServerTrust.disposition(for: challenge)
+        }
     }
+
+    #if DEBUG
+    func makeSessionDelegateForTesting() -> any URLSessionTaskDelegate {
+        SessionDelegateProxy(self)
+    }
+    #endif
 
     init(
         realURL: URL,
@@ -960,6 +974,18 @@ final class TVInsecureTLSDelegate: NSObject, URLSessionTaskDelegate, @unchecked 
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
+        if let current = task.currentRequest ?? task.originalRequest,
+           current.value(forHTTPHeaderField: "User-Agent") == BaiduPanStreamResolver.userAgent {
+            let redirectCount = Int(task.taskDescription ?? "0") ?? 0
+            guard redirectCount < BaiduPanStreamResolver.maximumRedirects,
+                  let redirected = BaiduPanStreamResolver.redirectedRequest(from: current, response: response, newRequest: request) else {
+                completionHandler(nil)
+                return
+            }
+            task.taskDescription = String(redirectCount + 1)
+            completionHandler(redirected)
+            return
+        }
         completionHandler(SourceCustomHeaderStore.shared.normalizing(request, redirectedFrom: response.url))
     }
 }

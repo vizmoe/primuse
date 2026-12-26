@@ -5,7 +5,7 @@ import XCTest
 @testable import Primuse
 
 /// 6c 单元 4 U9b:iPhone 资料库的「歌单」分区(与 Mac 的歌单总览同一个 `PlaylistListView`)在歌曲模型放掉之后不再占用模型:
-/// 「只看有离线可用曲目的」要看的歌、分组「播放全部」要的智能歌单 id、长按菜单「分享到服务器」的目标,都与模型在内存里时
+/// 「只看有离线可用曲目的」哪几张留下、分组「播放全部」要的智能歌单 id、长按菜单「分享到服务器」的目标,都与模型在内存里时
 /// 相同,不装模型、不读整库数组;AI 歌单要按身份对回整库,先占用模型装回来再对(装一次),结果相同。
 /// 行上的曲数与封面走资料库的按 id 读(19a 的 `songSummary` / `songCount`,Mac 那一页已经这样用)。
 @MainActor
@@ -29,7 +29,8 @@ final class PlaylistsPageReleasedTests: LibraryReadyCatalogFixture {
     }
 
     private struct Picture: Equatable {
-        var offline: [String: [String]] = [:]
+        /// 歌单名 → 单独把哪几个源当成本机的时候,这张歌单算有能离线放的歌。
+        var offline: [String: Set<String>] = [:]
         var smartIDs: [String: [String]] = [:]
     }
 
@@ -37,15 +38,24 @@ final class PlaylistsPageReleasedTests: LibraryReadyCatalogFixture {
         _ library: MusicLibrary, playlists: [Playlist], smarts: [SmartPlaylist]
     ) async throws -> Picture {
         var picture = Picture()
-        for playlist in playlists {
-            let answer = await PlaylistListCatalog.offlineProbeSongs(playlist: playlist, library: library)
-            let songs = try XCTUnwrap(answer, playlist.name)
-            picture.offline[playlist.name] = songs.map { "\($0.id)|\($0.title)|\($0.sourceID)|\($0.filePath)" }
+        // 都当成远程源、什么都没下载:有没有能离线放的,只看 `localSourceIDs` 给了哪个。
+        let sources = [Self.sourceA, Self.sourceB, Self.serverSource].map { MusicSource(id: $0, name: $0, type: .navidrome) }
+        let sourceManager = SourceManager(sourcesProvider: { sources })
+        for sourceID in sources.map(\.id) {
+            for playlist in playlists {
+                let playable = await PlaylistListCatalog.hasOfflinePlayableSong(
+                    playlist: playlist, library: library, sourceManager: sourceManager, localSourceIDs: [sourceID]
+                )
+                if playable { picture.offline[playlist.name, default: []].insert(sourceID) }
+            }
+            for smart in smarts {
+                let playable = await PlaylistListCatalog.hasOfflinePlayableSong(
+                    smart: smart, library: library, sourceManager: sourceManager, localSourceIDs: [sourceID]
+                )
+                if playable { picture.offline[smart.name, default: []].insert(sourceID) }
+            }
         }
         for smart in smarts {
-            let answer = await PlaylistListCatalog.offlineProbeSongs(smart: smart, library: library)
-            let songs = try XCTUnwrap(answer, smart.name)
-            picture.offline[smart.name] = songs.map { "\($0.id)|\($0.title)|\($0.sourceID)|\($0.filePath)" }
             let ids = await PlaylistListCatalog.matchedSongIDs(smart, library: library)
             picture.smartIDs[smart.name] = try XCTUnwrap(ids, smart.name)
         }
@@ -77,7 +87,9 @@ final class PlaylistsPageReleasedTests: LibraryReadyCatalogFixture {
         sources.add(MusicSource(id: Self.serverSource, name: "Server", type: .navidrome))
 
         let loaded = try await picture(library, playlists: [mixed, server], smarts: [rule])
-        XCTAssertEqual(loaded.offline["Mixed"]?.count, 3, "the disabled source's song is not counted")
+        XCTAssertEqual(loaded.offline["Mixed"], [Self.sourceA], "the disabled source's song is not counted")
+        XCTAssertEqual(loaded.offline["Server"], [Self.serverSource])
+        XCTAssertEqual(loaded.offline["Rule"], [Self.sourceA, Self.serverSource])
         XCTAssertFalse(loaded.smartIDs["Rule"]?.isEmpty ?? true)
         let loadedAIAnswer = await PlaylistListCatalog.matchedSongIDs(ai, library: library)
         let loadedAI = try XCTUnwrap(loadedAIAnswer)
@@ -105,15 +117,15 @@ final class PlaylistsPageReleasedTests: LibraryReadyCatalogFixture {
         XCTAssertEqual(releasedAI, loadedAI)
     }
 
-    func testOfflineFilterSongsAfterALaunchThatNeverLoadedTheModel() async throws {
+    func testOfflineFilterAfterALaunchThatNeverLoadedTheModel() async throws {
         let name = "u9b-playlists-launch"
         let (source, library) = try await launchWithoutTheSongModel(name)
         let kept = try XCTUnwrap(source.playlists.first { $0.name == "Kept" })
-        let loaded = await PlaylistListCatalog.offlineProbeSongs(playlist: kept, library: source)
-        XCTAssertEqual(loaded?.isEmpty, false)
+        let loaded = try await picture(source, playlists: [kept], smarts: [])
+        XCTAssertEqual(loaded.offline["Kept"], [Self.sourceA])
         let before = TwinBaseline()
         let launchedKept = try XCTUnwrap(library.playlists.first { $0.name == "Kept" })
-        let released = await PlaylistListCatalog.offlineProbeSongs(playlist: launchedKept, library: library)
+        let released = try await picture(library, playlists: [launchedKept], smarts: [])
         XCTAssertEqual(released, loaded)
         assertNoLoadAndNoArrayRead(library, since: before, "offline filter after an unloaded launch")
     }

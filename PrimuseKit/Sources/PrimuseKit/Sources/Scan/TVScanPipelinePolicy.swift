@@ -62,6 +62,13 @@ public enum TVFolderRescanPolicy {
         let prefix = directory.hasSuffix("/") ? directory : directory + "/"
         return filePath.hasPrefix(prefix)
     }
+
+    /// 单独重扫的文件夹对停着的整源扫描（选中的是 `roots`）来说是哪几个：在选中的范围里就是它自己；比选中的还靠上时只算
+    /// 选中的那几个，没选的文件夹不能因此进到整源扫描里。
+    public static func folders(_ folder: String, within roots: [String]) -> [String] {
+        if roots.contains(where: { $0 == folder || contains(filePath: folder, inDirectory: $0) }) { return [folder] }
+        return roots.filter { contains(filePath: $0, inDirectory: folder) }
+    }
 }
 
 /// Pure policy shared by the tvOS streaming scanner and its regression tests.
@@ -199,6 +206,13 @@ public enum TVScanPipelinePolicy {
                 from: existing,
                 in: candidate
             )
+        } else if ServerChapterFilePolicy.applies(to: candidate) {
+            // 服务器上的书改过，音频没换：名字、封面、先后跟着服务器。电视查有没有变化时比的就是行里的版本，
+            // 所以版本和日期也记成这次的，不然这本书以后每次检查都算刚改过。
+            result = ServerSongCatalogMergePolicy.merged(existing: existing, incoming: candidate)
+            result.id = candidate.id
+            result.revision = candidate.revision ?? existing.revision
+            result.lastModified = candidate.lastModified ?? existing.lastModified
         } else {
             result = ISOAlbumMetadataPolicy.refreshingIdentity(of: existing, from: candidate)
             result.id = candidate.id
@@ -230,6 +244,27 @@ public enum TVScanPipelinePolicy {
         }
         result.dateAdded = existing.dateAdded
         return result
+    }
+
+    /// 服务器曲库走到末尾，专辑的补充信息（专辑艺人、发行类型、版本、加入时间、所在库）才齐，同一首会带着它们再交来一次。
+    /// 库里那一行是这一轮刚对过的，内容当然没变，只照 `reconciledSkeleton` 会沿用旧行、把这几项丢掉，所以再补上这几项；
+    /// 手动改过的资料照旧留着。库里还是换内容之前的旧行（新行在排队写入）时，整行照新的来。
+    public static func applyingAlbumDetails(from candidate: Song, to stored: Song?) -> Song {
+        var result = reconciledSkeleton(existing: stored, candidate: candidate)
+        guard let stored, !contentChanged(existing: stored, candidate: candidate) else { return result }
+        if let albumArtist = candidate.albumArtistName {
+            result.albumArtistName = albumArtist
+            result.sourceAlbumArtistNames = candidate.sourceAlbumArtistNames
+        }
+        if let releaseType = candidate.contentMetadata?.releaseType {
+            var content = result.contentMetadata ?? SongContentMetadata()
+            content.releaseType = releaseType
+            result.contentMetadata = content
+        }
+        if let version = candidate.albumVersion { result.albumVersion = version }
+        if let added = candidate.serverAlbumDateAdded { result.serverAlbumDateAdded = added }
+        if let library = candidate.serverLibraryID { result.serverLibraryID = library }
+        return SongUserMetadataPolicy.preservingUserEdits(from: stored, in: result)
     }
 
     /// A strong unchanged-content signal plus a useful prior duration lets a

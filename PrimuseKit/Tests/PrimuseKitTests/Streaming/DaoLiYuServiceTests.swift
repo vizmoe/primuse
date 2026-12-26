@@ -432,18 +432,25 @@ private actor DaoLiYuPlaybackReportRecorder {
 
 private actor DaoLiYuRequestRecorder {
     private var dataPaths: [String] = []
+    private var mediaDataPaths: [String] = []
+    private var mediaDataAccepts: [String?] = []
     private var downloadPaths: [String] = []
 
     func recordData(_ path: String) {
         dataPaths.append(path)
     }
 
+    func recordMediaData(_ path: String, accept: String?) {
+        mediaDataPaths.append(path)
+        mediaDataAccepts.append(accept)
+    }
+
     func recordDownload(_ path: String) {
         downloadPaths.append(path)
     }
 
-    func snapshot() -> (data: [String], download: [String]) {
-        (dataPaths, downloadPaths)
+    func snapshot() -> (data: [String], mediaData: [String], mediaAccepts: [String?], download: [String]) {
+        (dataPaths, mediaDataPaths, mediaDataAccepts, downloadPaths)
     }
 }
 
@@ -470,4 +477,245 @@ private actor DaoLiYuRequestRecorder {
     ]))
     #expect(finite.durationSeconds == 241.5)
     #expect(finite.createdAt == Date(timeIntervalSince1970: 1_754_092_800))
+}
+
+@Test func daoLiYuClientSeparatesMediaRangeTransportAndPreservesTokenOnCrossOrigin403() async throws {
+    let recorder = DaoLiYuRequestRecorder()
+    let cdnURL = try #require(URL(string: "https://cdn.example.net/audio?signature=expired"))
+    let transport = DaoLiYuRequestTransport(
+        data: { request in
+            let url = try #require(request.url)
+            await recorder.recordData(url.path)
+            switch url.path {
+            case "/api/auth/login":
+                return (
+                    Data(#"{"token":"TOKEN"}"#.utf8),
+                    try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                )
+            case "/api/tracks":
+                return (
+                    Data(#"{"items":[],"total":0,"skip":0,"take":1}"#.utf8),
+                    try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+                )
+            default:
+                throw URLError(.badServerResponse)
+            }
+        },
+        mediaData: { request in
+            let url = try #require(request.url)
+            await recorder.recordMediaData(url.path, accept: request.value(forHTTPHeaderField: "Accept"))
+            if url.path == "/api/tracks/trk_cdn403/download" {
+                return (
+                    Data(),
+                    try #require(HTTPURLResponse(url: cdnURL, statusCode: 403, httpVersion: nil, headerFields: nil))
+                )
+            }
+            return (
+                Data([0x66, 0x4C]),
+                try #require(HTTPURLResponse(
+                    url: cdnURL,
+                    statusCode: 206,
+                    httpVersion: nil,
+                    headerFields: [
+                        "Content-Range": "bytes 0-1/2",
+                        "Content-Length": "2",
+                    ]
+                ))
+            )
+        },
+        download: { _ in throw URLError(.unsupportedURL) }
+    )
+    let client = DaoLiYuServiceClient(
+        sourceID: "source-1", host: "music.example.com", port: nil, useSSL: true, basePath: nil,
+        username: "qa@example.com", password: "password", transport: transport
+    )
+
+    let total = try await client.validateConnection()
+    #expect(total == 0)
+
+    let bytes = try await client.fetchRange(
+        trackPath: DaoLiYuAPIProtocol.trackPath(id: "trk_ok", fileExtension: "flac"),
+        offset: 0,
+        length: 2
+    )
+    #expect(bytes == Data([0x66, 0x4C]))
+
+    await #expect(throws: DaoLiYuServiceError.badServerResponse(403)) {
+        _ = try await client.fetchRange(
+            trackPath: DaoLiYuAPIProtocol.trackPath(id: "trk_cdn403", fileExtension: "flac"),
+            offset: 0,
+            length: 2
+        )
+    }
+
+    // 外链 403 不应清空道理鱼本源 token；后续 API 请求直接复用原 token，不重新登录。
+    #expect(try await client.validateConnection() == 0)
+
+    let snapshot = await recorder.snapshot()
+    #expect(snapshot.data.filter { $0 == "/api/auth/login" }.count == 1)
+    #expect(!snapshot.data.contains(where: { $0.hasSuffix("/download") }))
+    #expect(snapshot.mediaData == ["/api/tracks/trk_ok/download", "/api/tracks/trk_cdn403/download"])
+    #expect(snapshot.mediaAccepts == ["*/*", "*/*"])
+}
+
+/// 电视端自己建的会话:逐跳去掉登录头、把公网 http 直链升到 https,每一跳带同一个客户端标识。网盘拒绝
+/// 或者没有回应都只重新要一次直链,不重新登录;说了限流的不追着要,道理鱼自己没有回应也不追问。
+@Test func daoLiYuOwnSessionsKeepTheTokenAtTheServerAndAskForOneFreshLink() async throws {
+    let run = UUID().uuidString.lowercased()
+    let origin = "music-\(run).example"
+    let expired = "expired-\(run).example"
+    let healthy = "healthy-\(run).example"
+    let busy = "busy-\(run).example"
+    let silent = "silent-\(run).example"
+    @Sendable func asked(_ id: String) -> Int {
+        DaoLiYuRedirectProtocol.requests(host: origin).filter { $0.url?.path == "/api/tracks/\(id)/download" }.count
+    }
+    DaoLiYuRedirectProtocol.register(host: origin) { request in
+        let path = request.url?.path ?? ""
+        switch path {
+        case "/api/auth/login":
+            return (200, [:], Data(#"{"token":"TOKEN"}"#.utf8))
+        case "/api/tracks/trk_ok/download":
+            let location = asked("trk_ok") == 1 ? "http://\(expired):80/audio" : "https://\(healthy)/audio"
+            return (302, ["Location": location], Data())
+        case "/api/tracks/trk_busy/download":
+            return (302, ["Location": "https://\(busy)/audio"], Data())
+        case "/api/tracks/trk_file/download":
+            return (302, ["Location": "https://\(asked("trk_file") == 1 ? expired : healthy)/audio"], Data())
+        case "/api/tracks/trk_slow/download":
+            return (302, ["Location": "https://\(asked("trk_slow") == 1 ? silent : healthy)/audio"], Data())
+        case "/api/tracks/trk_silent/download":
+            return (302, ["Location": "https://\(silent)/audio"], Data())
+        case "/api/tracks/trk_down/download":
+            return (0, [:], Data())
+        default:
+            return (302, ["Location": "https://\(expired)/audio"], Data())
+        }
+    }
+    DaoLiYuRedirectProtocol.register(host: expired) { _ in (403, [:], Data()) }
+    DaoLiYuRedirectProtocol.register(host: busy) { _ in (429, [:], Data()) }
+    DaoLiYuRedirectProtocol.register(host: silent) { _ in (0, [:], Data()) }
+    DaoLiYuRedirectProtocol.register(host: healthy) { _ in
+        (206, ["Content-Range": "bytes 0-1/21", "Content-Length": "2"], Data([0x66, 0x4C]))
+    }
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [DaoLiYuRedirectProtocol.self]
+    let session = URLSession(configuration: configuration)
+    let mediaSession = DaoLiYuServiceClient.makeMediaSession(configuration: configuration)
+    defer {
+        session.invalidateAndCancel()
+        mediaSession.invalidateAndCancel()
+        for host in [origin, expired, healthy, busy, silent] { DaoLiYuRedirectProtocol.unregister(host: host) }
+    }
+    let client = DaoLiYuServiceClient(
+        sourceID: "source-1", host: origin, port: nil, useSSL: true, basePath: nil,
+        username: "qa@example.com", password: "password",
+        transport: .urlSession(session, mediaSession: mediaSession)
+    )
+
+    let stream = try await client.resolvedStream(
+        trackPath: DaoLiYuAPIProtocol.trackPath(id: "trk_ok", fileExtension: "flac")
+    )
+    #expect(stream.url.host == origin)
+    #expect(stream.headers == ["Authorization": "Bearer TOKEN", "User-Agent": "Primuse/1.0"])
+    let refused = DaoLiYuRedirectProtocol.requests(host: expired)
+    #expect(refused.map { $0.url?.scheme } == ["https"])
+    let outside = refused + DaoLiYuRedirectProtocol.requests(host: healthy)
+    #expect(outside.count == 2)
+    for request in outside {
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(request.value(forHTTPHeaderField: "Range") == "bytes=0-1")
+        #expect(request.value(forHTTPHeaderField: "User-Agent") == "Primuse/1.0")
+    }
+
+    await #expect(throws: DaoLiYuServiceError.badServerResponse(403)) {
+        _ = try await client.resolvedStream(
+            trackPath: DaoLiYuAPIProtocol.trackPath(id: "trk_gone", fileExtension: "flac")
+        )
+    }
+    #expect(DaoLiYuRedirectProtocol.requests(host: expired).count == 3)
+    await #expect(throws: DaoLiYuServiceError.badServerResponse(429)) {
+        _ = try await client.resolvedStream(
+            trackPath: DaoLiYuAPIProtocol.trackPath(id: "trk_busy", fileExtension: "flac")
+        )
+    }
+    #expect(DaoLiYuRedirectProtocol.requests(host: busy).count == 1)
+
+    let file = try await client.downloadTrack(trackPath: DaoLiYuAPIProtocol.trackPath(id: "trk_file", fileExtension: "flac"))
+    #expect(try Data(contentsOf: file) == Data([0x66, 0x4C]))
+    try? FileManager.default.removeItem(at: file)
+    #expect(asked("trk_file") == 2)
+
+    _ = try await client.resolvedStream(trackPath: DaoLiYuAPIProtocol.trackPath(id: "trk_slow", fileExtension: "flac"))
+    #expect(asked("trk_slow") == 2)
+    for (id, times) in [("trk_silent", 2), ("trk_down", 1)] {
+        await #expect(throws: URLError.self) {
+            _ = try await client.resolvedStream(trackPath: DaoLiYuAPIProtocol.trackPath(id: id, fileExtension: "flac"))
+        }
+        #expect(asked(id) == times)
+    }
+    let logins = DaoLiYuRedirectProtocol.requests(host: origin).filter { $0.url?.path == "/api/auth/login" }
+    #expect(logins.count == 1)
+
+    // 会话自己不跟跳转,每一跳才经得过上面那些规则。
+    let delegate = try #require(mediaSession.delegate as? HTTPMediaRedirectStoppingDelegate)
+    let url = try #require(URL(string: "https://\(origin)/api/tracks/trk_ok/download"))
+    let redirect = try #require(HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil, headerFields: nil))
+    let followed: URLRequest? = await withCheckedContinuation { continuation in
+        delegate.urlSession(mediaSession, task: mediaSession.dataTask(with: url), willPerformHTTPRedirection: redirect,
+                            newRequest: URLRequest(url: url)) { continuation.resume(returning: $0) }
+    }
+    #expect(followed == nil)
+}
+
+/// 302 照原样交回去,跟不跟、带什么头由外面逐跳决定。状态 0 表示这台主机一直没有回应。
+private final class DaoLiYuRedirectProtocol: URLProtocol, @unchecked Sendable {
+    typealias Reply = @Sendable (URLRequest) -> (Int, [String: String], Data)
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var replies: [String: Reply] = [:]
+    nonisolated(unsafe) private static var recorded: [String: [URLRequest]] = [:]
+
+    static func register(host: String, reply: @escaping Reply) {
+        lock.withLock { replies[host] = reply }
+    }
+
+    static func unregister(host: String) {
+        lock.withLock {
+            replies[host] = nil
+            recorded[host] = nil
+        }
+    }
+
+    static func requests(host: String) -> [URLRequest] {
+        lock.withLock { recorded[host] ?? [] }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url, let host = url.host else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let reply: Reply? = Self.lock.withLock {
+            Self.recorded[host, default: []].append(request)
+            return Self.replies[host]
+        }
+        guard let reply else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
+            return
+        }
+        let (status, headers, body) = reply(request)
+        guard status > 0 else {
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

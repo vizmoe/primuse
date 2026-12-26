@@ -26,6 +26,9 @@ struct BaiduPanStreamResolverTests {
         // Simulate CFNetwork stripping User-Agent and Referer on cross-origin redirect.
         var strippedCFNetworkRequest = URLRequest(url: cdnURL)
         strippedCFNetworkRequest.setValue("PrimuseTV/1.0 CFNetwork/3826.500", forHTTPHeaderField: "User-Agent")
+        // 自定义的头系统照样带过去;经 FN Connect 打开的源会有网关的访问码。
+        let accessCode = FnMusicAPIProtocol.accessCodeHeaders("4321")
+        for (name, value) in accessCode { strippedCFNetworkRequest.setValue(value, forHTTPHeaderField: name) }
 
         let redirected = try #require(
             BaiduPanStreamResolver.redirectedRequest(
@@ -40,6 +43,8 @@ struct BaiduPanStreamResolverTests {
         #expect(redirected.value(forHTTPHeaderField: "Range") == "bytes=0-1023")
         #expect(redirected.value(forHTTPHeaderField: "Authorization") == nil)
         #expect(redirected.value(forHTTPHeaderField: "Cookie") == nil)
+        #expect(!accessCode.isEmpty)
+        for name in accessCode.keys { #expect(redirected.value(forHTTPHeaderField: name) == nil) }
     }
 
     @Test("Multi-hop Baidu dispatcher 302 redirect preserves User-Agent and Referer until CDN target")
@@ -204,6 +209,112 @@ struct BaiduPanStreamResolverTests {
             if mode == "dlink" { #expect(box.joined.contains("empty dlink")) }
             if mode == "location" { #expect(box.joined.contains("Location")) }
         }
+    }
+
+    @Test("A file replaced under the same name is found again although the folder's listing was kept")
+    func aReplacedFileIsListedAgain() async throws {
+        final class Server: @unchecked Sendable {
+            private let lock = NSLock()
+            private var id = 101, lists = 0
+            func replace() { lock.withLock { id = 202 } }
+            func list() -> Int { lock.withLock { lists += 1; return id } }
+            var current: Int { lock.withLock { id } }
+            var listCalls: Int { lock.withLock { lists } }
+        }
+        let server = Server()
+        let fixtureID = UUID().uuidString
+        BaiduRedirectTestProtocol.register(id: fixtureID) { request in
+            let url = request.url!
+            if request.httpMethod == "HEAD" { return (302, ["Location": "https://cdn.baidupcs.com\(url.path)"], Data()) }
+            if url.path.contains("multimedia") {
+                let asked = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "fsids" }?.value
+                guard asked == "[\(server.current)]" else { return (200, [:], Data(#"{"errno":0,"list":[]}"#.utf8)) }
+                return (200, [:], Data(#"{"errno":0,"list":[{"dlink":"https://d.pcs.baidu.com/file/\#(server.current)"}]}"#.utf8))
+            }
+            return (200, [:], Data(#"{"errno":0,"list":[{"server_filename":"01.flac","fs_id":\#(server.list())}]}"#.utf8))
+        }
+        defer { BaiduRedirectTestProtocol.unregister(id: fixtureID) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [BaiduRedirectTestProtocol.self]
+        config.httpAdditionalHeaders = ["X-Baidu-Fixture": fixtureID]
+        let source = MusicSource(id: UUID().uuidString, name: "Baidu", type: .baiduPan)
+        let resolver = BaiduPanStreamResolver(session: URLSession(configuration: config), quotaRegistry: RequestQuotaRegistry())
+        let song = Song(id: "01", title: "01", fileFormat: .flac, filePath: "/Album/01.flac", sourceID: source.id)
+        let first = try await resolver.resolve(for: song, source: source, credential: SourceCredential(token: "tok"))
+        #expect(first.url.path == "/file/101")
+        server.replace()
+        let second = try await resolver.resolve(for: song, source: source, credential: SourceCredential(token: "tok"))
+        #expect(second.url.path == "/file/202")
+        #expect(server.listCalls == 2)
+    }
+
+    @Test("Sibling audio and cover.jpg reuse cached directory listing and refresh once on cache miss")
+    func siblingFilesReuseCachedDirectoryListingAndRefreshOnMiss() async throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var listCalls = 0
+            var includeThirdTrack = false
+            func recordList() -> Bool {
+                lock.withLock {
+                    listCalls += 1
+                    return includeThirdTrack
+                }
+            }
+        }
+        let state = Counter()
+        let fixtureID = UUID().uuidString
+        BaiduRedirectTestProtocol.register(id: fixtureID) { request in
+            let url = request.url!
+            if request.httpMethod == "HEAD" {
+                return (302, ["Location": "https://cdn.baidupcs.com\(url.path)"], Data())
+            }
+            if url.path.contains("multimedia") {
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let fsids = query.first(where: { $0.name == "fsids" })?.value ?? "[0]"
+                let id = fsids.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                return (200, [:], Data(#"{"errno":0,"list":[{"dlink":"https://d.pcs.baidu.com/file/\#(id)"}]}"#.utf8))
+            }
+            let includeThird = state.recordList()
+            var items: [[String: Any]] = [
+                ["server_filename": "01.flac", "fs_id": 101],
+                ["server_filename": "02.flac", "fs_id": 102],
+                ["server_filename": "cover.jpg", "fs_id": 109],
+            ]
+            if includeThird {
+                items.append(["server_filename": "03.flac", "fs_id": 103])
+            }
+            return (200, [:], try JSONSerialization.data(withJSONObject: ["errno": 0, "list": items]))
+        }
+        defer { BaiduRedirectTestProtocol.unregister(id: fixtureID) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [BaiduRedirectTestProtocol.self]
+        config.httpAdditionalHeaders = ["X-Baidu-Fixture": fixtureID]
+        let session = URLSession(configuration: config)
+
+        let source = MusicSource(id: UUID().uuidString, name: "Baidu", type: .baiduPan)
+        let resolver = BaiduPanStreamResolver(session: session, quotaRegistry: RequestQuotaRegistry())
+        let cred = SourceCredential(token: "tok")
+
+        for (name, expectedID) in [("01.flac", "101"), ("02.flac", "102"), ("cover.jpg", "109")] {
+            let item = Song(id: name, title: name, fileFormat: .flac, filePath: "/Album/\(name)", sourceID: source.id)
+            let stream = try await resolver.resolve(for: item, source: source, credential: cred)
+            #expect(stream.url.absoluteString == "https://cdn.baidupcs.com/file/\(expectedID)")
+            #expect(stream.headers["User-Agent"] == "pan.baidu.com")
+            #expect(stream.headers["Referer"] == "https://pan.baidu.com/")
+        }
+        #expect(state.listCalls == 1)
+
+        state.includeThirdTrack = true
+        let added = Song(id: "03", title: "03", fileFormat: .flac, filePath: "/Album/03.flac", sourceID: source.id)
+        let refreshedStream = try await resolver.resolve(for: added, source: source, credential: cred)
+        #expect(refreshedStream.url.absoluteString == "https://cdn.baidupcs.com/file/103")
+        #expect(state.listCalls == 2)
+
+        await resolver.invalidateSession(sourceID: source.id)
+        let afterInvalidate = Song(id: "01", title: "01", fileFormat: .flac, filePath: "/Album/01.flac", sourceID: source.id)
+        _ = try await resolver.resolve(for: afterInvalidate, source: source, credential: cred)
+        #expect(state.listCalls == 3)
     }
 }
 

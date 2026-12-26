@@ -27,6 +27,9 @@ actor TVSourceAssetReader {
 
     deinit { session.invalidateAndCancel() }
 
+    /// 连不上、登录被拒的文件类来源,见 `TVFileSourceRest`。
+    private var fileSourceRest = TVFileSourceRest()
+
     private struct CachedConnector {
         let identity: String
         let connector: any MusicSourceConnector
@@ -43,8 +46,13 @@ actor TVSourceAssetReader {
 
     nonisolated static func supports(_ type: MusicSourceType) -> Bool {
         type.isSubsonicFamily
-            || [.jellyfin, .emby, .plex, .songloft, .synology, .synologyAudioStation, .audiobookshelf, .tingReader]
-                .contains(type)
+            || [.jellyfin, .emby, .plex, .songloft, .synologyAudioStation, .audiobookshelf, .tingReader].contains(type)
+            || supportsFileArtwork(type)
+    }
+
+    nonisolated static func supportsFileArtwork(_ type: MusicSourceType) -> Bool {
+        TVMetadataReaderPool.resolvedStreamTypes.contains(type)
+            || [.smb, .nfs, .ftp, .sftp, .local].contains(type)
     }
 
     private final class CachedAudiobookshelfClient {
@@ -379,28 +387,10 @@ actor TVSourceAssetReader {
     }
 
     func artworkData(reference: String, source: MusicSource, credential: SourceCredential?, maximumBytes: Int, maximumPixels: Int = 480) async -> Data? {
-        if source.type == .synology {
-            // 文件源保存的是 NAS 上的图片路径,须和音频一样通过 File Station 鉴权读取。
-            guard reference.hasPrefix("/"), !reference.hasPrefix("//"), maximumBytes > 0 else { return nil }
-            let artwork = Song(id: "artwork:\(source.id):\(reference)", title: "", fileFormat: .mp3,
-                               filePath: reference, sourceID: source.id)
-            do {
-                let resolved = try await registry.resolve(for: artwork, source: source, credential: credential)
-                var request = URLRequest(url: resolved.url)
-                for (name, value) in resolved.headers { request.setValue(value, forHTTPHeaderField: name) }
-                let (data, response) = try await StreamResolverHTTPTransport.data(
-                    for: request, session: session, maximumBytes: maximumBytes
-                )
-                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                    pdiag("🖼️ tv artwork fetch failed source=\(source.type.rawValue) ref=\(reference) "
-                        + "http=\((response as? HTTPURLResponse)?.statusCode ?? 0)")
-                    return nil
-                }
-                return data
-            } catch {
-                pdiag("🖼️ tv artwork fetch failed source=\(source.type.rawValue) ref=\(reference) error=\(error.localizedDescription)")
-                return nil
-            }
+        // 封面库自己起的文件名不去问:源里没有这个文件。
+        guard SourceArtworkPolicy.canAskSource(for: reference) else { return nil }
+        if Self.supportsFileArtwork(source.type) {
+            return await fileArtworkData(reference: reference, source: source, credential: credential, maximumBytes: maximumBytes)
         }
         let routes = await routeCandidates(for: source)
         // A route that dropped the connection mid-transfer says nothing about
@@ -449,6 +439,101 @@ actor TVSourceAssetReader {
             }
         }
         return nil
+    }
+
+    private func fileArtworkData(
+        reference: String,
+        source: MusicSource,
+        credential: SourceCredential?,
+        maximumBytes: Int
+    ) async -> Data? {
+        guard maximumBytes > 0,
+              !reference.isEmpty,
+              !reference.contains("://"),
+              !reference.hasPrefix("//"),
+              !MetadataAssetStore.isLocalCoverFileName(reference) else { return nil }
+        if !source.type.usesOpaqueDirectoryIdentifiers, source.type != .s3 {
+            // NFS 的路径是「nfs::<共享>::<文件>」,不以「/」开头。
+            guard reference.hasPrefix("/") || (source.type == .nfs && reference.hasPrefix("nfs::")) else { return nil }
+        }
+        // 所有来源的封面共用两个后台名额:一台关着的 NAS 每张都等到超时,别的源的封面就全排在后面。
+        guard !fileSourceRest.isResting(source.id, credential: credential) else { return nil }
+        let startedAt = ContinuousClock.now
+        var interrupted = false
+        defer {
+            if interrupted {
+                SourceArtworkFailureRetention.shared.recordInterruptedTransfer(sourceID: source.id, reference: reference)
+            } else if !Task.isCancelled {
+                SourceArtworkFailureRetention.shared.recordSettledLoad(sourceID: source.id, reference: reference)
+            }
+        }
+        if let reader = TVPlaybackCoordinator.makeDirectReader(
+            source: source, filePath: reference, credential: credential
+        ) {
+            do {
+                let count = try await reader.contentLength()
+                guard count > 0, count <= Int64(maximumBytes) else {
+                    await reader.close()
+                    return nil
+                }
+                let data = try await reader.read(offset: 0, length: count)
+                await reader.close()
+                fileSourceRest.succeeded(source.id)
+                return data
+            } catch is CancellationError {
+                await reader.close()
+                return nil
+            } catch {
+                if PlainHTTPClient.isInterruptedExchange(error) { interrupted = true }
+                fileSourceRest.failed(source.id, credential: credential, error: error, elapsed: startedAt.duration(to: .now))
+                await reader.close()
+                pdiag("🖼️ tv artwork fetch failed source=\(source.type.rawValue) ref=\(reference) error=\(error.localizedDescription)")
+                return nil
+            }
+        }
+        guard TVMetadataReaderPool.resolvedStreamTypes.contains(source.type) else { return nil }
+        let artwork = Song(
+            id: "artwork:\(source.id):\(reference)",
+            title: (reference as NSString).lastPathComponent,
+            fileFormat: .mp3,
+            filePath: reference,
+            sourceID: source.id
+        )
+        do {
+            let resolved = try await BaiduPanStreamResolver.$diagnosticLogger.withValue({ plog($0) }) {
+                try await registry.resolve(for: artwork, source: source, credential: credential)
+            }
+            var request = URLRequest(url: resolved.url)
+            for (name, value) in resolved.headers { request.setValue(value, forHTTPHeaderField: name) }
+            let (data, response) = try await StreamResolverHTTPTransport.data(
+                for: request, session: session, maximumBytes: maximumBytes
+            )
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                pdiag("🖼️ tv artwork fetch failed source=\(source.type.rawValue) ref=\(reference) "
+                    + "http=\((response as? HTTPURLResponse)?.statusCode ?? 0)")
+                if let status = (response as? HTTPURLResponse)?.statusCode {
+                    fileSourceRest.failed(source.id, credential: credential, error: HTTPResponseFailure(statusCode: status),
+                                          elapsed: startedAt.duration(to: .now))
+                }
+                return nil
+            }
+            fileSourceRest.succeeded(source.id)
+            return data
+        } catch is CancellationError {
+            return nil
+        } catch {
+            if PlainHTTPClient.isInterruptedExchange(error) { interrupted = true }
+            fileSourceRest.failed(source.id, credential: credential, error: error, elapsed: startedAt.duration(to: .now))
+            pdiag("🖼️ tv artwork fetch failed source=\(source.type.rawValue) ref=\(reference) error=\(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    /// 存进封面库的那一份:文件夹里的原图常有好几 MB,电视上只留缩好的,免得几千张把缓存占满。动图照原样存。
+    nonisolated static func storableCover(_ data: Data, source: MusicSource?) async -> Data {
+        guard let source, supportsFileArtwork(source.type), data.count > 600_000,
+              !LibraryArtworkImageProcessor.isValidStoredArtwork(data, validateAnimation: true) else { return data }
+        return await Task.detached(priority: .utility) { LibraryArtworkImageProcessor.process(data) }.value ?? data
     }
 
     func lyrics(path: String, source: MusicSource, credential: SourceCredential?) async -> ServerLyricsReadResult {
@@ -631,6 +716,29 @@ actor TVSourceAssetReader {
         audioStationClients[source.id] = CachedAudioStationClient(identity: identity, client: client)
         return client
     }
+
+    /// Invalidates cached connectors, protocol clients, and intro/outro snapshots for deleted,
+    /// disabled, or reconfigured sources so sessions and memory do not linger after removal.
+    func invalidate(sourceIDs: Set<String>) async {
+        guard !sourceIDs.isEmpty else { return }
+        for id in sourceIDs {
+            if let stale = connectors.removeValue(forKey: id) {
+                await stale.connector.disconnect()
+            }
+            if let stale = audioStationClients.removeValue(forKey: id) {
+                await stale.client.invalidateSession()
+            }
+            if let stale = audiobookshelfClients.removeValue(forKey: id) {
+                await stale.client.invalidateSession()
+            }
+            if let stale = tingReaderClients.removeValue(forKey: id) {
+                await stale.client.invalidateSession()
+            }
+        }
+        tingReaderSkipSnapshots = tingReaderSkipSnapshots.filter { key, _ in
+            !sourceIDs.contains { id in key == id || key.hasPrefix(id + ":") || key.hasPrefix(id + "|") }
+        }
+    }
 }
 
 @MainActor
@@ -645,6 +753,7 @@ extension TVStore {
         await TVArtworkLoader.shared.refreshFocusedCover(songID: song.id, reference: song.coverArtFileName,
             source: source, fnMusicClient: source.flatMap { fnMusicClient(for: $0.id) },
             credentialProvider: credentialProvider)
+        if let source, !Task.isCancelled { await recoverMissingCover(for: song, source: source) }
     }
 
     /// `sourceID` 给不在曲库里的封面用(歌单自带的服务端封面,`songID` 是 `playlist:<id>`):
@@ -680,6 +789,82 @@ extension TVStore {
             )
         }
         return data
+    }
+}
+
+/// 文件类来源连不上、登录被拒以后先歇一会儿,这段时间里它的封面不去问:免得一张张等到超时,也免得错的密码
+/// 试上几十遍被 NAS 封掉。头一次歇一分钟,接着还不行歇五分钟;换了凭据、读成一张就清掉。
+struct TVFileSourceRest {
+    private struct Record {
+        var credential: SourceCredential?
+        var until: ContinuousClock.Instant
+    }
+    private var records: [String: Record] = [:]
+
+    func isResting(_ sourceID: String, credential: SourceCredential?, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let record = records[sourceID], record.credential == credential else { return false }
+        return record.until > now
+    }
+
+    mutating func succeeded(_ sourceID: String) { records[sourceID] = nil }
+
+    mutating func failed(
+        _ sourceID: String, credential: SourceCredential?, error: Error, elapsed: Duration, now: ContinuousClock.Instant = .now
+    ) {
+        guard Self.concernsWholeSource(error, elapsed: elapsed) else { return }
+        let isRepeated = records[sourceID].map { $0.credential == credential } ?? false
+        records[sourceID] = Record(credential: credential, until: now.advanced(by: .seconds(isRepeated ? 300 : 60)))
+    }
+
+    /// 只有这一个文件读不了(没有、没权限)的不算;等了八秒以上才失败的当作连不上。
+    static func concernsWholeSource(_ error: Error, elapsed: Duration) -> Bool {
+        if elapsed >= .seconds(8) { return true }
+        if let failure = error as? HTTPResponseFailure { return failure.statusCode == 401 }
+        if let failure = error as? StreamResolveError { return failure == .authFailed }
+        if case SourceError.authenticationFailed = error { return true }
+        guard let failure = error as? URLError else { return false }
+        return [.timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet,
+                .networkConnectionLost, .userAuthenticationRequired].contains(failure.code)
+    }
+}
+
+enum TVAlbumCoverFallbackPolicy {
+    /// 这个引用指的是服务器自己给的封面(飞牛、Navidrome、网址等)。这种封面暂时读不出来时留占位再试,
+    /// 不拿在线按名字搜到的顶上:搜到的常是另一个版本,顶上以后还不会换回来。
+    static func isServerCover(_ reference: String?) -> Bool {
+        guard let reference, !reference.isEmpty else { return false }
+        return SourceArtworkPolicy.isOpaqueCoverReference(reference) || FnMusicAPIProtocol.coverID(from: reference) != nil
+            || SubsonicArtworkPolicy.coverArtID(reference: reference) != nil || reference.contains("://")
+    }
+
+    static func prefersCachedAlbumCoverBeforeSongSource(
+        presentationRole: ArtworkPresentationRole,
+        coverKey: String,
+        sourceID: String?,
+        coverRef: String?
+    ) -> Bool {
+        presentationRole != .animatedHero
+            && !coverKey.isEmpty
+            && !SourceArtworkPolicy.hasReference(sourceID: sourceID, reference: coverRef)
+            && !StoredArtworkOrigin.preservesLocalChoice(coverRef)
+    }
+
+    static func resolveAfterSongCoverMiss(
+        coverKey: String,
+        artist: String,
+        album: String,
+        coverRef: String? = nil,
+        animationCacheKey: String? = nil,
+        assets: MetadataAssetStore = .shared,
+        loader: TVArtworkLoader = .shared
+    ) async -> Data? {
+        guard !coverKey.isEmpty, !isServerCover(coverRef), !Task.isCancelled else { return nil }
+        if let cached = await assets.cachedAlbumCover(forAlbumID: coverKey),
+           let data = await loader.preparedAlbumArtwork(cached, albumID: coverKey, animationCacheKey: animationCacheKey) {
+            return data
+        }
+        guard !Task.isCancelled else { return nil }
+        return await loader.cover(key: coverKey, artist: artist, album: album)
     }
 }
 

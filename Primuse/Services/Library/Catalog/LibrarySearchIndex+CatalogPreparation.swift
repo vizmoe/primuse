@@ -18,6 +18,24 @@ struct LibrarySearchCatalogSource: Sendable {
 }
 
 extension LibrarySearchIndex {
+    /// 命中里去掉「不放进资料库」的(`hidden`)再截到 `limit`。它们照旧在索引里,改回来不用重建;直接截的话,一大堆看不见的
+    /// 会把看得见的挤掉。先按要的条数取,不够再放宽,最多看 `LibraryScale.maxMaterializedRows` 条。`fetch` 按名次取前几条。
+    static func shownHits(
+        limit: Int, hiding hidden: (@Sendable ([String]) -> Set<String>)?, _ fetch: (Int) throws -> [String]
+    ) rethrows -> [String] {
+        guard let hidden else { return try fetch(limit) }
+        var window = limit
+        while true {
+            let ids = try fetch(window)
+            let dropped = hidden(ids)
+            let shown = dropped.isEmpty ? ids : ids.filter { !dropped.contains($0) }
+            if shown.count >= limit || ids.count < window || window >= LibraryScale.maxMaterializedRows {
+                return Array(shown.prefix(limit))
+            }
+            window = min(window * 8, LibraryScale.maxMaterializedRows)
+        }
+    }
+
     /// 从曲库目录准备的结果。
     enum CatalogPreparationOutcome: Equatable, Sendable {
         /// 不欠准备(或者等的途中别处已经做完了)。
@@ -520,6 +538,7 @@ extension LibrarySearchIndex {
                 }.value
             }
             try Self.confirmUnchanged(catalog, spell: spell, source)
+            let checkSeconds = ProcessInfo.processInfo.systemUptime - startedAt
             try await removeRows(checked.missing, from: table, pool: pool)
             if table == "metadataSearchState" { progress.removed += checked.missing.count }
             progress.lastID = checked.lastID
@@ -528,24 +547,41 @@ extension LibrarySearchIndex {
                 progress.lastID = 0
             }
             if now != nil { await Self.savePruneCheckpoint(progress, in: pool) }
-            try await Self.yieldAfterIndexBatch(startedAt: startedAt)
+            // 删的那几批各自歇过了,这里只补「看」的那一段。把歇着的时间也算成干活,每一段要再多歇四倍:
+            // 旧行一多,后台那几十秒里清不了几段,索引要进出后台好多次才算完,这期间搜歌词每次都得逐首读歌词。
+            try await Self.yieldAfterIndexBatch(startedAt: ProcessInfo.processInfo.systemUptime - checkSeconds)
         }
         await Self.clearPruneCheckpoint(in: pool)
         return (progress.removed, now == nil ? nil : progress.cursor, isResumed)
     }
 
+    /// 干完一批歇一会儿,歇多久按这一批干活的时间算。`startedAt` 只能算到干活开始,不能把前面歇着的也算进来。
+    static func yieldAfterIndexBatch(startedAt: TimeInterval) async throws {
+        let delay = SearchIndexWorkPacing.delay(
+            workSeconds: ProcessInfo.processInfo.systemUptime - startedAt,
+            thermalLevel: ProcessInfo.processInfo.thermalState.rawValue, isLowPower: ProcessInfo.processInfo.isLowPowerModeEnabled
+        )
+        #if DEBUG
+        restObserverForTesting?(delay)
+        #endif
+        try await Task.sleep(for: .seconds(delay))
+    }
+
+    /// 一批一批地删,每删完一批按这一批干活的时间歇。
     private func removeRows(_ ids: [Int64], from table: String, pool: DatabasePool) async throws {
+        let isMetadata = table == "metadataSearchState"
+        let batchSize = isMetadata ? Self.metadataBatchSize : Self.lyricsBatchSize
         do {
-            if table == "metadataSearchState" {
-                try await writeMetadataBatches(songs: [], removed: ids, existing: [:], pool: pool, sourceTypes: [:])
-                return
-            }
-            var start = 0
-            while start < ids.count {
+            for start in stride(from: 0, to: ids.count, by: batchSize) {
                 try Task.checkCancellation()
-                let end = min(ids.count, start + Self.lyricsBatchSize)
-                try Self.removeLyricsDocuments(ids: Array(ids[start..<end]), in: pool)
-                start = end
+                let startedAt = ProcessInfo.processInfo.systemUptime
+                let batch = Array(ids[start..<min(ids.count, start + batchSize)])
+                if isMetadata {
+                    try await writeMetadataBatches(songs: [], removed: batch, existing: [:], pool: pool, sourceTypes: [:])
+                } else {
+                    try Self.removeLyricsDocuments(ids: batch, in: pool)
+                }
+                try await Self.yieldAfterIndexBatch(startedAt: startedAt)
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -713,6 +749,8 @@ extension LibrarySearchIndex {
     nonisolated(unsafe) static var catalogStepRowsForTesting: Int?
     /// 测试:删行那一步一共看过索引的多少行。
     nonisolated(unsafe) static var catalogCheckedRowsForTesting = 0
+    /// 测试:这个任务里每次歇之前报一声要歇几秒。按任务分开:同一进程里别的索引也在歇。
+    @TaskLocal static var restObserverForTesting: (@Sendable (TimeInterval) -> Void)?
 
     /// 测试:索引里的全部内容,一行一个字符串,按表、按行号排好。两条路做出来的索引拿它逐行比。
     func contentsForTesting() throws -> [String] {

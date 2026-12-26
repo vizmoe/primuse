@@ -246,6 +246,138 @@ final class MacKeyboardShortcutTests: XCTestCase {
         XCTAssertNil(store.menuKeyboardShortcut(for: .editCurrentSongTags))
     }
 
+    func testShiftedNonLetterKeyEventsRestoreUnshiftedBaseCharactersAndRejectReservedScreenshotKeys() throws {
+        // US QWERTY Shift+Cmd+3/4/5 report "#"/"$"/"%" in charactersIgnoringModifiers;
+        // normalization restores "3"/"4"/"5" so reserved screenshot validation blocks them.
+        let usTable: [UInt16: String] = [18: "1", 20: "3", 21: "4", 23: "5", 33: "[", 48: "\t"]
+        XCTAssertEqual(
+            MacKeyboardShortcut.normalizedKeyEquivalent(raw: "#", keyCode: 20, hasShift: true, translateUnshifted: { usTable[$0] }),
+            "3"
+        )
+        XCTAssertEqual(
+            MacKeyboardShortcut.normalizedKeyEquivalent(raw: "$", keyCode: 21, hasShift: true, translateUnshifted: { usTable[$0] }),
+            "4"
+        )
+        XCTAssertEqual(
+            MacKeyboardShortcut.normalizedKeyEquivalent(raw: "%", keyCode: 23, hasShift: true, translateUnshifted: { usTable[$0] }),
+            "5"
+        )
+        XCTAssertEqual(
+            MacKeyboardShortcut.normalizedKeyEquivalent(raw: "!", keyCode: 18, hasShift: true, translateUnshifted: { usTable[$0] }),
+            "1"
+        )
+        XCTAssertEqual(
+            MacKeyboardShortcut.normalizedKeyEquivalent(raw: "{", keyCode: 33, hasShift: true, translateUnshifted: { usTable[$0] }),
+            "["
+        )
+        XCTAssertEqual(
+            MacKeyboardShortcut.normalizedKeyEquivalent(raw: "\u{19}", keyCode: 48, hasShift: true, translateUnshifted: { usTable[$0] }),
+            "\t"
+        )
+        // Letters, AZERTY digits, space, and arrows stay untouched.
+        XCTAssertEqual(
+            MacKeyboardShortcut.normalizedKeyEquivalent(raw: "S", keyCode: 1, hasShift: true, translateUnshifted: { _ in "x" }),
+            "S"
+        )
+        XCTAssertEqual(
+            MacKeyboardShortcut.normalizedKeyEquivalent(raw: "3", keyCode: 20, hasShift: true, translateUnshifted: { _ in "\"" }),
+            "3"
+        )
+        XCTAssertEqual(
+            MacKeyboardShortcut.normalizedKeyEquivalent(raw: "\u{F703}", keyCode: 124, hasShift: true, translateUnshifted: { _ in "x" }),
+            "\u{F703}"
+        )
+
+        let shiftCmd3 = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command, .shift],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "#",
+            charactersIgnoringModifiers: "#",
+            isARepeat: false,
+            keyCode: 20
+        ))
+        let captured3 = MacKeyboardShortcut.appKitShortcut(from: shiftCmd3)
+        XCTAssertEqual(MacGlobalHotKeyPolicy.validate(captured3), .reserved)
+
+        let shiftCmd1 = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command, .shift],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "!",
+            charactersIgnoringModifiers: "!",
+            isARepeat: false,
+            keyCode: 18
+        ))
+        let captured1 = MacKeyboardShortcut.appKitShortcut(from: shiftCmd1)
+        XCTAssertEqual(captured1.keyCode, 18)
+        XCTAssertNotEqual(captured1.keyEquivalent, "!")
+    }
+
+    func testSettingsAndClosedMainWindowKeepModifiedAppLevelMenuShortcutsUnlessEditingOrRecording() {
+        let suiteName = "primuse.tests.macShortcutsAppLevel.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = MacKeyboardShortcutStore(
+            defaults: defaults,
+            observesWindowContext: false,
+            acceptsWindow: PrimuseAppDelegate.acceptsKeyboardShortcut(in:),
+            acceptsAppLevelWindow: PrimuseAppDelegate.acceptsAppLevelWindowShortcut(in:)
+        )
+
+        // Main window closed (keyWindow == nil): app-level shortcuts stay enabled, main-window ones stay nil.
+        store.observeKeyWindow(nil)
+        XCTAssertFalse(store.isEligibleWindow)
+        XCTAssertTrue(store.allowsAppLevelWindowShortcuts)
+        XCTAssertNotNil(store.menuKeyboardShortcut(for: .openMainWindow))
+        XCTAssertNotNil(store.menuKeyboardShortcut(for: .showMiniPlayer))
+        XCTAssertNotNil(store.menuKeyboardShortcut(for: .showDesktopLyrics))
+        XCTAssertNotNil(store.menuKeyboardShortcut(for: .toggleFullScreenPlayer))
+        XCTAssertNotNil(store.menuKeyboardShortcut(for: .openEqualizer))
+        XCTAssertNil(store.menuKeyboardShortcut(for: .previousTrack))
+        XCTAssertNil(store.menuKeyboardShortcut(for: .focusSearch))
+
+        // Settings window focused (not editing text, not recording): same app-level allowance.
+        let settingsWindow = StubMainWindow()
+        settingsWindow.setFrameAutosaveName("PrimuseSettings")
+        let searchField = NSTextField(frame: NSRect(x: 12, y: 12, width: 200, height: 24))
+        searchField.isEditable = true
+        settingsWindow.contentView?.addSubview(searchField)
+
+        store.observeKeyWindow(settingsWindow)
+        XCTAssertFalse(store.isEligibleWindow)
+        XCTAssertTrue(store.allowsAppLevelWindowShortcuts)
+        XCTAssertNotNil(store.menuKeyboardShortcut(for: .openMainWindow))
+        XCTAssertNil(store.menuKeyboardShortcut(for: .previousTrack))
+
+        // Focusing a text field in Settings suspends even app-level shortcuts.
+        XCTAssertTrue(settingsWindow.makeFirstResponder(searchField))
+        XCTAssertTrue(store.isEditingText)
+        XCTAssertNil(store.menuKeyboardShortcut(for: .openMainWindow))
+        XCTAssertTrue(settingsWindow.makeFirstResponder(nil))
+        XCTAssertNotNil(store.menuKeyboardShortcut(for: .openMainWindow))
+
+        // Recording a shortcut in Settings suspends even app-level shortcuts.
+        store.recordingAction = .openMainWindow
+        XCTAssertNil(store.menuKeyboardShortcut(for: .openMainWindow))
+        store.recordingAction = nil
+        XCTAssertNotNil(store.menuKeyboardShortcut(for: .openMainWindow))
+
+        // Scrape window, panels, and sheets remain blocked for all shortcuts.
+        let scrapeWindow = StubMainWindow()
+        scrapeWindow.setFrameAutosaveName(ScrapeWindowController.frameAutosaveName)
+        store.observeKeyWindow(scrapeWindow)
+        XCTAssertFalse(store.allowsAppLevelWindowShortcuts)
+        XCTAssertNil(store.menuKeyboardShortcut(for: .openMainWindow))
+    }
+
     func testLyricsEditorShortcutGatesBlockTranscriptionAndSyllableFocus() {
         XCTAssertFalse(LyricsEditorView.hasModalSubpanelForShortcuts())
         XCTAssertTrue(LyricsEditorView.hasModalSubpanelForShortcuts(isTranscribingAudio: true))
@@ -447,6 +579,198 @@ final class MacKeyboardShortcutTests: XCTestCase {
         ))
         XCTAssertEqual(closedNowPlaying, 1)
         XCTAssertEqual(pathDepth, 1)
+    }
+
+    private func openWindow<Page: View>(_ page: Page) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: page)
+        window.orderFront(nil)
+        return window
+    }
+
+    private func closeWindow(_ window: NSWindow) {
+        window.orderOut(nil)
+        window.contentView = nil
+        window.close()
+    }
+
+    private func waitUntil(
+        _ step: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool
+    ) async throws {
+        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(), step, file: file, line: line)
+    }
+
+    /// 页面自己画的返回键也算一层：⌘[ 退的是它，走的是最新那份动作；侧栏再点当前那一项靠它知道还没到最上面（#658）。
+    func testPageDrawnBackButtonsTakePartInGoingBack() async throws {
+        let routeSwitch = MacRouteSwitch()
+        let probe = PageDrawnBackProbe()
+        let window = openWindow(PageDrawnBackPage(probe: probe).environment(\.macDetailBackRouter, routeSwitch))
+        defer { closeWindow(window) }
+
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(routeSwitch.canPopDetail, "the section's own page has nothing to go back to")
+        probe.folders = ["Harbour"]
+        try await waitUntil("an open folder counts") { routeSwitch.canPopDetail }
+        probe.folders = ["Harbour", "Pier Nine"]
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(routeSwitch.popDetailIfPossible())
+        XCTAssertEqual(probe.folders, ["Harbour"], "one level up, not all the way")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(routeSwitch.popDetailIfPossible())
+        XCTAssertEqual(probe.folders, [])
+        try await waitUntil("back at the section's own page") { !routeSwitch.canPopDetail }
+
+        // 真的目录页上那个返回键也登记了。
+        window.contentView = NSHostingView(rootView: HomeFolderBrowser(showsInlineBack: true)
+            .environment(HomeDiscoveryModel())
+            .applyPrimuseEnvironments()
+            .environment(\.macDetailBackRouter, routeSwitch))
+        try await waitUntil("the folder page counts") { routeSwitch.canPopDetail }
+        window.contentView = nil
+        try await waitUntil("the folder page is gone") { !routeSwitch.canPopDetail }
+    }
+
+    /// 页面换了样子（读着、读好了、读不出来），登记的还是那一份：新的样子先出现、旧的才离开，不能跟着旧的一起撤了。
+    /// 到了这一栏的最上面就没有可退的，再往里点又有了。
+    func testGoingBackStaysRegisteredWhileThePageChangesShape() async throws {
+        let routeSwitch = MacRouteSwitch()
+        let probe = PageDrawnBackProbe()
+        probe.folders = ["Harbour"]
+        let window = openWindow(PageLevelBackPage(probe: probe).environment(\.macDetailBackRouter, routeSwitch))
+        defer { closeWindow(window) }
+        try await waitUntil("an open folder counts") { routeSwitch.canPopDetail }
+        for isLoaded in [true, false, true] {
+            probe.isLoaded = isLoaded
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertTrue(routeSwitch.canPopDetail, "loaded: \(isLoaded)")
+        }
+        XCTAssertTrue(routeSwitch.popDetailIfPossible())
+        XCTAssertEqual(probe.folders, [])
+        try await waitUntil("nothing left to go back to") { !routeSwitch.canPopDetail }
+        probe.folders = ["Orchard"]
+        try await waitUntil("another folder counts again") { routeSwitch.canPopDetail }
+    }
+
+    /// 一档本地节目往下滚，返回键那一行滚走就没了，这一页照样退得回去，侧栏点「播客」也有反应。
+    func testAScrolledPodcastShowCanStillBeLeft() async throws {
+        let songs = (1...150).map { (number: Int) in
+            Song(id: "harbour-talks-\(number)", title: "Talk \(number)", albumTitle: "Harbour Talks", artistName: "Mira Holt",
+                 trackNumber: number, duration: 900, fileFormat: .mp3,
+                 filePath: "/shows/Harbour Talks/\(number).mp3", sourceID: "attic-shelf", genre: "Podcast")
+        }
+        let show = try XCTUnwrap(SpokenWordBookGrouping.books(from: songs.map { song in
+            SpokenWordBookItem(id: song.id, title: song.title, albumTitle: song.albumTitle, artist: song.artistName,
+                               trackNumber: song.trackNumber, duration: song.duration, fileName: song.filePath, sourceID: song.sourceID)
+        }).first)
+        let routeSwitch = MacRouteSwitch()
+        var left = 0
+        let window = openWindow(
+            LocalPodcastShowDetailView(entry: .init(book: show, songs: songs), onMacInlineBack: { left += 1 })
+                .applyPrimuseEnvironments()
+                .environment(\.macDetailBackRouter, routeSwitch)
+        )
+        defer { closeWindow(window) }
+        try await waitUntil("the show counts") { routeSwitch.canPopDetail }
+        try await scrollToTheEnd(of: window)
+        XCTAssertTrue(routeSwitch.canPopDetail, "the row with the back button has scrolled away")
+        XCTAssertTrue(routeSwitch.popDetailIfPossible())
+        XCTAssertEqual(left, 1)
+    }
+
+    /// 歌曲页按文件夹列着：打开的文件夹往下滚也一样；一层层退到最上面就不算了。
+    func testAScrolledFolderOnTheSongsPageCanStillBeLeft() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SongsFolderBack-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let library = closingAtTeardown(MusicLibrary(storageDirectory: folder.appendingPathComponent("library")))
+        await library.whenReady()
+        let sources = SourcesStore(storageDirectoryURL: folder.appendingPathComponent("sources"))
+        sources.add(MusicSource(id: "attic-shelf", name: "Attic Shelf", type: .webdav,
+                                extraConfig: MusicSource.encodeScannedDirectories(["/music"], into: nil, type: .webdav)))
+        await library.addSongsAndWaitForCatalog((1...150).map { (number: Int) in
+            Song(id: "low-tide-\(number)", title: "Take \(number)", albumTitle: "Low Tide", artistName: "Mira Holt",
+                 trackNumber: number, duration: 180, fileFormat: .flac,
+                 filePath: "/music/Harbour/\(number).flac", sourceID: "attic-shelf")
+        })
+        let browseKey = LibrarySongBrowseModePreference.storageKey
+        let previousBrowse = UserDefaults.standard.object(forKey: browseKey)
+        defer { UserDefaults.standard.set(previousBrowse, forKey: browseKey) }
+        UserDefaults.standard.set(LibrarySongBrowseMode.folder.rawValue, forKey: browseKey)
+
+        let routeSwitch = MacRouteSwitch()
+        let window = openWindow(
+            SongsFolderPage()
+                .environment(library).environment(sources)
+                .applyPrimuseEnvironments()
+                .environment(\.macDetailBackRouter, routeSwitch)
+        )
+        defer { closeWindow(window) }
+        try await waitUntil("the folder of the located song is open") { routeSwitch.canPopDetail }
+        try await scrollToTheEnd(of: window)
+        XCTAssertTrue(routeSwitch.canPopDetail, "the bar with the back button has scrolled away")
+        for _ in 0..<4 where routeSwitch.canPopDetail {
+            XCTAssertTrue(routeSwitch.popDetailIfPossible())
+            try await Task.sleep(for: .milliseconds(400))
+        }
+        XCTAssertFalse(routeSwitch.canPopDetail, "back at the top of Songs")
+    }
+
+    private func scrollToTheEnd(of window: NSWindow) async throws {
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews(in: $0) }
+        }
+        func height(_ scroll: NSScrollView) -> CGFloat { scroll.documentView?.frame.height ?? 0 }
+        var isLongEnough = false
+        for _ in 0..<8 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            if let scroll = window.contentView.map({ scrollViews(in: $0) })?.max(by: { height($0) < height($1) }) {
+                isLongEnough = height(scroll) > scroll.contentSize.height * 3
+                scroll.contentView.scroll(to: CGPoint(x: 0, y: max(0, height(scroll) - scroll.contentSize.height)))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        XCTAssertTrue(isLongEnough, "the page has to be long enough to scroll its first row away")
+    }
+}
+
+/// 歌曲页，一出来就定位到一首歌：按文件夹列着时会打开它所在的文件夹。
+private struct SongsFolderPage: View {
+    @State private var request: SongLibraryLocationRequest? = SongLibraryLocationRequest(songID: "low-tide-1")
+
+    var body: some View { SongListView(locationRequest: $request) }
+}
+
+@MainActor @Observable
+private final class PageDrawnBackProbe {
+    var folders: [String] = []
+    var isLoaded = false
+}
+
+/// 登记挂在整页上，页面自己在几种样子之间换。
+private struct PageLevelBackPage: View {
+    let probe: PageDrawnBackProbe
+
+    var body: some View {
+        Group {
+            if probe.isLoaded { Text(verbatim: "Loaded") } else { ProgressView() }
+        }
+        .macDetailBack(probe.folders.isEmpty ? nil : { probe.folders.removeLast() })
+    }
+}
+
+private struct PageDrawnBackPage: View {
+    let probe: PageDrawnBackProbe
+
+    var body: some View {
+        if let current = probe.folders.last {
+            Button("Back") {}
+                .macDetailBack { probe.folders.removeAll { $0 == current } }
+        } else {
+            Color.clear
+        }
     }
 }
 

@@ -77,13 +77,20 @@ struct LibraryGroupingDifferentialTests {
 
     static func referenceSnapshot(_ model: Model) -> Snapshot {
         let configuration = model.configuration
+        // 标成「不放进资料库」的:行还在,哪儿都不列。
+        func isExcluded(_ song: Song) -> Bool { configuration.classification.kind(of: song) == .excluded }
+        // 标成「其他」的:看得见,只是不进音乐的列表,专辑、艺人的首数里也没有。
+        func isFolderOnly(_ song: Song) -> Bool {
+            !configuration.classification.collectionOnlySongIDs.contains(song.id)
+                && configuration.classification.kind(of: song) == .folderOnly
+        }
         let folders = AlbumArtistFolderIndex(parentsBySource: model.folderParents)
         let inferred = LibraryGroupingReference.inferredAlbumArtists(
             for: model.songs, folders: folders, configuration: configuration.artistNames
         )
         let derived = LibraryGroupingReference.computeAlbumsAndArtists(
             songs: model.songs, configuration: configuration.artistNames, folders: folders,
-            inferredAlbumArtists: inferred, unknownArtist: unknownArtist
+            inferredAlbumArtists: inferred, isExcluded: { isExcluded($0) || isFolderOnly($0) }, unknownArtist: unknownArtist
         )
         // App:整库派生后把每首的 albumID 纠正到分组结果。
         let corrected = model.songs.map { song -> Song in
@@ -92,17 +99,21 @@ struct LibraryGroupingDifferentialTests {
             copy.albumID = albumID
             return copy
         }
-        let visibleSongs = corrected.filter { !model.disabled.contains($0.sourceID) }
+        let enabledSongs = corrected.filter { !model.disabled.contains($0.sourceID) }
+        let visibleSongs = enabledSongs.filter { !isExcluded($0) }
         let lookups = LibraryGroupingReference.makeVisibleLookups(
             songs: visibleSongs, artistNameConfiguration: configuration.artistNames,
             spokenWordClassification: configuration.classification, unknownArtist: unknownArtist
         )
-        let separate = lookups.spokenWordSongIDs.union(lookups.collectionOnlySongIDs).union(lookups.ambientSongIDs)
+        let folderOnlyIDs = Set(visibleSongs.filter(isFolderOnly).map(\.id))
+        let separate = lookups.spokenWordSongIDs.union(lookups.collectionOnlySongIDs).union(lookups.ambientSongIDs).union(folderOnlyIDs)
         let musicSongs = visibleSongs.filter { !separate.contains($0.id) }
         let visible = LibraryGroupingReference.visibleAlbumsAndArtists(
-            albums: derived.albums, artists: derived.artists, visibleCandidates: visibleSongs, musicCandidates: musicSongs,
-            disabledSourceIDs: model.disabled, splitsMusic: !separate.isEmpty,
-            musicArtistIDs: lookups.musicArtistIDs, songIDsByArtistID: lookups.songIDsByArtistID
+            albums: derived.albums, artists: derived.artists,
+            visibleCandidates: visibleSongs.filter { !folderOnlyIDs.contains($0.id) }, musicCandidates: musicSongs,
+            disabledSourceIDs: model.disabled, splitsMusic: !separate.isEmpty || visibleSongs.count != enabledSongs.count,
+            musicArtistIDs: lookups.musicArtistIDs,
+            songIDsByArtistID: lookups.songIDsByArtistID.mapValues { $0.filter { !folderOnlyIDs.contains($0) } }
         )
         let albumArtistIndex = AlbumArtistIndexBuilder.build(
             albums: visible.albums, trackArtists: visible.artists, trackArtistsByID: visible.artistByID,
@@ -117,8 +128,10 @@ struct LibraryGroupingDifferentialTests {
             else if lookups.podcastSongIDs.contains(song.id) { kinds[song.id] = 2 }
             else if lookups.spokenWordSongIDs.contains(song.id) { kinds[song.id] = 1 }
             else if lookups.ambientSongIDs.contains(song.id) { kinds[song.id] = 3 }
+            else if folderOnlyIDs.contains(song.id) { kinds[song.id] = 6 }
             else { kinds[song.id] = 0 }
         }
+        for song in enabledSongs where isExcluded(song) { kinds[song.id] = 5 }
         var books: [String: String] = [:]
         var bookTitles: [String: String] = [:]
         for (kind, members) in [(1, visibleSongs.filter { kinds[$0.id] == 1 }), (2, visibleSongs.filter { kinds[$0.id] == 2 })] {
@@ -289,11 +302,11 @@ struct LibraryGroupingDifferentialTests {
             var albumArtwork: [String: String] = [:]
             for albumID in try String.fetchAll(db, sql: """
                 SELECT DISTINCT a.id FROM song s JOIN album a ON a.key = s.effectiveAlbumRef
-                WHERE s.sourceKey IN (SELECT key FROM source WHERE enabled = 1)
+                WHERE s.kind != 5 AND s.sourceKey IN (SELECT key FROM source WHERE enabled = 1)
                 """) {
                 albumArtwork[albumID] = try String.fetchOne(db, sql: """
                     SELECT id FROM song WHERE effectiveAlbumRef = (SELECT key FROM album WHERE id = ?)
-                    AND sourceKey IN (SELECT key FROM source WHERE enabled = 1)
+                    AND kind != 5 AND sourceKey IN (SELECT key FROM source WHERE enabled = 1)
                     ORDER BY \(LibraryCatalog.artworkFallbackOrder) LIMIT 1
                     """, arguments: [albumID])
             }
@@ -301,12 +314,12 @@ struct LibraryGroupingDifferentialTests {
             for artistID in try String.fetchAll(db, sql: """
                 SELECT DISTINCT r.id FROM songArtistLookup l JOIN artistRef r ON r.ref = l.artistRef
                 JOIN song s ON s.rowid = l.songRowid
-                WHERE s.sourceKey IN (SELECT key FROM source WHERE enabled = 1)
+                WHERE s.kind != 5 AND s.sourceKey IN (SELECT key FROM source WHERE enabled = 1)
                 """) {
                 artistArtwork[artistID] = try String.fetchOne(db, sql: """
                     SELECT id FROM song WHERE rowid IN (SELECT songRowid FROM songArtistLookup
                         WHERE artistRef = (SELECT ref FROM artistRef WHERE id = ?))
-                    AND sourceKey IN (SELECT key FROM source WHERE enabled = 1) ORDER BY \(LibraryCatalog.artworkFallbackOrder) LIMIT 1
+                    AND kind != 5 AND sourceKey IN (SELECT key FROM source WHERE enabled = 1) ORDER BY \(LibraryCatalog.artworkFallbackOrder) LIMIT 1
                     """, arguments: [artistID])
             }
             var folderRows: [Int64: (source: String, parent: Int64, name: String, odd: String, count: Int)] = [:]
@@ -732,7 +745,8 @@ struct LibraryGroupingDifferentialTests {
         let snapshot = store.snapshot
         // 内存里的对法:可见歌曲的(纠正过的)专辑 id。
         let reference = Self.referenceSnapshot(model)
-        let visibleSongs = model.songs.filter { !model.disabled.contains($0.sourceID) }
+        let classification = model.configuration.classification
+        let visibleSongs = model.songs.filter { !model.disabled.contains($0.sourceID) && classification.kind(of: $0) != .excluded }
         let expected = snapshot.resolved(albumIDForSong: { id in
             visibleSongs.first { $0.id == id }.flatMap { reference.effectiveAlbumIDs[$0.id] }
         })

@@ -14,7 +14,7 @@ extension TVStore {
     }
 
     var miniPlayerSubtitle: String {
-        isLiveRadio ? (liveRadioTrack ?? PMString("ext.tv.radio.live")) : nowPlaying.artist
+        isLiveRadio ? (liveRadioTrack ?? PMString("ext.tv.radio.live")) : nowPlayingItemText.subtitle
     }
 
     @discardableResult
@@ -74,7 +74,9 @@ extension TVStore {
                     for: error,
                     station: station
                 )
-                self.scheduleRadioReconnect()
+                if !TVRemoteFailureText.isUserAuthenticationRefusal(error) {
+                    self.scheduleRadioReconnect()
+                }
             }
         }
         return true

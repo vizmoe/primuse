@@ -498,6 +498,7 @@
 "gapless_desc" = "Seamlessly transition between tracks without any silence gap.";
 "auto_continue_similar" = "Keep Playing Similar Songs";
 "auto_continue_similar_footer" = "When the queue ends, songs from your library like the last few keep the music going. They appear under \"Autoplay\" in the queue. Audiobooks, radio and repeat are not affected.";
+"auto_continue_server_radio_footer" = "If Song Radio Source is Server Only or Server First, your server picks what comes after a Song Radio.";
 "music_hold_seek" = "Hold to Seek in Music";
 "music_hold_seek_smooth" = "Smooth";
 "music_hold_seek_accelerate" = "Accelerate";
@@ -2050,6 +2051,7 @@
 "playback_bar_show" = "Show Playback Bar";
 "lock_desktop_lyrics" = "Lock desktop lyrics";
 "desktop_lyrics_click_through" = "Click through desktop lyrics";
+"desktop_lyrics_click_through_hint" = "Click-through enabled · Turn off from the View menu or menu bar";
 "toggle_desktop_lyrics_lock" = "Lock / unlock desktop lyrics";
 "desktop_lyrics_locked" = "Desktop lyrics locked";
 "desktop_lyrics_unlocked" = "Desktop lyrics unlocked";
@@ -3494,6 +3496,12 @@
 "server_favorite_missing_song_id" = "The song is missing a usable server ID.";
 "server_favorite_update_failed_title" = "Couldn’t Update Favorite";
 "server_favorite_update_failed_message" = "The server favorite could not be updated. Primuse resynced or restored the previous state.\n%@";
+"server_song_liked" = "Liked";
+"server_song_unliked" = "Like removed";
+"server_song_like_failed_format" = "Couldn’t like “%1$@”: %2$@";
+"server_song_unlike_failed_format" = "Couldn’t remove the like from “%1$@”: %2$@";
+"server_song_removed_on_device" = "This song was removed from this device. Restore it from the source page first.";
+"server_song_removed_from_library" = "This song was removed from your library.";
 "lock_screen_lyrics" = "Lock Screen Lyrics";
 "lock_screen_lyrics_desc" = "Use the current synchronized lyric as the title in the system Now Playing panel. Control Center, Bluetooth and in-car displays may also show the lyric. Only lyrics you can see on the Primuse player are shown. Apple Music doesn't share its lyrics with other apps, so add lyrics for those songs first.";
 "lock_screen_controls_section" = "Lock Screen & Control Center";
@@ -3904,6 +3912,14 @@
 "metadata_reread_resume" = "Resume";
 "metadata_reread_paused_format" = "Paused: %1$lld / %2$lld";
 "metadata_reread_cancelled_format" = "Cancelled. %lld songs already read were kept.";
+"tag_reread_counting" = "Counting songs…";
+"tag_reread_confirm_message" = "Titles, artists, albums and the artwork inside the files are read again. Your own edits and the artwork you picked stay as they are.";
+"tag_reread_left_out_format" = "Left out (%@): tracks split by a CUE sheet, stream links and songs from music servers have no file tags to read.";
+"tag_reread_large_note" = "This can take a while. You can pause or cancel it on the music source’s page. If you close Primuse, it goes on the next time you open it.";
+"tag_reread_server_tags_format" = "“%@” supplies titles, artists and artwork itself, so Primuse doesn’t read them from the files. Change them there, then scan the source again.";
+"tag_reread_nothing_to_read" = "There are no file tags to read here. Tracks split by a CUE sheet and stream links have none of their own.";
+"tag_reread_already_listed" = "These tags are already being read again.";
+"tag_reread_stopped_note" = "Primuse quit unexpectedly twice in a row while reading at this point, so it has stopped here. Choose Resume to go on.";
 "metadata_status_filter" = "Status Filter";
 "metadata_status_filter_all" = "All";
 "metadata_status_filter_pending" = "Pending";
@@ -5659,7 +5675,12 @@
 "tv_spoken_word_rate_unavailable" = "Playback speed can't be changed when playing through an external device such as AirPlay.";
 "stats_spoken_word_time" = "Audiobook Time";
 "directory_tag_menu_title" = "What’s in This Folder";
-"directory_tag_hint" = "Tap the tag next to a selected folder and choose Audiobooks to put its contents on the audiobook shelf instead of in your music. Subfolders follow the folder above them and can be changed on their own.";
+"directory_tag_hint" = "Tap the tag next to a selected folder and choose Audiobooks to put its contents on the audiobook shelf instead of in your music. Subfolders follow the folder above them and can be changed on their own. Choose Excluded to keep a folder out of the library; its files stay where they are.";
+"directory_tag_folder_only" = "Miscellaneous";
+"directory_tag_folder_only_caption" = "Only shown in folders, not in songs or shuffle";
+"directory_tag_excluded" = "Excluded";
+"directory_tag_excluded_caption" = "Stays out of your library; files aren’t deleted";
+"directory_tag_excluded_drive_caption" = "Hidden from your library once scanning finishes; files aren’t deleted";
 "directory_tag_follows_format" = "Follows “%@”";
 "directory_tag_follows_parent" = "Follows the folder above";
 "home_filter_clear_hint" = "Tap again to show everything";
@@ -5693,6 +5714,22 @@
 "home_spotlight_clear" = "Clear";
 "home_spotlight_all_radio" = "All Stations";
 "home_spotlight_all_books" = "All Audiobooks";
+"home_playlists_manage" = "Playlists on Home";
+"home_playlists_title_header" = "Title";
+"home_playlists_title_footer" = "Shown above this section on Home. Leave it empty to use the usual title.";
+"home_playlists_scope" = "Show";
+"home_playlists_scope_all" = "All Playlists";
+"home_playlists_scope_chosen" = "Chosen Playlists";
+"home_playlists_scope_all_footer" = "In the same order as the Playlists page. Set how many in the Home editor.";
+"home_playlists_scope_chosen_footer_format" = "Home shows them in the order below, up to %d. Drag to reorder.";
+"home_playlists_none_title" = "No Playlists Chosen";
+"home_playlists_none_message" = "Choose the playlists you want on Home, in any order you like.";
+"home_playlists_unavailable_title" = "Chosen Playlists Can’t Be Shown";
+"home_playlists_unavailable_message" = "They may be hidden or deleted, belong to a music source that’s disabled, or not have synced to this device yet. Once available, they return to Home.";
+"home_playlists_choose" = "Choose Playlists";
+"home_playlists_unlisted_format" = "Playlists that can’t be shown now: %d";
+"home_playlists_forget_title" = "Remove These Playlists from Home?";
+"home_playlists_forget_message" = "With iCloud sync on, they’re also removed from Home on your other devices, even where they can still be shown. The playlists themselves aren’t deleted.";
 "menu_bar_lyrics" = "Menu Bar Lyrics";
 "menu_bar_lyrics_description" = "Shows the line being sung next to the Primuse icon in the menu bar. Falls back to the song title when there are no synced lyrics.";
 
@@ -5758,6 +5795,7 @@
 "server_playlist_append_partial_message %lld %lld" = "Added %1$lld songs. %2$lld songs couldn't be matched to a track on the server and weren't added.";
 "server_playlist_removed_locally" = "Removed from this playlist on this device only.";
 "server_playlist_append_footer" = "Songs are added to the playlist on the server. To remove them, edit the playlist on the server.";
+"playlist_add_songs_server_scope_format" = "This playlist is on %@. Only songs from that server can be added.";
 
 // MARK: - Apple TV scraping
 "tv_scrape_match_title" = "Scrape Metadata";
@@ -6658,6 +6696,9 @@
 "catalog_prune_held_format" = "The server catalogue no longer lists %1$d songs it had before. They are kept in case this is a temporary glitch, and removed if %2$d more full scans still don’t find them. To stop keeping them, set “Songs Deleted on the Server” to “Remove Immediately”.";
 "scan_prune_held_format" = "This scan found %1$d fewer songs than last time; a drive or shared folder may not be mounted right now. They are kept in case, and removed if %2$d more full scans still don’t find them.";
 "scan_skipped_unreadable_folders_format" = "Scan finished. %d folders couldn’t be read and were skipped; songs already in the library from them are kept.";
+"scan_skipped_unreadable_book_format" = "Scan finished. The server couldn’t provide “%@”, so it was skipped; anything from it already in the library is kept. Rescan it on the server and it will be added here automatically.";
+"scan_skipped_unreadable_books_format" = "Scan finished. The server couldn’t provide “%1$@” and others (%2$d in total), so they were skipped; anything from them already in the library is kept. Rescan them on the server and they will be added here automatically.";
+"scan_refused_cue_sheets_format" = "Scan finished. %d CUE sheets or disc images couldn’t be read, so they weren’t split into tracks this time; songs already in the library are kept. Check that this source’s account can read those files, then scan again.";
 "scan_download_quota_deferred_reads_format" = "Scan finished. %@ is out of download traffic, so CUE sheets and disc images weren’t split into tracks this time; songs already in the library are kept. Add download traffic or a plan, then scan again to finish them.";
 "catalog_prune_mode_title" = "Songs Deleted on the Server";
 "catalog_prune_mode_confirm" = "Remove After Confirming";
@@ -7355,6 +7396,9 @@
 
 "home_show_library_sections" = "Show Category Tabs";
 
+"home_artist_style_title" = "Artist Style";
+"home_artist_style_round" = "Round Photos";
+"home_artist_style_portraitCard" = "Portrait Cards";
 "home_hero_style_title" = "Card Style";
 "home_hero_style_carousel" = "3D Carousel";
 "home_hero_style_featured" = "Featured Cards";
@@ -7575,6 +7619,8 @@
 
 "library_song_row_swipe_actions" = "Song Row Swipe Actions";
 "library_song_row_show_source" = "Show Music Source";
+"library_song_row_quality_badge" = "Quality Badge in Song Rows";
+"library_song_row_quality_badge_help" = "Only used in Minimal Mode, where song lists mark Hi-Res and DSD before the artist name.";
 "library_song_row_show_dislike_icon" = "Show Dislike Icon";
 "library_song_row_playlist_more_button" = "Show More Button in Playlists";
 "library_song_row_more_button_style" = "More Button Style";
@@ -7931,6 +7977,8 @@
 "source_files_folder_count_format" = "In library: %d";
 "source_files_folder_outside" = "Not scanned";
 "source_files_not_in_library" = "Not in library yet";
+"source_files_excluded_hint" = "This folder is kept out of your library. You can still play its files here. Change the folder’s tag to bring its songs back, with their playlists and likes.";
+"source_files_excluded_drive_hint" = "Songs that a running scan finds here are hidden when it finishes.";
 "source_files_cue_songs_format" = "%d songs";
 "source_files_other_files_format" = "Other files: %d";
 "source_files_empty" = "This folder is empty";
@@ -7942,6 +7990,7 @@
 "source_file_in_library" = "In your library";
 "source_file_in_library_count_format" = "In your library · %d songs";
 "source_file_not_in_library_hint" = "This file isn’t in your library yet. Scan this folder once and it will show up.";
+"source_file_not_scanned_hint" = "This file hasn’t been scanned yet. Scan this folder once to rename it or edit its tags.";
 "source_file_outside_scope_hint" = "This folder isn’t in the scan scope. Add it in Manage Directories first.";
 "source_file_scan_folder" = "Scan This Folder";
 "source_file_path" = "Path";
@@ -8381,6 +8430,13 @@
 "player_lyrics_syllable_glow_description" = "Adds a soft glow around the currently sung word in dark appearance. Word-by-word sweep stays active when off.";
 "player_lyrics_syllable_wave" = "Word-by-Word Wave";
 "player_lyrics_syllable_wave_description" = "Each word rises gently as it is sung and settles back, like a wave rolling across the line, instead of staying raised. Word-by-word lyrics only; it rests while Reduce Motion or Low Power Mode is on.";
+"tv_lyrics_syllable_wave_description" = "Each word rises gently as it is sung and settles back, like a wave rolling across the line, instead of staying raised. Word-by-word lyrics only; it rests while Reduce Motion is on.";
+"player_lyrics_wave_feel" = "Wave Feel";
+"player_lyrics_wave_feel_lively" = "Lively";
+"player_lyrics_wave_feel_gentle" = "Gentle";
+"player_lyrics_wave_feel_description" = "Lively: each word pops up as it is sung. Gentle: words start rising a little early and sink back slowly, forming one smooth slope.";
+"player_lyrics_line_spacing" = "Lyrics Line Spacing";
+"player_lyrics_line_spacing_description" = "The distance between one lyric line and the next in the lyrics view.";
 "player_header_button_style_title" = "Header Button Style";
 "player_header_button_style_footer" = "Changes the appearance of the favorite and menu buttons beside the song title without shrinking their tap area.";
 "player_header_button_style_plain" = "Plain";
@@ -8389,6 +8445,7 @@
 "player_progress_opacity" = "Progress Bar Opacity";
 "player_volume_opacity" = "Volume Bar Opacity";
 "player_airplay_bluetooth_glyph_title" = "Bluetooth Device Icon";
+"player_airplay_output_glyph_title" = "AirPlay Device Icon";
 "player_airplay_bluetooth_glyph_footer" = "Automatic distinguishes common earbuds, over-ear headphones and speakers by name, or choose a default icon for generic Bluetooth devices.";
 "player_airplay_bluetooth_glyph_auto" = "Automatic";
 "player_airplay_bluetooth_glyph_earbuds" = "Earbuds";
@@ -8412,6 +8469,12 @@
 "player_audio_info_detail_hidden" = "None";
 "player_audio_info_show_equalizer" = "Show Equalizer Info";
 "player_audio_info_show_equalizer_footer" = "Shows the active equalizer preset below the progress bar when EQ is enabled and not bypassed.";
+"audio_quality_badge_title" = "Quality Badge";
+"audio_quality_badge_words" = "Text";
+"audio_quality_badge_symbol_words" = "Icon and Text";
+"audio_quality_badge_symbol" = "Icon Only";
+"audio_quality_badge_mac_help" = "Marks Lossless, Hi-Res, DSD and Dolby Atmos above the song title in the player.";
+"audio_quality_badge_tv_help" = "Shows the quality badge in the player as text, an icon, or both.";
 "now_playing_audio_eq_bypassed" = "%@ (Bypassed in High-Fidelity Mode)";
 
 "source_address_reading_fnconnect_gateway %@" = "FN Connect Gateway (%@)";
@@ -8449,6 +8512,9 @@
 "song_radio_building" = "Building Song Radio…";
 "song_radio_started_format" = "Song Radio started · %d up next";
 "song_radio_no_matches" = "No more similar songs found";
+"song_radio_waiting_server" = "Your server is looking for similar songs…";
+"song_radio_server_no_answer" = "Your server didn't answer in time. Try again in a moment.";
+"song_radio_cancel" = "Cancel Song Radio";
 "song_radio_source" = "Song Radio Source";
 "song_radio_source_automatic" = "Automatic";
 "song_radio_source_server_only" = "Server Only";
@@ -8506,6 +8572,19 @@
 "varispeed_preset_nightcore" = "Nightcore";
 "varispeed_reset" = "Reset Varispeed";
 "varispeed_semitone_unit" = "st";
+"song_speed_pitch_only_this_song" = "Only for This Song";
+"song_speed_pitch_only_this_song_note" = "When on, the speed and key here stay with this song; other songs keep the ones they had.";
+"song_speed_pitch_only_this_song_menu_note" = "Other songs keep their speed and key";
+"song_speed_pitch_badge" = "This song";
+"song_speed_pitch_transition_note" = "When two songs in a row differ in speed or key, they change without crossfade and with a short pause.";
+"song_speed_pitch_unavailable_casting" = "While casting, the other device plays the sound, so speed and key have no effect. This song’s own settings are kept for playback on this device.";
+"song_speed_pitch_unavailable_high_fidelity" = "High Fidelity Direct sends audio to the output device untouched, so speed and key have no effect. Switch to effects output to use them.";
+"song_speed_pitch_use_general" = "Use General Setting";
+"song_speed_pitch_settings_note" = "The song playing now has its own speed and key, so changes here don’t affect it.";
+"song_speed_pitch_list" = "Songs with Their Own Speed";
+"song_speed_pitch_list_footer" = "These songs play at their own speed and key instead of the general setting. Turn on “Only for This Song” in the player to add one.";
+"song_speed_pitch_list_empty" = "None yet. While a song plays, turn on “Only for This Song” next to its speed or key, and it shows up here.";
+"song_speed_pitch_list_limit_format" = "Up to %lld songs are remembered; after that, the oldest ones drop out first. Synced to your other devices through iCloud.";
 "music_haptics_title" = "Music Haptics";
 "music_haptics_enabled" = "Enable Music Haptics";
 "music_haptics_off" = "Off";
@@ -9059,10 +9138,9 @@
 "about_feedback" = "Feedback & Diagnostics";
 "developer_tips" = "Support the Developer";
 "developer_tips_keyword" = "Tip";
-"developer_tips_note" = "Tips are optional, one-time payments. All features stay the same.";
-"developer_tips_thanks_small" = "Thanks for the tip!";
-"developer_tips_thanks_medium" = "Thanks for your support!";
-"developer_tips_thanks_large" = "Thank you for your generosity!";
+"developer_tips_note" = "Primuse is free. If you like it, you can leave a tip. Everything works the same without one.";
+"developer_tips_terms" = "One-time payment. It doesn’t renew.";
+"developer_tips_thanks" = "Thanks for your support!";
 "developer_tips_pending" = "Your tip is awaiting approval";
 "developer_tips_unverified" = "We couldn’t verify the payment. Please check your App Store purchase history first.";
 "developer_tips_failed" = "Payment didn’t go through. Please try again later.";
@@ -9121,4 +9199,13 @@
 "playlist_page_continue_eyebrow" = "Continue Listening";
 "playlist_page_album_count_format" = "From %lld albums";
 "playlist_page_in_progress" = "Continue Listening";
+"playlist_page_liked_section" = "Favorites";
+"playlist_card_style" = "Card Style";
+"playlist_card_style_sleeve" = "Record Sleeve";
+"playlist_card_style_disc" = "Disc";
+"playlist_card_style_mosaic" = "Cover Collage";
 "playlist_page_progress_format" = "Track %1$lld of %2$lld";
+
+"settings_precondition_enable_audio_cache" = "Enable Playback Cache to adjust this setting.";
+"settings_precondition_default_home_layout" = "Switch Home Layout Scheme to Default Home to adjust this setting.";
+"recently_deleted_delete_item_confirm_format" = "Permanently delete “%@”? This cannot be undone.";

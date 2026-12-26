@@ -12,7 +12,7 @@ final class CloudPlaybackSourceConcurrencyTests: XCTestCase {
     @MainActor
     func testEmbyQueuePrefetchFailureOnlyShowsAWarningAfterAnOfflineRequest() async {
         let source = MusicSource(id: UUID().uuidString, name: "Emby fixture", type: .emby)
-        let connector = FixtureRangeConnector(sourceID: source.id, payload: Data(repeating: 42, count: 1024))
+        let connector = SizelessConnector(sourceID: source.id)
         let manager = SourceManager(sourcesProvider: { [source] }, connectorFactory: { _ in connector })
         let song = Song(id: UUID().uuidString, title: "Next song", fileFormat: .mp3,
                         filePath: "/next.mp3", sourceID: source.id, fileSize: 0)

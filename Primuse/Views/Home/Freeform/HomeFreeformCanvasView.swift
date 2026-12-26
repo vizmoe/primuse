@@ -18,6 +18,8 @@ struct HomeFreeformCanvasView: View {
     #else
     var allowsWideArrangement = false
     #endif
+    /// 网格按哪种画布分列(iOS 首页与编辑页给出);nil 时按画布自己量到的宽度定(Mac)。
+    var gridCanvas: HomeGridCanvas? = nil
     var cardSurface: Color
     var onOpenSlice: (HomeFreeformSliceDestination) -> Void
     var onOpenBuiltin: (HomeFreeformBuiltinDestination) -> Void = { _ in }
@@ -27,7 +29,9 @@ struct HomeFreeformCanvasView: View {
     var onOpenSmartPlaylist: (SmartPlaylist) -> Void = { _ in }
     var onOpenSpace: (ListeningSpace) -> Void = { _ in }
     var onOpenLibraryPodcastShow: (String) -> Void = { _ in }
-    var onUpdateScheme: ((HomeFreeformScheme) -> Void)? = nil
+    /// 编辑态里改一处:宿主在动手那一刻重读存档,在里面找到这一套方案再改。画面上的这一份不整套写回去,
+    /// 免得盖掉经 iCloud 刚传来的改动,或者写进已经换过去的另一套方案。
+    var onUpdateScheme: (((inout HomeFreeformScheme) -> Void) -> Void)? = nil
     var onRequestAddBlock: (() -> Void)? = nil
     var onRequestEditBlock: ((HomeFreeformBlock) -> Void)? = nil
 
@@ -36,6 +40,8 @@ struct HomeFreeformCanvasView: View {
     @Environment(RadioStationsStore.self) private var radioStore
     @State private var discoveryFallback = HomeDiscoveryModel()
     @State private var canvasWidth: CGFloat = 0
+    /// 编辑页里眼下没有内容的区块:首页上不出现,不算半栏区块的邻居。
+    @State private var emptyBlockIDs: Set<String> = []
 
     private var visibleBlocks: [HomeFreeformBlock] {
         editorMode ? scheme.blocks : scheme.blocks.filter(\.isVisible)
@@ -44,13 +50,40 @@ struct HomeFreeformCanvasView: View {
     /// Mac 的区块不带左右留白,两栏之间要留一道缝;iOS 各区块自己有留白。
     private var columnSpacing: CGFloat { horizontalInset > 0 ? 0 : 24 }
 
-    /// 按宽画布排:横排占整行,列表、网格两两并排(`HomeWideBandsLayout`)。编辑态始终单栏。
-    private var usesWideArrangement: Bool {
-        !editorMode && allowsWideArrangement && Double(canvasWidth) >= HomeWideArrangementPolicy.minimumWidth
+    /// 首页按宽画布排:横排占整行,列表、网格两两并排(`HomeWideBandsLayout`)。编辑态始终单栏,框里的内容照这个宽窄画。
+    private var isWideOnHome: Bool {
+        allowsWideArrangement && Double(canvasWidth) >= HomeWideArrangementPolicy.minimumWidth
+    }
+
+    /// 一块的网格按哪种画布分列。按 iPad 那档的宿主里,半栏窄得只有手机那么宽时照手机的格子大小排。
+    private func blockGridCanvas(usesWideMetrics: Bool) -> HomeGridCanvas {
+        if isCompactHeight { return .compactHeight }
+        if usesWideMetrics { return .pad }
+        if let gridCanvas, gridCanvas != .pad { return gridCanvas }
+        return Double(canvasWidth) >= HomeGridCanvas.narrowMaximumWidth ? .wide : .narrow
+    }
+
+    /// 编辑框里这一块左右各让多少,和首页上一样宽(`HomeEditorBlockMetrics.previewMargin`)。
+    private func previewMargin(for block: HomeFreeformBlock, isFull: Bool, canvas: HomeGridCanvas) -> CGFloat {
+        HomeEditorBlockMetrics.previewMargin(
+            canvasWidth: canvasWidth,
+            isHalf: !isFull,
+            isGrid: canvas.followsWidth
+                && HomeGridPolicy.tracks(for: block.displayStyle, columns: block.columnCount, on: canvas) != nil
+        )
+    }
+
+    /// 编辑条上的列数:这一块在首页上一行真正排几个,不是存下来的那个数。选哪一档都一样多时是 nil,按钮不出现。
+    private func shownColumns(for block: HomeFreeformBlock, isFull: Bool, canvas: HomeGridCanvas) -> Int? {
+        let width = (isFull ? canvasWidth : (canvasWidth - columnSpacing) / 2) - 2 * horizontalInset
+        return HomeGridPolicy.shownColumns(for: block.displayStyle, picked: block.columnCount, on: canvas, width: Double(width))
     }
 
     var body: some View {
-        let wide = usesWideArrangement
+        let wide = !editorMode && isWideOnHome
+        let previewSpans = editorMode && isWideOnHome
+            ? HomeWideArrangementPolicy.homeSpans(of: scheme.blocks, arrangement: scheme.wideArrangement, emptyIDs: emptyBlockIDs)
+            : [:]
         let layout = wide
             ? AnyLayout(HomeWideBandsLayout(spacing: 24, columnSpacing: columnSpacing))
             : AnyLayout(HomeSingleColumnSectionsLayout(spacing: editorMode ? 12 : 24))
@@ -74,12 +107,14 @@ struct HomeFreeformCanvasView: View {
             } else {
                 layout {
                     ForEach(visibleBlocks) { block in
-                        let isFull = !wide || HomeWideArrangementPolicy.isFullSpan(block, arrangement: scheme.wideArrangement)
-                        blockRow(block, usesWideMetrics: usesWideMetrics && (isFull || halfIsWide))
+                        let isFull = !isWideOnHome || HomeWideArrangementPolicy.isFullSpan(block, arrangement: scheme.wideArrangement)
+                        blockRow(block, isFull: previewSpans[block.id] ?? isFull, usesWideMetrics: usesWideMetrics && (isFull || halfIsWide))
+                            .homeFoldSlot(block.id)
                             .homeWideSpan(isFull: isFull)
                     }
                 }
                 .pmLayoutSwitchAnimation(wide)
+                .onPreferenceChange(HomeFreeformEmptyBlocks.self) { emptyBlockIDs = $0 }
             }
 
             if editorMode, !visibleBlocks.isEmpty {
@@ -93,9 +128,14 @@ struct HomeFreeformCanvasView: View {
     }
 
     private func mutateScheme(_ transform: (inout HomeFreeformScheme) -> Void) {
-        var updated = scheme
-        transform(&updated)
-        onUpdateScheme?(updated)
+        onUpdateScheme?(transform)
+    }
+
+    /// 菜单里点的改动会把挂着菜单的这一块挪走、换掉或删掉,等菜单收起来再做。每次各等各的,连着点两处两处都改。
+    func mutateSchemeFromMenu(_ transform: @escaping @MainActor (inout HomeFreeformScheme) -> Void) {
+        DeferredMenuChange().run {
+            pmWithAnimation(.list) { mutateScheme { transform(&$0) } }
+        }
     }
 
     private var emptyCanvasView: some View {
@@ -150,7 +190,7 @@ struct HomeFreeformCanvasView: View {
     // MARK: - 单个区块包装
 
     @ViewBuilder
-    private func blockSection(_ block: HomeFreeformBlock, usesWideMetrics: Bool) -> some View {
+    private func blockSection(_ block: HomeFreeformBlock, usesWideMetrics: Bool, canvas: HomeGridCanvas) -> some View {
         let section = HomeFreeformBlockSectionView(
             block: block,
             snapshot: snapshot,
@@ -158,6 +198,7 @@ struct HomeFreeformCanvasView: View {
             editorMode: editorMode,
             usesWideMetrics: usesWideMetrics,
             isCompactHeight: isCompactHeight,
+            gridCanvas: canvas,
             horizontalInset: horizontalInset,
             cardSurface: cardSurface,
             discoveryFallback: discoveryFallback,
@@ -182,13 +223,15 @@ struct HomeFreeformCanvasView: View {
     }
 
     @ViewBuilder
-    private func blockRow(_ block: HomeFreeformBlock, usesWideMetrics: Bool) -> some View {
-        let blockView = blockSection(block, usesWideMetrics: usesWideMetrics)
+    private func blockRow(_ block: HomeFreeformBlock, isFull: Bool, usesWideMetrics: Bool) -> some View {
+        let canvas = blockGridCanvas(usesWideMetrics: usesWideMetrics)
+        let blockView = blockSection(block, usesWideMetrics: usesWideMetrics, canvas: canvas)
         if editorMode {
             editorBlockFrame(visible: block.isVisible) {
-                blockEditBar(block)
+                blockEditBar(block, shownColumns: shownColumns(for: block, isFull: isFull, canvas: canvas))
                 if block.isVisible {
                     blockView
+                        .padding(.horizontal, previewMargin(for: block, isFull: isFull, canvas: canvas))
                         .allowsHitTesting(false)
                 }
             }
@@ -221,7 +264,7 @@ struct HomeFreeformCanvasView: View {
             .padding(.horizontal, max(12, horizontalInset - 8))
     }
 
-    private func blockEditBar(_ block: HomeFreeformBlock) -> some View {
+    private func blockEditBar(_ block: HomeFreeformBlock, shownColumns: Int?) -> some View {
         let supportedStyles = HomeFreeformPolicy.supportedStyles(for: block.source)
         let limitRange = HomeFreeformPolicy.itemLimitRange(for: block.displayStyle)
         let blockIndex = scheme.blocks.firstIndex(where: { $0.id == block.id }) ?? 0
@@ -273,27 +316,21 @@ struct HomeFreeformCanvasView: View {
                         Label(HomeFreeformText.string("home_freeform_edit_block"), systemImage: "slider.horizontal.3")
                     }
                     Button {
-                        pmWithAnimation(.list) {
-                            mutateScheme { $0.moveBlock(id: block.id, by: -1) }
-                        }
+                        mutateSchemeFromMenu { $0.moveBlock(id: block.id, by: -1) }
                     } label: {
                         Label("home_edit_move_up", systemImage: "arrow.up")
                     }
                     .disabled(blockIndex == 0)
 
                     Button {
-                        pmWithAnimation(.list) {
-                            mutateScheme { $0.moveBlock(id: block.id, by: 1) }
-                        }
+                        mutateSchemeFromMenu { $0.moveBlock(id: block.id, by: 1) }
                     } label: {
                         Label("home_edit_move_down", systemImage: "arrow.down")
                     }
                     .disabled(blockIndex >= scheme.blocks.count - 1)
 
                     Button {
-                        pmWithAnimation(.list) {
-                            mutateScheme { _ = $0.duplicateBlock(id: block.id, copySuffix: " +") }
-                        }
+                        mutateSchemeFromMenu { _ = $0.duplicateBlock(id: block.id, copySuffix: " +") }
                     } label: {
                         Label(HomeFreeformText.string("home_freeform_duplicate_block"), systemImage: "plus.square.on.square")
                     }
@@ -301,9 +338,7 @@ struct HomeFreeformCanvasView: View {
                     Divider()
 
                     Button(role: .destructive) {
-                        pmWithAnimation(.list) {
-                            mutateScheme { $0.removeBlock(id: block.id) }
-                        }
+                        mutateSchemeFromMenu { $0.removeBlock(id: block.id) }
                     } label: {
                         Label("delete", systemImage: "trash")
                     }
@@ -318,8 +353,8 @@ struct HomeFreeformCanvasView: View {
 
             if block.isVisible, !supportedStyles.isEmpty {
                 ViewThatFits(in: .horizontal) {
-                    blockStyleControlsRow(block, styles: supportedStyles, limitRange: limitRange, showsLabels: true)
-                    blockStyleControlsRow(block, styles: supportedStyles, limitRange: limitRange, showsLabels: false)
+                    blockStyleControlsRow(block, styles: supportedStyles, limitRange: limitRange, shownColumns: shownColumns, showsLabels: true)
+                    blockStyleControlsRow(block, styles: supportedStyles, limitRange: limitRange, shownColumns: shownColumns, showsLabels: false)
                 }
             }
         }
@@ -330,20 +365,19 @@ struct HomeFreeformCanvasView: View {
         _ block: HomeFreeformBlock,
         styles: [HomeFreeformDisplayStyle],
         limitRange: ClosedRange<Int>,
+        shownColumns: Int?,
         showsLabels: Bool
     ) -> some View {
         HStack(spacing: 8) {
             Menu {
                 ForEach(styles) { style in
                     Button {
-                        pmWithAnimation(.list) {
-                            mutateScheme {
-                                $0.updateBlock(id: block.id) { b in
-                                    b.displayStyle = style
-                                    b.rowCount = HomeFreeformPolicy.defaultRows(for: style)
-                                    b.columnCount = HomeFreeformPolicy.defaultColumns(for: style)
-                                    b.itemLimit = HomeFreeformPolicy.clampedItemLimit(b.itemLimit, style: style)
-                                }
+                        mutateSchemeFromMenu {
+                            $0.updateBlock(id: block.id) { b in
+                                b.displayStyle = style
+                                b.rowCount = HomeFreeformPolicy.defaultRows(for: style)
+                                b.columnCount = HomeFreeformPolicy.defaultColumns(for: style)
+                                b.itemLimit = HomeFreeformPolicy.clampedItemLimit(b.itemLimit, style: style)
                             }
                         }
                     } label: {
@@ -384,19 +418,20 @@ struct HomeFreeformCanvasView: View {
                 .controlSize(.small)
             }
 
-            if HomeFreeformPolicy.columnsRange(for: block.displayStyle) != nil {
+            if let shownColumns {
                 Button {
                     pmWithAnimation(.list) {
                         mutateScheme { $0.advanceBlockColumns(id: block.id) }
                     }
                 } label: {
-                    Text(String(format: String(localized: "home_columns_format"), block.columnCount))
+                    Text(String(format: String(localized: "home_columns_format"), shownColumns))
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
                 }
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
                 .controlSize(.small)
+                .accessibilityIdentifier("home.freeform.columns.\(block.id)")
             }
 
             if HomeFreeformPolicy.supportsCoverSize(block.displayStyle) {
@@ -447,6 +482,15 @@ struct HomeFreeformCanvasView: View {
     }
 }
 
+/// 编辑页里眼下没有内容的区块。首页上它们不出现,旁边的半栏区块没有伴时会占整行,预览要跟着。
+struct HomeFreeformEmptyBlocks: PreferenceKey {
+    static let defaultValue: Set<String> = []
+
+    static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) {
+        value.formUnion(nextValue())
+    }
+}
+
 /// 单个自由区块的异步数据求值与渲染宿主。
 struct HomeFreeformBlockSectionView: View {
     let block: HomeFreeformBlock
@@ -455,6 +499,7 @@ struct HomeFreeformBlockSectionView: View {
     let editorMode: Bool
     let usesWideMetrics: Bool
     let isCompactHeight: Bool
+    let gridCanvas: HomeGridCanvas
     let horizontalInset: CGFloat
     let cardSurface: Color
     let discoveryFallback: HomeDiscoveryModel
@@ -505,6 +550,7 @@ struct HomeFreeformBlockSectionView: View {
                 if resolved.items.isEmpty {
                     if editorMode {
                         editorEmptyPlaceholder(title: resolved.headerTitle)
+                            .preference(key: HomeFreeformEmptyBlocks.self, value: [block.id])
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
@@ -517,6 +563,7 @@ struct HomeFreeformBlockSectionView: View {
                             resolved: resolved,
                             usesWideMetrics: usesWideMetrics,
                             isCompactHeight: isCompactHeight,
+                            gridCanvas: gridCanvas,
                             horizontalInset: horizontalInset,
                             cardSurface: cardSurface,
                             currentPlayingSongID: player.currentSong?.id,
@@ -586,7 +633,7 @@ struct HomeFreeformBlockSectionView: View {
         let placeholderHeight: CGFloat = {
             switch block.displayStyle {
             case .heroBanner, .collageCard: return 156
-            case .coverCarousel, .coverGrid: return 148
+            case .coverCarousel, .coverGrid, .artistCards: return 148
             case .verticalList, .horizontalList: return 120
             case .colorBlocks, .compactCards: return 92
             }

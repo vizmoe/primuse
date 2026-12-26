@@ -216,6 +216,68 @@ struct TVScanPipelineTests {
         ))
     }
 
+    /// 专辑的补充信息在整个曲库走完以后才到，这时同一首已经写进库里、内容当然没变。
+    @Test func albumDetailsArrivingAfterTheRowWasStoredAreKept() {
+        let listed = Song(
+            id: String(repeating: "a", count: 32), title: "Harbour Lights", albumTitle: "Paper Boats",
+            artistName: "Nora Sample", fileFormat: .flac, filePath: "/rest/track-1.flac", sourceID: "navi",
+            fileSize: 4_096, dateAdded: Date(timeIntervalSince1970: 100), revision: "rev-1",
+            serverCatalogAlbum: .init(id: "album-1", taggedArtist: nil)
+        )
+        let details = ServerCatalogEnrichment(albums: [
+            "album-1": .init(
+                id: "album-1", artist: "Various Artists", artists: ["Nora Sample", "陈试声"],
+                created: Date(timeIntervalSince1970: 500), libraryID: "lib-1",
+                releaseType: "compilation", version: "Deluxe Edition"
+            ),
+        ])
+        let detailed = details.applying(to: listed)
+        #expect(TVScanPipelinePolicy.applyingAlbumDetails(from: detailed, to: nil) == detailed)
+
+        var stored = listed
+        stored.duration = 245
+        stored.lyricsText = "la la"
+        stored.dateAdded = Date(timeIntervalSince1970: 50)
+        let row = TVScanPipelinePolicy.applyingAlbumDetails(from: detailed, to: stored)
+        #expect(row.albumArtistName == "Various Artists")
+        #expect(row.sourceAlbumArtistNames == detailed.sourceAlbumArtistNames)
+        #expect(row.contentMetadata?.releaseType == "compilation")
+        #expect(row.albumVersion == "Deluxe Edition")
+        #expect(row.serverAlbumDateAdded == Date(timeIntervalSince1970: 500))
+        #expect(row.serverLibraryID == "lib-1")
+        // 其余照库里那一行，不倒回清单里的样子。
+        #expect(row.duration == 245)
+        #expect(row.lyricsText == "la la")
+        #expect(row.dateAdded == Date(timeIntervalSince1970: 50))
+        // 再来一遍不再算有变化，不会每次扫描都重写整个曲库。
+        #expect(TVScanPipelinePolicy.applyingAlbumDetails(from: detailed, to: row) == row)
+
+        // 服务器没给的不拿空值盖掉原来的，手动改过的专辑艺人也留着。
+        #expect(TVScanPipelinePolicy.applyingAlbumDetails(from: listed, to: row) == row)
+        var edited = stored
+        edited.albumArtistName = "我改的专辑艺人"
+        edited.userMetadataEditedAt = Date(timeIntervalSince1970: 60)
+        #expect(TVScanPipelinePolicy.applyingAlbumDetails(from: detailed, to: edited).albumArtistName == "我改的专辑艺人")
+    }
+
+    /// 文件刚在服务器上换过、新行还在排队写入：库里读到的是旧内容，不能拿旧行盖回去。
+    @Test func albumDetailsDoNotBringBackAReplacedFile() {
+        var stored = song(id: String(repeating: "b", count: 32), title: "Old take", duration: 200,
+                          dateAdded: Date(timeIntervalSince1970: 50))
+        stored.revision = "rev-1"
+        var candidate = stored
+        candidate.title = "New take"
+        candidate.duration = 180
+        candidate.revision = "rev-2"
+        candidate.albumArtistName = "Nora Sample"
+        let row = TVScanPipelinePolicy.applyingAlbumDetails(from: candidate, to: stored)
+        #expect(row.title == "New take")
+        #expect(row.duration == 180)
+        #expect(row.revision == "rev-2")
+        #expect(row.albumArtistName == "Nora Sample")
+        #expect(row.dateAdded == Date(timeIntervalSince1970: 50))
+    }
+
     @Test func editedCueSheetTextReplacesTheUnchangedImageRow() {
         func cueTrack(title: String, artist: String?, album: String?, albumArtist: String?, track: Int) -> Song {
             var song = Song(id: "cue-2", title: title, albumTitle: album, artistName: artist,

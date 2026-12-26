@@ -37,9 +37,9 @@ extension MusicLibrary {
         index.presentSongIDs = resolution.presentIDs
         let requested = Set(identities.lazy.filter(SongIdentityDeviceLocalPathMatch.isEligible).map(\.filePath))
         guard !requested.isEmpty, let sourceIDs = deviceLocalSourceIDsProvider?(), !sourceIDs.isEmpty else { return index }
-        let disabled = preparingDisabledSourceIDs ?? disabledSourceIDs
+        let visibility = songVisibility
         for song in resolution.rows
-        where sourceIDs.contains(song.sourceID) && !disabled.contains(song.sourceID) && requested.contains(song.filePath) {
+        where sourceIDs.contains(song.sourceID) && requested.contains(song.filePath) && visibility.shows(song) {
             index.deviceLocalPathCandidates[song.filePath, default: []].append(Self.deviceLocalPathCandidate(song))
         }
         return index
@@ -489,11 +489,11 @@ extension MusicLibrary {
                 return nil
             }
             guard serverSyncReadToken() == token else { continue }
-            let disabled = preparingDisabledSourceIDs ?? disabledSourceIDs
-            var songs = candidates.songs.filter { !disabled.contains($0.sourceID) && admittedOutsideTheModel($0) != nil }
+            let visibility = songVisibility
+            var songs = candidates.songs.filter { visibility.shows($0) && admittedOutsideTheModel($0) != nil }
             let present = Set(songs.map(\.id))
             if keepsLibraryNonEmpty, songs.isEmpty,
-               candidates.sourcesWithSongs.contains(where: { !disabled.contains($0) }) {
+               candidates.sourcesWithSongs.contains(where: { !visibility.disabledSourceIDs.contains($0) }) {
                 songs = [Self.placeholderMatchSentinel]
             }
             #if DEBUG
@@ -562,22 +562,7 @@ extension MusicLibrary {
         catalogCollectionLookups = CatalogCollectionLookups()
         playlistCollectionRevision &+= 1
         spotlightIndexRevision &+= 1
-        if affectsStoredSongs {
-            visibleCacheGeneration &+= 1
-            visibleLookupGeneration &+= 1
-            musicSongsRevision &+= 1
-            visibleSongIndexGeneration &+= 1
-            visibleSongCollectionRevision &+= 1
-            visibleAlbumsRevision &+= 1
-            albumArtistCreditsRevision &+= 1
-            releaseCategoryRevision &+= 1
-            releaseCategoryMembershipRevision &+= 1
-            albumArtworkLookupRevision &+= 1
-            smartPlaylistCatalogMatchRevision &+= 1
-            for sourceID in changedSources {
-                sourceSongListStates[sourceID]?.publish(replacedIDs: nil, invalidatesSort: true)
-            }
-        }
+        if affectsStoredSongs { noteSongVisibilityChanged(inSources: changedSources) }
         let syntheticChange = LibraryCatalogChange(
             insertedRowids: [], updatedRowids: [], deletedRowids: [],
             touchedSourceIDs: changedSources, invalidatesEverything: affectsStoredSongs, catalogRevision: 0
@@ -624,20 +609,7 @@ extension MusicLibrary {
         playlistCollectionRevision &+= 1
         spotlightIndexRevision &+= 1
         if affectsStoredSongs {
-            visibleCacheGeneration &+= 1
-            visibleLookupGeneration &+= 1
-            musicSongsRevision &+= 1
-            visibleSongIndexGeneration &+= 1
-            visibleSongCollectionRevision &+= 1
-            visibleAlbumsRevision &+= 1
-            albumArtistCreditsRevision &+= 1
-            releaseCategoryRevision &+= 1
-            releaseCategoryMembershipRevision &+= 1
-            albumArtworkLookupRevision &+= 1
-            smartPlaylistCatalogMatchRevision &+= 1
-            for sourceID in changedSources {
-                sourceSongListStates[sourceID]?.publish(replacedIDs: nil, invalidatesSort: true)
-            }
+            noteSongVisibilityChanged(inSources: changedSources)
             if let catalog = catalogHost?.mirror.caughtUpCatalog,
                ((try? catalog.songCount(.everything)) ?? .max) <= LibraryScale.maxMaterializedRows {
                 applySmallCatalogClassificationAndCountsSync(catalog: catalog, structuralChange: true)
@@ -674,6 +646,10 @@ extension MusicLibrary {
         var ambientInserted: Set<String> = []
         // crash-pattern: allow song-id-collection-property 单批写入同步环境音移除集
         var ambientRemoved: Set<String> = []
+        // crash-pattern: allow song-id-collection-property 单批写入同步「其他」文件夹增量集
+        var folderOnlyInserted: Set<String> = []
+        // crash-pattern: allow song-id-collection-property 单批写入同步「其他」文件夹移除集
+        var folderOnlyRemoved: Set<String> = []
         var structuralSources: Set<String> = []
         var broadcastAllSources = false
         // crash-pattern: allow song-id-collection-property 单批按源就地替换通知 id 集
@@ -688,12 +664,12 @@ extension MusicLibrary {
         renaming: [String: String]
     ) -> PrePersistSongChangeDelta {
         var delta = PrePersistSongChangeDelta()
-        let disabled = disabledSourceIDs
+        let visibility = songVisibility
         let classification = visibleContentClassification
         var genreVerdicts: [String: ListeningContentKind] = [:]
+        /// 资料库里看得见的算哪一类;看不见的是 nil(停用的源、「不放进资料库」的文件夹、只在歌单里、本机移除)。
         func visibleKind(_ song: Song) -> ListeningContentKind? {
-            guard !disabled.contains(song.sourceID),
-                  !classification.collectionOnlySongIDs.contains(song.id),
+            guard visibility.shows(song), !classification.collectionOnlySongIDs.contains(song.id),
                   admittedOutsideTheModel(song) != nil else { return nil }
             return classification.kind(of: song, genreVerdicts: &genreVerdicts)
         }
@@ -710,7 +686,9 @@ extension MusicLibrary {
             delta.smartPlaylists = true
             delta.broadcastAllSources = !deletingIDs.isEmpty || !renaming.isEmpty
             for song in upserts { delta.structuralSources.insert(song.sourceID) }
-            delta.sourceCounts = .unknown(upserts: upserts, disabled: disabled)
+            delta.sourceCounts = .unknown(
+                upserts: upserts, disabled: visibility.disabledSourceIDs, exclusions: visibility.exclusions
+            )
             return delta
         }
 
@@ -744,10 +722,11 @@ extension MusicLibrary {
                 default:
                     break
                 }
-                if !disabled.contains(del.sourceID), del.referencedMusicVideoPath != nil {
+                if del.referencedMusicVideoPath != nil, visibility.shows(del) {
                     delta.musicVideoChanged = true
                 }
             }
+            delta.folderOnlyRemoved = folderOnlySongIDs.intersection(deletingIDs)
             for id in deletingIDs {
                 if spokenWordSongIDs.contains(id) { delta.spokenRemoved.insert(id) }
                 if ambientSongIDs.contains(id) {
@@ -775,6 +754,10 @@ extension MusicLibrary {
                     delta.ambientRemoved.insert(oldID)
                     delta.ambientInserted.insert(newID)
                 }
+                if folderOnlySongIDs.contains(oldID) {
+                    delta.folderOnlyRemoved.insert(oldID)
+                    delta.folderOnlyInserted.insert(newID)
+                }
             }
         }
 
@@ -783,8 +766,7 @@ extension MusicLibrary {
         for (song, prev) in zip(upserts, previousRows) {
             let oldKind = prev.flatMap(visibleKind)
             let newKind = visibleKind(song)
-            let prevVisible = prev.map { !disabled.contains($0.sourceID) && !classification.collectionOnlySongIDs.contains($0.id) && admittedOutsideTheModel($0) != nil } ?? false
-            let nowVisible = !disabled.contains(song.sourceID) && !classification.collectionOnlySongIDs.contains(song.id) && admittedOutsideTheModel(song) != nil
+            let prevVisible = oldKind != nil, nowVisible = newKind != nil
 
             if oldKind != .spokenWord && newKind == .spokenWord {
                 delta.spokenDelta += 1
@@ -821,6 +803,12 @@ extension MusicLibrary {
             } else if oldKind == .ambient && newKind != .ambient {
                 delta.ambientChanged = true
                 delta.ambientRemoved.insert(song.id)
+            }
+
+            if newKind == .folderOnly {
+                delta.folderOnlyInserted.insert(song.id)
+            } else if oldKind == .folderOnly {
+                delta.folderOnlyRemoved.insert(song.id)
             }
 
             let oldMV = prevVisible && prev?.referencedMusicVideoPath != nil
@@ -892,7 +880,8 @@ extension MusicLibrary {
         }
         delta.sourceCounts = SourceCountDelta.make(
             upserts: upserts, previousRows: fetchedPrevious, removedRows: removedRows, hasRenames: !renaming.isEmpty,
-            hasExclusions: !deviceLocalExcludedSongIdentities.isEmpty, disabled: disabled
+            hasExclusions: !deviceLocalExcludedSongIdentities.isEmpty, disabled: visibility.disabledSourceIDs,
+            exclusions: visibility.exclusions
         )
         return delta
     }
@@ -932,6 +921,10 @@ extension MusicLibrary {
                 classificationSetsChanged = true
             }
             if hasAmbientContent != !next.isEmpty { hasAmbientContent = !next.isEmpty }
+        }
+        if !delta.folderOnlyInserted.isEmpty || !delta.folderOnlyRemoved.isEmpty {
+            let next = folderOnlySongIDs.subtracting(delta.folderOnlyRemoved).union(delta.folderOnlyInserted)
+            if next != folderOnlySongIDs { (folderOnlySongIDs, classificationSetsChanged) = (next, true) }
         }
         if delta.spokenDelta != 0 {
             let nextCount = max(0, spokenWordSongCount + delta.spokenDelta)

@@ -60,19 +60,16 @@ public final class TVServerCertificateTrustStore {
         let approved = await withTaskCancellationHandler {
             guard !Task.isCancelled else { return false }
             return await withCheckedContinuation { continuation in
-                if pendingRequest?.endpoint == endpoint,
-                   pendingRequest?.fingerprint == fingerprint {
+                guard !Task.isCancelled else { continuation.resume(returning: false); return }
+                if pendingRequest?.endpoint == endpoint, pendingRequest?.fingerprint == fingerprint {
                     pendingRequest?.continuations[id] = continuation
                     return
                 }
-                if let index = waitingRequests.firstIndex(where: {
-                    $0.endpoint == endpoint && $0.fingerprint == fingerprint
-                }) {
+                if let index = waitingRequests.firstIndex(where: { $0.endpoint == endpoint && $0.fingerprint == fingerprint }) {
                     waitingRequests[index].continuations[id] = continuation
                     return
                 }
-                let request = Request(endpoint: endpoint, fingerprint: fingerprint,
-                                      continuations: [id: continuation])
+                let request = Request(endpoint: endpoint, fingerprint: fingerprint, continuations: [id: continuation])
                 if pendingRequest == nil { pendingRequest = request }
                 else { waitingRequests.append(request) }
             }
@@ -123,6 +120,7 @@ public final class TVServerCertificateTrustStore {
         let approved = await withTaskCancellationHandler {
             guard !Task.isCancelled else { return false }
             return await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { continuation.resume(returning: false); return }
                 let waiter = InsecureHTTPWaiter(id: id, purpose: purpose, continuation: continuation)
                 if pendingInsecureHTTPRequest?.endpoint == endpoint {
                     pendingInsecureHTTPRequest?.waiters.append(waiter)
@@ -133,11 +131,8 @@ public final class TVServerCertificateTrustStore {
                     return
                 }
                 let request = InsecureHTTPRequest(endpoint: endpoint, waiters: [waiter])
-                if pendingInsecureHTTPRequest == nil {
-                    pendingInsecureHTTPRequest = request
-                } else {
-                    waitingInsecureHTTPRequests.append(request)
-                }
+                if pendingInsecureHTTPRequest == nil { pendingInsecureHTTPRequest = request }
+                else { waitingInsecureHTTPRequests.append(request) }
             }
         } onCancel: {
             Task { @MainActor in self.cancelInsecureHTTPWaiter(id) }
@@ -195,7 +190,7 @@ public final class TVServerCertificateTrustStore {
         storedPins()[endpoint] == fingerprint
     }
 
-    nonisolated static func isInsecureHTTPTrustedSync(endpoint: String) -> Bool {
+    public nonisolated static func isInsecureHTTPTrustedSync(endpoint: String) -> Bool {
         storedInsecureHTTPEndpoints().contains(endpoint)
     }
 
@@ -411,8 +406,8 @@ public enum StreamResolverHTTPTransport {
                         if Self.requiresPlainHTTPTransport(url) {
                             let endpoint = NetworkEndpointIdentity(url: url)?.key
                             guard let endpoint else { throw URLError(.badURL) }
-                            let alreadyTrusted = TVServerCertificateTrustStore
-                                .isInsecureHTTPTrustedSync(endpoint: endpoint)
+                            let alreadyTrusted = Self.skipsCleartextPrompt
+                                || TVServerCertificateTrustStore.isInsecureHTTPTrustedSync(endpoint: endpoint)
                             let approved: Bool
                             if alreadyTrusted {
                                 approved = true
@@ -598,14 +593,13 @@ public enum StreamResolverHTTPTransport {
         )
     }
 
-    private static func redirectedRequest(
-        from original: URLRequest, response: HTTPURLResponse, mode: StreamResolverHTTPRedirectMode
-    ) -> URLRequest? {
+    private static func redirectedRequest(from original: URLRequest, response: HTTPURLResponse, mode: StreamResolverHTTPRedirectMode) -> URLRequest? {
+        if original.value(forHTTPHeaderField: "User-Agent") == BaiduPanStreamResolver.userAgent {
+            return BaiduPanStreamResolver.redirectedRequest(from: original, response: response)
+        }
         switch mode {
-        case .safe:
-            return HTTPRedirectRequestPolicy.redirectedRequest(from: original, response: response)
-        case .media:
-            return HTTPMediaRedirectRequestPolicy.redirectedRequest(from: original, response: response)
+        case .safe: return HTTPRedirectRequestPolicy.redirectedRequest(from: original, response: response)
+        case .media: return HTTPMediaRedirectRequestPolicy.redirectedRequest(from: original, response: response)
         case .fnMusic:
             guard [301, 302, 303, 307, 308].contains(response.statusCode),
                   let sourceURL = response.url ?? original.url,

@@ -242,13 +242,16 @@ public struct DaoLiYuRequestTransport: Sendable {
     public typealias DownloadLoader = @Sendable (URLRequest) async throws -> (URL, URLResponse)
 
     private let dataLoader: DataLoader
+    private let mediaDataLoader: DataLoader
     private let downloadLoader: DownloadLoader
 
     public init(
         data: @escaping DataLoader,
+        mediaData: DataLoader? = nil,
         download: @escaping DownloadLoader
     ) {
         self.dataLoader = data
+        self.mediaDataLoader = mediaData ?? data
         self.downloadLoader = download
     }
 
@@ -256,11 +259,16 @@ public struct DaoLiYuRequestTransport: Sendable {
         try await dataLoader(request)
     }
 
+    func mediaData(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try await mediaDataLoader(request)
+    }
+
     func download(for request: URLRequest) async throws -> (URL, URLResponse) {
         try await downloadLoader(request)
     }
 
-    static func urlSession(_ session: URLSession) -> Self {
+    /// 接口走 `session`;取音频走 `mediaSession`,由 `HTTPMediaRedirectFollower` 逐跳跟到网盘。
+    static func urlSession(_ session: URLSession, mediaSession: URLSession) -> Self {
         Self(
             data: {
                 try await StreamResolverHTTPTransport.data(
@@ -268,11 +276,18 @@ public struct DaoLiYuRequestTransport: Sendable {
                     session: session
                 )
             },
-            download: {
-                try await StreamResolverHTTPTransport.download(
-                    for: $0,
-                    session: session
-                )
+            mediaData: { request in
+                try await HTTPMediaRedirectFollower.response(for: request) {
+                    try await StreamResolverHTTPTransport.data(for: $0, session: mediaSession)
+                }
+            },
+            download: { request in
+                try await HTTPMediaRedirectFollower.response(
+                    for: request,
+                    discard: { try? FileManager.default.removeItem(at: $0) }
+                ) {
+                    try await StreamResolverHTTPTransport.download(for: $0, session: mediaSession)
+                }
             }
         )
     }
@@ -280,37 +295,51 @@ public struct DaoLiYuRequestTransport: Sendable {
 
 /// 道理鱼曲库、歌词和媒体流共用的原生 API 客户端。
 public actor DaoLiYuServiceClient {
+    /// 每个请求都写明同一个 User-Agent。公网 HTTP 走自己的明文通道,不会带系统那个;115 这类
+    /// 网盘按要直链时的 User-Agent 签发链接,转过去那一跳换了标识就会被拒。
+    private static let userAgent = "Primuse/1.0"
     private let sourceID: String
     public let baseURL: URL?
     private let username: String
     private let password: String?
     private let transport: DaoLiYuRequestTransport
-    private let ownedSession: URLSession?
-    private var token: String?
+    private let ownedSessions: [URLSession]
+    private let sessionPersistence: SourceLoginSessionStore.Persistence
+    private var didAttemptPersistenceLoad = false
+    private var suppressPersistenceSync = false
+    private var token: String? {
+        didSet {
+            guard !suppressPersistenceSync, let account = persistenceAccount else { return }
+            if let token, !token.isEmpty {
+                sessionPersistence.writeRecord(.init(token: token), for: account)
+            } else if oldValue != nil {
+                sessionPersistence.clearRecord(for: account)
+            }
+        }
+    }
+
+    private var persistenceAccount: SourceLoginSessionStore.Account? {
+        guard let password, !password.isEmpty else { return nil }
+        return SourceLoginSessionStore.Account(
+            sourceID: sourceID, username: username, secret: password,
+            qualifiers: ["daoliyu", baseURL?.absoluteString ?? ""]
+        )
+    }
 
     public init(
         source: MusicSource,
         credential: SourceCredential?,
-        transport: DaoLiYuRequestTransport? = nil
+        transport: DaoLiYuRequestTransport? = nil,
+        sessionPersistence: SourceLoginSessionStore.Persistence? = nil
     ) {
         let credential = credential ?? SourceCredential()
-        self.sourceID = source.id
-        self.baseURL = DaoLiYuAPIProtocol.serverBaseURL(
-            host: source.host ?? "",
-            port: source.port,
-            useSSL: source.useSsl,
-            basePath: source.basePath
+        self.init(
+            sourceID: source.id, host: source.host ?? "", port: source.port,
+            useSSL: source.useSsl, basePath: source.basePath,
+            username: credential.username ?? source.username ?? "",
+            password: credential.password ?? "", transport: transport,
+            sessionPersistence: sessionPersistence
         )
-        self.username = credential.username ?? source.username ?? ""
-        self.password = credential.password
-        if let transport {
-            self.transport = transport
-            self.ownedSession = nil
-        } else {
-            let session = Self.makeSession()
-            self.transport = .urlSession(session)
-            self.ownedSession = session
-        }
     }
 
     public init(
@@ -321,7 +350,8 @@ public actor DaoLiYuServiceClient {
         basePath: String?,
         username: String,
         password: String,
-        transport: DaoLiYuRequestTransport? = nil
+        transport: DaoLiYuRequestTransport? = nil,
+        sessionPersistence: SourceLoginSessionStore.Persistence? = nil
     ) {
         self.sourceID = sourceID
         self.baseURL = DaoLiYuAPIProtocol.serverBaseURL(
@@ -332,20 +362,30 @@ public actor DaoLiYuServiceClient {
         )
         self.username = username
         self.password = password
+        self.sessionPersistence = sessionPersistence ?? (transport == nil ? .localKeychain : .none)
         if let transport {
             self.transport = transport
-            self.ownedSession = nil
+            self.ownedSessions = []
         } else {
             let session = Self.makeSession()
-            self.transport = .urlSession(session)
-            self.ownedSession = session
+            let mediaSession = Self.makeMediaSession(configuration: session.configuration)
+            self.transport = .urlSession(session, mediaSession: mediaSession)
+            self.ownedSessions = [session, mediaSession]
         }
     }
 
-    deinit { ownedSession?.invalidateAndCancel() }
+    deinit { ownedSessions.forEach { $0.invalidateAndCancel() } }
 
-    public func invalidateSession() {
-        token = nil
+    public func invalidateSession(purgePersisted: Bool = false) {
+        didAttemptPersistenceLoad = false
+        if purgePersisted {
+            token = nil
+            if let account = persistenceAccount { sessionPersistence.clearRecord(for: account) }
+        } else {
+            suppressPersistenceSync = true
+            token = nil
+            suppressPersistenceSync = false
+        }
     }
 
     public func validateConnection() async throws -> Int {
@@ -435,17 +475,18 @@ public actor DaoLiYuServiceClient {
                 headers: [
                     "Range": rangeValue,
                     "Accept-Encoding": "identity",
+                    "Accept": "*/*",
                 ]
             )
-            let (data, response) = try await transport.data(for: request)
+            let (data, response) = try await transport.mediaData(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw DaoLiYuServiceError.invalidResponse(PMString("error.catalog.missingHTTPResponse"))
             }
-            if Self.isAuthenticationFailure(http.statusCode), attempt == 0 {
+            if Self.isOriginAuthenticationFailure(http, request: request), attempt == 0 {
                 token = nil
                 continue
             }
-            if Self.isAuthenticationFailure(http.statusCode) {
+            if Self.isOriginAuthenticationFailure(http, request: request) {
                 token = nil
                 throw DaoLiYuServiceError.authenticationFailed
             }
@@ -472,21 +513,22 @@ public actor DaoLiYuServiceClient {
         }
         for attempt in 0...1 {
             let request = try await authenticatedRequest(
-                path: "/tracks/\(Self.encodedPathComponent(id))/download"
+                path: "/tracks/\(Self.encodedPathComponent(id))/download",
+                headers: ["Accept": "*/*"]
             )
             let (temporaryURL, response) = try await transport.download(for: request)
             guard let http = response as? HTTPURLResponse else {
                 try? FileManager.default.removeItem(at: temporaryURL)
                 throw DaoLiYuServiceError.invalidResponse(PMString("error.catalog.missingHTTPResponse"))
             }
-            if Self.isAuthenticationFailure(http.statusCode), attempt == 0 {
+            if Self.isOriginAuthenticationFailure(http, request: request), attempt == 0 {
                 token = nil
                 try? FileManager.default.removeItem(at: temporaryURL)
                 continue
             }
             guard (200...299).contains(http.statusCode) else {
                 try? FileManager.default.removeItem(at: temporaryURL)
-                if Self.isAuthenticationFailure(http.statusCode) {
+                if Self.isOriginAuthenticationFailure(http, request: request) {
                     token = nil
                     throw DaoLiYuServiceError.authenticationFailed
                 }
@@ -506,7 +548,10 @@ public actor DaoLiYuServiceClient {
               let token else {
             throw DaoLiYuServiceError.invalidURL
         }
-        return ResolvedStream(url: url, headers: ["Authorization": "Bearer \(token)"])
+        return ResolvedStream(url: url, headers: [
+            "Authorization": "Bearer \(token)",
+            "User-Agent": Self.userAgent,
+        ])
     }
 
     /// 把一次播放记进服务器的播放记录,请求体和道理鱼网页端一致。这个接口 1.0.4 起才有,
@@ -685,6 +730,7 @@ public actor DaoLiYuServiceClient {
         }
         var request = URLRequest(url: url)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         return request
@@ -692,6 +738,15 @@ public actor DaoLiYuServiceClient {
 
     private func ensureLoggedIn() async throws {
         if token?.isEmpty == false { return }
+        if !didAttemptPersistenceLoad {
+            didAttemptPersistenceLoad = true
+            if let account = persistenceAccount, let saved = sessionPersistence.readRecord(for: account)?.token {
+                suppressPersistenceSync = true
+                token = saved
+                suppressPersistenceSync = false
+                return
+            }
+        }
         guard !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let password, !password.isEmpty else {
             throw DaoLiYuServiceError.missingCredential
@@ -715,6 +770,7 @@ public actor DaoLiYuServiceClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.httpBody = body
         let (data, response) = try await transport.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -743,8 +799,27 @@ public actor DaoLiYuServiceClient {
         return StreamResolverSessionFactory.make(configuration: configuration)
     }
 
+    static func makeMediaSession(configuration: URLSessionConfiguration) -> URLSession {
+        URLSession(
+            configuration: configuration,
+            delegate: HTTPMediaRedirectStoppingDelegate(),
+            delegateQueue: nil
+        )
+    }
+
     private static func isAuthenticationFailure(_ statusCode: Int) -> Bool {
         statusCode == 401 || statusCode == 403
+    }
+
+    /// 跨源 302 到外部对象存储 / CDN 后返回的 401/403 是外链失效或被拒，
+    /// 不是本源登录令牌过期，不应清空道理鱼 token 或重登。
+    private static func isOriginAuthenticationFailure(
+        _ response: HTTPURLResponse,
+        request: URLRequest
+    ) -> Bool {
+        guard isAuthenticationFailure(response.statusCode) else { return false }
+        guard let requestURL = request.url, let responseURL = response.url else { return true }
+        return HTTPRedirectSecurityPolicy.allows(from: requestURL, to: responseURL)
     }
 
     private static func encodedPathComponent(_ value: String) -> String {

@@ -61,6 +61,11 @@ private enum TVHomeCoverRenderer {
     }
 }
 
+extension Notification.Name {
+    /// 解好的图刚全放掉（退到后台、内存告警）。自己还留着一张的视图，没人看着时跟着放手。
+    static let primuseTVDecodedArtworkDidClear = Notification.Name("primuse.tv.decodedArtworkDidClear")
+}
+
 @MainActor
 final class TVDecodedArtworkCache {
     static let shared = TVDecodedArtworkCache()
@@ -197,6 +202,7 @@ final class TVDecodedArtworkCache {
 
     func clear() {
         resetAllRevisions()
+        NotificationCenter.default.post(name: .primuseTVDecodedArtworkDidClear, object: self)
     }
 
     private func resetAllRevisions() {
@@ -489,7 +495,7 @@ struct TVArtistArtworkView: View {
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
         ] as CFDictionary) else {
-            return UIImage(data: data)
+            return nil
         }
         return UIImage(cgImage: cgImage)
     }
@@ -511,9 +517,12 @@ enum TVArtistArtworkReader {
 
     static func read(reference: String, source: MusicSource?, credential: SourceCredential?) async -> Data? {
         if let source, TVSourceAssetReader.supports(source.type) {
-            return await TVSourceAssetReader.shared.artworkData(
+            guard let data = await TVSourceAssetReader.shared.artworkData(
                 reference: reference, source: source, credential: credential, maximumBytes: maximumBytes
-            )
+            ), !Task.isCancelled else { return nil }
+            return TVSourceAssetReader.supportsFileArtwork(source.type)
+                ? await Task.detached(priority: .utility) { LibraryArtworkImageProcessor.process(data) }.value
+                : data
         }
         do {
             try Task.checkCancellation()

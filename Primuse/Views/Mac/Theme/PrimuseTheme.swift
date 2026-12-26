@@ -1061,131 +1061,7 @@ enum PMWindowButtonAlignmentMath {
     }
 }
 
-// MARK: - Window-safe controls
-
-struct PMWindowDragRegion: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        PMWindowDragRegionView(frame: .zero)
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
-private final class PMWindowDragRegionView: NSView {
-    override var mouseDownCanMoveWindow: Bool { false }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        true
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let window else { return }
-
-        // `performDrag(with:)` consumes the mouse-down sequence.  In a normal
-        // AppKit title bar the second click is intercepted first and toggles
-        // the window's zoomed state, but our custom drag region previously
-        // sent both clicks straight into dragging.  Restore the native
-        // double-click behaviour explicitly.
-        if event.clickCount == 2 {
-            PMWindowZoomController.performTitleBarDoubleClick(on: window)
-        } else {
-            window.performDrag(with: event)
-        }
-    }
-}
-
-/// 鼠标停在标题栏里的输入框上时暂时不让拖窗口。标题栏区域按下鼠标时 AppKit 问被点中的视图能不能拖窗口,
-/// 不画底色的 NSTextField(SwiftUI 的 TextField)默认说能,在框里拖选文字就成了拖窗口。拖窗口还是选字在按下
-/// 那一刻就定了:按下时窗口不可移动,选字照常;指针离开输入框立刻还原,标题栏别处照旧能拖。
-struct PMWindowMoveSuppression: NSViewRepresentable {
-    var isActive: Bool
-
-    func makeNSView(context: Context) -> PMWindowMoveSuppressionView {
-        PMWindowMoveSuppressionView(frame: .zero)
-    }
-
-    func updateNSView(_ nsView: PMWindowMoveSuppressionView, context: Context) {
-        nsView.setSuppressed(isActive)
-    }
-
-    static func dismantleNSView(_ nsView: PMWindowMoveSuppressionView, coordinator: ()) {
-        nsView.setSuppressed(false)
-    }
-}
-
-final class PMWindowMoveSuppressionView: NSView {
-    private var suppressed = false
-
-    override var mouseDownCanMoveWindow: Bool { false }
-    /// 只管窗口能不能拖,不接任何点击。
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    func setSuppressed(_ value: Bool) {
-        guard value != suppressed else { return }
-        suppressed = value
-        window?.isMovable = !value
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        // 离开这扇窗口(页面换掉、窗口关闭)前先还原。
-        if suppressed, newWindow !== window {
-            window?.isMovable = true
-            suppressed = false
-        }
-        super.viewWillMove(toWindow: newWindow)
-    }
-}
-
-/// Deterministic fill/restore handling for hidden-titlebar windows.
-///
-/// AppKit's `performZoom(_:)` depends on the hidden standard zoom button and
-/// `zoom(_:)` can decide that the current content size is already ideal, both
-/// of which make a title-bar double-click appear to do nothing. Keep the last
-/// regular frame per live window and toggle against the screen's visible frame
-/// directly instead.
-@MainActor
-enum PMWindowZoomController {
-    private static let regularFrames = NSMapTable<NSWindow, NSValue>.weakToStrongObjects()
-
-    static func toggle(_ window: NSWindow) {
-        guard let screen = window.screen ?? NSScreen.main else {
-            window.zoom(nil)
-            return
-        }
-
-        let visibleFrame = screen.visibleFrame
-        // 开了「减少动态效果」就直接就位, 不做窗口缩放动画。
-        let animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if approximatelyEqual(window.frame, visibleFrame) {
-            let regularFrame = regularFrames.object(forKey: window)?.rectValue
-                ?? defaultRegularFrame(for: window, in: visibleFrame)
-            regularFrames.setObject(NSValue(rect: regularFrame), forKey: window)
-            window.setFrame(window.constrainFrameRect(regularFrame, to: screen),
-                            display: true, animate: animates)
-        } else {
-            regularFrames.setObject(NSValue(rect: window.frame), forKey: window)
-            window.setFrame(visibleFrame, display: true, animate: animates)
-        }
-    }
-
-    private static func approximatelyEqual(_ lhs: NSRect, _ rhs: NSRect) -> Bool {
-        abs(lhs.minX - rhs.minX) <= 2
-            && abs(lhs.minY - rhs.minY) <= 2
-            && abs(lhs.width - rhs.width) <= 2
-            && abs(lhs.height - rhs.height) <= 2
-    }
-
-    private static func defaultRegularFrame(for window: NSWindow, in visibleFrame: NSRect) -> NSRect {
-        let width = max(window.minSize.width, min(1280, visibleFrame.width * 0.85))
-        let height = max(window.minSize.height, min(820, visibleFrame.height * 0.85))
-        return NSRect(
-            x: visibleFrame.midX - width / 2,
-            y: visibleFrame.midY - height / 2,
-            width: width,
-            height: height
-        )
-    }
-}
+// MARK: - Chrome diagnostics
 
 #if DEBUG
 /// 红绿灯闪动排查: 换页、弹框之后 1.5 秒里, 每次窗口更新记下三颗按钮在窗口里的位置、可见度、
@@ -1375,20 +1251,6 @@ enum PMWindowFrameGuard {
     #endif
 }
 
-struct PMWindowResolver: NSViewRepresentable {
-    var onResolve: (NSWindow?) -> Void
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        DispatchQueue.main.async { onResolve(view.window) }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { onResolve(nsView.window) }
-    }
-}
-
 // MARK: - Scroll view appearance
 
 @MainActor
@@ -1518,7 +1380,7 @@ final class PMScrollViewStyle {
 /// 这个 NSViewRepresentable 通过反向遍历 view hierarchy 找到包裹 SwiftUI
 /// ScrollView 的 NSScrollView, 然后强制隐藏它的两个 NSScroller (无视系统
 /// 偏好), 用在那种空间紧凑、滚动条会很碍眼的 popover 场景。
-private struct PMNSScrollerHider: NSViewRepresentable {
+struct PMNSScrollerHider: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator {
@@ -1553,7 +1415,7 @@ private struct PMNSScrollerHider: NSViewRepresentable {
         sv.autohidesScrollers = true
     }
 
-    fileprivate static func nearestTargetScrollView(from view: NSView, allowEnclosingFallback: Bool = true) -> NSScrollView? {
+    static func nearestTargetScrollView(from view: NSView, allowEnclosingFallback: Bool = true) -> NSScrollView? {
         let enclosing = view.enclosingScrollView
         var ancestor: NSView? = view.superview
         var hops = 0
@@ -1575,8 +1437,8 @@ private struct PMNSScrollerHider: NSViewRepresentable {
 }
 
 extension View {
-    func pmWindowDragRegion() -> some View {
-        background(PMWindowDragRegion())
+    func pmWindowDragRegion(allowsDoubleClickAction: Bool = true) -> some View {
+        background(PMWindowDragRegion(allowsDoubleClickAction: allowsDoubleClickAction))
     }
 
     /// 强制隐藏被这个 View 所在的 NSScrollView 上的所有滚动条 — 即便用户系统
@@ -1591,63 +1453,6 @@ extension View {
     /// 拖动距离换算成 scroll offset。
     func pmEnableHorizontalDragScroll() -> some View {
         background(PMHorizontalDragScroll().allowsHitTesting(false).frame(width: 0, height: 0))
-    }
-}
-
-/// 在所在 NSScrollView 上挂一个 NSPanGestureRecognizer, 鼠标按住拖动 → 改
-/// scroll origin。.minimumNumberOfTouches = 1 + 鼠标按钮事件让它响应鼠标。
-private struct PMHorizontalDragScroll: NSViewRepresentable {
-    func makeNSView(context: Context) -> ProbeView {
-        let v = ProbeView(frame: .zero)
-        v.onAttach = { [weak coordinator = context.coordinator] probe in
-            if let coordinator { attach(to: probe, coordinator: coordinator) }
-        }
-        return v
-    }
-    func updateNSView(_ nsView: ProbeView, context: Context) {
-        if context.coordinator.scrollView == nil { attach(to: nsView, coordinator: context.coordinator) }
-    }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    final class ProbeView: NSView {
-        var onAttach: ((NSView) -> Void)?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            DispatchQueue.main.async { [weak self] in if let self { self.onAttach?(self) } }
-        }
-    }
-
-    private nonisolated(unsafe) static var installedKey: UInt8 = 0
-
-    private func attach(to view: NSView, coordinator: Coordinator) {
-        guard coordinator.scrollView == nil,
-              let sv = PMNSScrollerHider.nearestTargetScrollView(from: view, allowEnclosingFallback: false),
-              !(sv.documentView is NSTableView) else { return }
-        if objc_getAssociatedObject(sv, &Self.installedKey) == nil {
-            objc_setAssociatedObject(sv, &Self.installedKey, true, .OBJC_ASSOCIATION_RETAIN)
-            let pan = NSPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePan(_:)))
-            pan.buttonMask = 0x1
-            sv.addGestureRecognizer(pan)
-        }
-        coordinator.scrollView = sv
-    }
-
-    final class Coordinator: NSObject {
-        weak var scrollView: NSScrollView?
-
-        @MainActor @objc func handlePan(_ gesture: NSPanGestureRecognizer) {
-            guard let sv = scrollView, let doc = sv.documentView else { return }
-            let translation = gesture.translation(in: sv)
-            let clip = sv.contentView
-            var origin = clip.bounds.origin
-            origin.x -= translation.x
-            // clamp 在 0..documentWidth-clipWidth
-            let maxX = max(0, doc.frame.width - clip.bounds.width)
-            origin.x = min(max(0, origin.x), maxX)
-            clip.scroll(to: origin)
-            sv.reflectScrolledClipView(clip)
-            gesture.setTranslation(.zero, in: sv)
-        }
     }
 }
 
@@ -2117,9 +1922,6 @@ final class MacUIPreferences {
     var appearance: PMAppearanceMode {
         didSet { defaults.set(appearance.rawValue, forKey: Self.keyAppearance) }
     }
-    var lyricsFontScale: CGFloat {
-        didSet { defaults.set(Double(lyricsFontScale), forKey: Self.keyLyricsScale) }
-    }
     var sidebarWidth: CGFloat {
         didSet { defaults.set(Double(sidebarWidth), forKey: Self.keySidebarWidth) }
     }
@@ -2207,8 +2009,6 @@ final class MacUIPreferences {
         }
         appearance = detectsAutomatically ? automatic
             : PMAppearanceMode(rawValue: d.string(forKey: Self.keyAppearance) ?? "") ?? automatic
-        let scale = d.object(forKey: Self.keyLyricsScale) as? Double ?? 1.0
-        lyricsFontScale = CGFloat(max(0.7, min(1.8, scale)))
         let width = d.object(forKey: Self.keySidebarWidth) as? Double ?? Double(PMSize.sidebarDefault)
         sidebarWidth = CGFloat(max(Double(PMSize.sidebarMin), min(Double(PMSize.sidebarMax), width)))
         themeColorMode = AppThemePreferences.colorMode(in: d)
@@ -2236,7 +2036,13 @@ final class MacUIPreferences {
     }
 
     @ObservationIgnored private var appliedIconStyle: String?
-    @ObservationIgnored private var iconStyleObservers: [NSObjectProtocol] = []
+    @ObservationIgnored nonisolated(unsafe) private var iconStyleObservers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+
+    deinit {
+        for entry in iconStyleObservers {
+            entry.center.removeObserver(entry.token)
+        }
+    }
 }
 
 extension MacUIPreferences {
@@ -2294,7 +2100,6 @@ extension MacUIPreferences {
 
     private static let keyAppearance   = "pm.mac.appearance"
     private static let keyAutoDetectMaterial = "pm.mac.autoDetectMaterial"
-    private static let keyLyricsScale  = "pm.mac.lyricsScale"
     private static let keySidebarWidth = "pm.mac.sidebarWidth"
     private static let legacyAmbientKey = "pm.mac.ambientStrength"
     private static let legacyCoverDrivenAmbientKey = "pm.mac.coverDrivenAmbient"
@@ -2303,6 +2108,10 @@ extension MacUIPreferences {
     private static let keyAppIcon      = "pm.mac.appIcon"
 
     static let defaultBrandHex = AppThemePreferences.defaultAccentHex
+
+    var hasActiveIconStyleObservers: Bool {
+        !iconStyleObservers.isEmpty
+    }
 
     func selectAppearance(_ mode: PMAppearanceMode) {
         autoDetectMaterial = false
@@ -2313,7 +2122,6 @@ extension MacUIPreferences {
         let loaded = MacUIPreferences(defaults: defaults)
         autoDetectMaterial = loaded.autoDetectMaterial
         appearance = loaded.appearance
-        lyricsFontScale = loaded.lyricsFontScale
         sidebarWidth = loaded.sidebarWidth
         colorScheme = loaded.colorScheme
         appIconID = loaded.appIconID
@@ -2343,13 +2151,19 @@ extension MacUIPreferences {
     ///
     /// 备选图标跟系统图标样式走、不跟 App 自己的明暗模式走，原因见 `MacAppIcon.dockIconImage(for:)`。
     func applyAppIcon() {
+        if appIconID.isEmpty {
+            stopObservingSystemIconStyle()
+            appliedIconStyle = nil
+            NSApp?.applicationIconImage = nil
+            return
+        }
         observeSystemIconStyle()
         appliedIconStyle = MacIconStyle.signature()
-        NSApp.applicationIconImage = MacAppIcon.runtimeDockImage(for: MacAppIcon.option(for: appIconID))
+        NSApp?.applicationIconImage = MacAppIcon.runtimeDockImage(for: MacAppIcon.option(for: appIconID))
     }
 
     /// 系统换了图标样式、明暗(样式选「自动」时)或着色颜色，备选图标跟着重画。
-    /// 图标样式的变更通知没有公开名字，回到前台时再核对一次兜底。
+    /// 图标样式的变更通知没有公开名字，回到前台时再核对一次兜底；默认图标由系统原生接管，不挂常驻观察者。
     private func observeSystemIconStyle() {
         guard iconStyleObservers.isEmpty else { return }
         let refresh: @Sendable (Notification) -> Void = { _ in
@@ -2360,22 +2174,45 @@ extension MacUIPreferences {
                 MacUIPreferences.shared.refreshAppIconForSystemStyle()
             }
         }
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        let distributedCenter = DistributedNotificationCenter.default()
+        let defaultCenter = NotificationCenter.default
         iconStyleObservers = [
-            NSWorkspace.shared.notificationCenter.addObserver(
-                forName: Notification.Name("NSWorkspaceIconAppearanceConfigurationDidChangeNotification"),
-                object: nil, queue: .main, using: refresh
+            (
+                workspaceCenter,
+                workspaceCenter.addObserver(
+                    forName: Notification.Name("NSWorkspaceIconAppearanceConfigurationDidChangeNotification"),
+                    object: nil, queue: .main, using: refresh
+                )
             ),
-            DistributedNotificationCenter.default().addObserver(
-                forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
-                object: nil, queue: .main, using: refresh
+            (
+                distributedCenter,
+                distributedCenter.addObserver(
+                    forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+                    object: nil, queue: .main, using: refresh
+                )
             ),
-            NotificationCenter.default.addObserver(
-                forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main, using: refresh
+            (
+                defaultCenter,
+                defaultCenter.addObserver(
+                    forName: NSColor.systemColorsDidChangeNotification, object: nil, queue: .main, using: refresh
+                )
             ),
-            NotificationCenter.default.addObserver(
-                forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main, using: refresh
+            (
+                defaultCenter,
+                defaultCenter.addObserver(
+                    forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main, using: refresh
+                )
             ),
         ]
+    }
+
+    private func stopObservingSystemIconStyle() {
+        guard !iconStyleObservers.isEmpty else { return }
+        for entry in iconStyleObservers {
+            entry.center.removeObserver(entry.token)
+        }
+        iconStyleObservers.removeAll()
     }
 
     func refreshAppIconForSystemStyle() {

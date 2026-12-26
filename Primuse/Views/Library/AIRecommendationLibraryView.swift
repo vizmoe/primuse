@@ -227,7 +227,7 @@ struct AIRecommendationLibraryView: View {
         if isPanel {
             VStack(spacing: 0) {
                 panelHeader
-                ScrollView(.vertical, showsIndicators: false) {
+                ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 14) {
                         recommendationControls
                         if showsSongDiscoveryEntry {
@@ -257,12 +257,7 @@ struct AIRecommendationLibraryView: View {
             recentlyPlayedIDs: [], day: HomeHeroRecommendationPolicy.dayStamp(Date()),
             limit: sceneSettings.showsMusicVideos ? 10 : 0
         )
-        #if os(macOS)
-        let showsIndicators = false
-        #else
-        let showsIndicators = true
-        #endif
-        return ScrollView(.vertical, showsIndicators: showsIndicators) {
+        return ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: platformSectionSpacing) {
                 mixCard
                 pageControls
@@ -1006,10 +1001,7 @@ struct AIRecommendationLibraryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if isCurrent {
-                Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(platformAccentColor)
-                    .accessibilityHidden(true)
+                SongRowPlayingWaveform(tint: platformAccentColor, font: .footnote.weight(.semibold))
             }
         }
         .padding(.vertical, 9)
