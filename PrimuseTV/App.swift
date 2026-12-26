@@ -182,6 +182,7 @@ final class PrimuseTVAppDelegate: NSObject, UIApplicationDelegate {
         store.library.releaseRebuildableCaches()
         store.releaseSearchCache()
         store.clearArtworkPalettes()
+        store.releaseRebuildableCachesForMemoryPressure(keepingActivePlayback: store.isPlaying || store.isLoading)
         TVArtworkRefresh.shared.clear()
         TVDecodedArtworkCache.shared.clear()
         // 上限不变(前台仍是前台那一档),只清空。
@@ -192,6 +193,7 @@ final class PrimuseTVAppDelegate: NSObject, UIApplicationDelegate {
         }
         NotificationCenter.default.post(name: .primuseMemoryPressure, object: nil)
         Task {
+            await TVMetadataInspectionStore.shared.releaseMemoryCaches()
             await TVArtworkLoader.shared.clearMemoryCaches()
             await TVArtworkPaletteLoader.shared.clearMemoryCache()
             // 搜索 actor 可能正忙着同步索引:先把已经放掉的还给系统,它那份放完再还一次。
@@ -248,6 +250,10 @@ final class PrimuseTVAppDelegate: NSObject, UIApplicationDelegate {
             TVDecodedArtworkCache.shared.clear()
             TVArtworkRefresh.shared.clear()
             URLCache.shared.removeAllCachedResponses()
+            self.store.releaseRebuildableCachesForMemoryPressure(
+                keepingActivePlayback: self.store.backgroundMemoryTrimActivity.isPlaybackActive
+            )
+            await TVMetadataInspectionStore.shared.releaseMemoryCaches()
             await TVArtworkLoader.shared.clearMemoryCaches()
             await TVArtworkPaletteLoader.shared.clearMemoryCache()
             guard !Task.isCancelled, self.memoryTrimGeneration == generation,

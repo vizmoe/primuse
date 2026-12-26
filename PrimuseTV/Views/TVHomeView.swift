@@ -74,6 +74,7 @@ struct TVHomeView: View {
     @State private var radioAddFromEmptyState = false
     @State private var radioDeleteRequest: TVRadioDeleteRequest?
     @State private var selectedAlbum: TVAlbum?
+    @State private var tapRead = TVTapRead()
     @FocusState private var focusedRadioID: String?
     /// 电台以外的卡片(歌曲 / 专辑),值是 `cardID(_:_:)`。关掉专辑页时据此放回焦点。
     @FocusState private var focusedCardID: String?
@@ -218,6 +219,7 @@ struct TVHomeView: View {
             onClosed: focusRememberedCard
         ))
         .onDisappear {
+            tapRead.cancel()
             if homePage == nil && selectedAlbum == nil { browseMemory.forget() }
             if showsRadioAdd { onModalPresentationChanged(false) }
         }
@@ -587,7 +589,11 @@ struct TVHomeView: View {
                             focusBinding: $focusedCardID,
                             focusID: cardID("added", "play-recent")
                         ) {
-                            if store.playRecentlyAdded(includingExternalSongs: showsExternalAlbums) { openPlayer() }
+                            tapRead.start {
+                                await store.recentlyAddedPlaybackIDsOffTheMain(includingExternalSongs: showsExternalAlbums)
+                            } then: { ids in
+                                if store.playResolvedQueue(songIDs: ids, shuffled: false) { openPlayer() }
+                            }
                         }
                     }
                     ForEach(recentAlbums) { album in
@@ -612,7 +618,11 @@ struct TVHomeView: View {
             focusBinding: $focusedCardID,
             focusID: id
         ) {
-            if store.playRecentlyAdded(includingExternalSongs: showsExternalAlbums) { openPlayer() }
+            tapRead.start {
+                await store.recentlyAddedPlaybackIDsOffTheMain(includingExternalSongs: showsExternalAlbums)
+            } then: { ids in
+                if store.playResolvedQueue(songIDs: ids, shuffled: false) { openPlayer() }
+            }
         }
     }
 

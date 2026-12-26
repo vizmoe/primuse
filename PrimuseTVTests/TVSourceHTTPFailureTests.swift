@@ -123,10 +123,13 @@ final class TVSourceHTTPFailureTests: XCTestCase {
         let scanner = TVSourceScanner(metadataInspections: TVMetadataInspectionStore(url: store))
         scanner.listingPauses = (short: [0.01, 0.01, 0.01], long: [])
         var found: [String] = []
+        let source = MusicSource(id: UUID().uuidString, name: "Books", type: .audiobookshelf, host: "books.invalid", authType: .apiKey)
         try await scanner.scanAudiobookshelf(
-            source: MusicSource(id: UUID().uuidString, name: "Books", type: .audiobookshelf, host: "books.invalid", authType: .apiKey),
-            credential: SourceCredential(token: "fixture"), existing: [], reread: true, transport: transport,
-            keep: { _ in }, onSong: { found.append($0.id) }
+            source: source,
+            credential: SourceCredential(token: "fixture"),
+            existing: TVScanExistingSongCatalog(sourceID: source.id, catalog: nil, inlineSongs: []),
+            reread: true, retainsResultSongs: false, transport: transport,
+            keepID: { _ in }, keepSong: { _ in }, onSong: { found.append($0.id) }
         )
         XCTAssertEqual(found.count, 1)
         XCTAssertFalse(scanner.catalogDriftObserved, "nothing was missed")
@@ -169,10 +172,13 @@ final class TVSourceHTTPFailureTests: XCTestCase {
         let scanner = TVSourceScanner(metadataInspections: TVMetadataInspectionStore(url: store))
         scanner.listingPauses = (short: [0.01, 0.01, 0.01], long: [])
         var found: Set<String> = []
+        let source = MusicSource(id: UUID().uuidString, name: "Songs", type: .songloft, host: "songs.invalid")
         try await scanner.scanSongloft(
-            source: MusicSource(id: UUID().uuidString, name: "Songs", type: .songloft, host: "songs.invalid"),
-            credential: SourceCredential(username: "listener", password: "fixture"), existing: [], reread: true, transport: transport,
-            keep: { _ in }, onSong: { found.insert($0.id) }
+            source: source,
+            credential: SourceCredential(username: "listener", password: "fixture"),
+            existing: TVScanExistingSongCatalog(sourceID: source.id, catalog: nil, inlineSongs: []),
+            reread: true, retainsResultSongs: false, transport: transport,
+            keepID: { _ in }, keepSong: { _ in }, onSong: { found.insert($0.id) }
         )
         XCTAssertEqual(found.count, total)
         XCTAssertFalse(scanner.catalogDriftObserved)

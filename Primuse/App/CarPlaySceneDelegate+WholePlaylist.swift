@@ -60,6 +60,7 @@ extension CarPlaySceneDelegate {
         onFailureAlert: (@MainActor (CarPlaySceneDelegate, String) -> Void)? = nil,
         start: @escaping @MainActor (AudioPlayerService) async -> Bool
     ) {
+        CarPlayFolderLibrary.shared.cancelPendingFolderPlayback()
         let generation = connectionGeneration
         let requestID = UUID()
         nowPlayingPresentationTask?.cancel()
