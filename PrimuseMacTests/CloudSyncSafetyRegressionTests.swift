@@ -355,18 +355,16 @@ final class CloudSyncSafetyRegressionTests: XCTestCase {
         encoder.dateEncodingStrategy = .iso8601
 
         // Build an incompressible payload (> 800 KB inlineGzLimit, < 8 MB maxSourcesRawBytes)
-        // so attachSourcesSnapshot must fall back to writing `sources-sync.json`, then obstruct
-        // that path with a directory.
+        // so attachSourcesSnapshot must fall back to writing a staged `.sources-sync-*.json`
+        // file, then make the directory read-only so staging write fails.
         var rng = SystemRandomNumberGenerator()
         var randomBytes = [UInt8](repeating: 0, count: 900_000)
         for index in randomBytes.indices { randomBytes[index] = UInt8.random(in: 0...255, using: &rng) }
         var hugeLocal = MusicSource(id: "src-huge", name: "Huge", type: .smb, host: "192.168.1.10")
         hugeLocal.extraConfig = Data(randomBytes).base64EncodedString()
         try encoder.encode([hugeLocal]).write(to: dir.appendingPathComponent("sources.json"))
-        try FileManager.default.createDirectory(
-            at: dir.appendingPathComponent("sources-sync.json"),
-            withIntermediateDirectories: true
-        )
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
 
         let remoteSource = MusicSource(id: "src-remote-preserved", name: "Keep Me", type: .smb, host: "192.168.1.30")
         let existingSourcesGz = try XCTUnwrap(LibrarySnapshotSync.gzip(try encoder.encode([remoteSource])))

@@ -333,7 +333,7 @@ struct DesktopLyricsView: View {
     private func content(in size: CGSize) -> some View {
         let active = activeLyricLine
         let next = nextLyricLine
-        let placeholder = player.currentSong?.title
+        let placeholder = player.currentSong.map { _ in player.nowPlayingItemText.title }
             ?? String(localized: "desktop_lyrics_no_song")
 
         // 各排版都只占自己那么大,不再 .frame(maxWidth/maxHeight: .infinity)
@@ -635,8 +635,9 @@ struct DesktopLyricsView: View {
             edgeButton("backward.fill", help: "previous_song") {
                 Task { await player.previous() }
             }
-            edgeButton(player.isPlaying ? "pause.fill" : "play.fill",
-                       help: player.isPlaying ? "pause" : "play") {
+            let playAction = PlaybackGlyph.Action(
+                isPlaying: player.isPlaying, isLive: player.isLiveRadio, isConnecting: player.isLoading)
+            edgeButton(playAction.symbol, help: playAction.titleKey) {
                 player.togglePlayPause()
             }
             edgeButton("forward.fill", help: "next_song") {

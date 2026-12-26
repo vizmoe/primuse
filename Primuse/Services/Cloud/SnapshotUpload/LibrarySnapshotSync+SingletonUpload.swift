@@ -6,7 +6,12 @@ extension LibrarySnapshotSync {
     struct SingletonCatalogApplyResult {
         let info: String
         let inlineBudgetLeft: Int
+        let sourcesStagingURL: URL?
         let radioStagingURL: URL?
+
+        var stagingURLs: [URL] {
+            [sourcesStagingURL, radioStagingURL].compactMap { $0 }
+        }
     }
 
     struct CredentialUploadMergeContext: Sendable {
@@ -54,6 +59,7 @@ extension LibrarySnapshotSync {
         let remoteSourcesData = sourcesSnapshotData(from: target, fm: fm)
         var inlineBudget = Self.inlineRecordBudget
         var srcInfo = "sources=skip"
+        var sourcesStagingURL: URL?
 
         if let outgoingLocal = localSourcesData(including: []).flatMap({
             cloudOutgoingSourcesData($0, carryingRemote: remoteSourcesData)
@@ -87,6 +93,7 @@ extension LibrarySnapshotSync {
                 target["sources"] = previousSourcesAsset
                 srcInfo = "sources=attach-failed-kept-remote"
             } else {
+                sourcesStagingURL = attached.stagingURL
                 srcInfo = attached.info
                 inlineBudget -= attached.inlineBytes
             }
@@ -129,6 +136,7 @@ extension LibrarySnapshotSync {
         return SingletonCatalogApplyResult(
             info: srcInfo,
             inlineBudgetLeft: inlineBudget,
+            sourcesStagingURL: sourcesStagingURL,
             radioStagingURL: radioStagingURL
         )
     }

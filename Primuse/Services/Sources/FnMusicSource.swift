@@ -233,7 +233,7 @@ actor FnMusicSource: RefreshingMetadataSongConnector, ServerLyricsConnector, Ser
                     var cueGroups = FnMusicCueTrackGroups()
                     while true {
                         try Task.checkCancellation()
-                        let result = try await self.trackPage(page: page, size: pageSize)
+                        let result = try await self.catalogPage(page, size: pageSize)
                         plog("source=\(LogRedactionPolicy.digest(self.sourceID)) FN catalog page=\(page) received=\(result.rawCount) parsed=\(result.tracks.count) accumulated=\(received) reported_total=\(result.total.map(String.init) ?? "unknown")")
 
                         guard let pageTotal = result.total else {
@@ -492,6 +492,15 @@ actor FnMusicSource: RefreshingMetadataSongConnector, ServerLyricsConnector, Ser
             providerFilePath: nil,
             fallbackComponents: fallback
         )
+    }
+
+    /// 扫描时翻一页。这个源停下就得从第一页重来，网络断一下先隔一会儿再翻，次数有限。
+    private func catalogPage(_ page: Int, size: Int) async throws -> FnMusicTrackPage {
+        try await ScanRequestRetry.run(
+            .catalogPage, sourceID: sourceID, pauses: ScanRequestRetryPolicy.pausesWithinWalk(hasReadSome: page > 1)
+        ) {
+            try await self.trackPage(page: page, size: size)
+        }
     }
 
     private func trackPage(page: Int, size: Int) async throws -> FnMusicTrackPage {
@@ -898,6 +907,29 @@ extension FnMusicSource: ServerCueWindowResolvingConnector {
                 cueStartTime: start,
                 cueEndTime: track.cueEndTime
             )
+        }
+    }
+}
+
+extension FnMusicAPI {
+    /// 上次启动存下的登录：先在这条线路上读一条曲目确认线路通、令牌仍有效，
+    /// 被拒就忘掉它重新登录；连不上原样抛出，双地址切换照旧换下一条线路。
+    func accepts(savedToken: String) async throws -> Bool {
+        do {
+            _ = try await requestJSON(
+                method: "GET",
+                path: "/track/list",
+                queryItems: [
+                    URLQueryItem(name: "page", value: "1"),
+                    URLQueryItem(name: "size", value: "1"),
+                    URLQueryItem(name: "sort", value: "createdAt,asc"),
+                ],
+                includeCookie: false,
+                cookieToken: savedToken
+            )
+            return true
+        } catch SourceError.authenticationFailed {
+            return false
         }
     }
 }

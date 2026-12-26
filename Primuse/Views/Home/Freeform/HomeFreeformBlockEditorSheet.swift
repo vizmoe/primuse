@@ -129,7 +129,7 @@ struct HomeFreeformBlockEditorSheet: View {
         }
     }
 
-    // MARK: - 1. 区域卡片展示方案 (8 种图形直选)
+    // MARK: - 1. 区域卡片展示方案 (图形直选)
 
     @ViewBuilder
     private var stylePickerSection: some View {
@@ -137,7 +137,7 @@ struct HomeFreeformBlockEditorSheet: View {
         let supported = HomeFreeformPolicy.supportedStyles(for: activeSource)
         if !supported.isEmpty {
             Section(HomeFreeformText.string("home_freeform_section_style")) {
-                // crash-pattern: allow lazy-grid-in-list 最多八种样式、一次就排完,不会来回估高
+                // crash-pattern: allow lazy-grid-in-list 最多九种样式、一次就排完,不会来回估高
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
                     spacing: 10
@@ -673,7 +673,9 @@ struct HomeFreeformBlockEditorSheet: View {
                 if let cRange = HomeFreeformPolicy.columnsRange(for: displayStyle) {
                     Stepper(value: $columnCount, in: cRange) {
                         HStack {
-                            Text(HomeFreeformText.string("home_freeform_columns_label"))
+                            SettingsInfoLabel(verbatim: HomeFreeformText.string("home_freeform_columns_phone_label")) {
+                                Text(HomeFreeformText.string("home_freeform_columns_phone_note"))
+                            }
                             Spacer()
                             Text(String(format: String(localized: "home_columns_format"), columnCount))
                                 .foregroundStyle(.secondary)
@@ -961,8 +963,13 @@ struct HomeFreeformBlockEditorSheet: View {
     }
 
     private func commitSave() {
-        let finalSource = effectiveSource
-        let block = HomeFreeformBlock(
+        onSave(editedBlock)
+        dismiss()
+    }
+
+    /// 存下来的那一块。面板里没有的几项(编号、图标、显示还是隐藏、宽屏占整行还是半栏)照打开时的那一块留着。
+    var editedBlock: HomeFreeformBlock {
+        HomeFreeformBlock(
             id: initialBlock?.id ?? UUID().uuidString,
             title: draftTitle.trimmingCharacters(in: .whitespacesAndNewlines),
             subtitle: draftSubtitle.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -977,10 +984,9 @@ struct HomeFreeformBlockEditorSheet: View {
             coverSize: coverSize,
             sortOrder: sortOrder,
             tapBehavior: tapBehavior,
-            source: finalSource
+            wideSpan: initialBlock?.wideSpan ?? .automatic,
+            source: effectiveSource
         )
-        onSave(block)
-        dismiss()
     }
 }
 #endif

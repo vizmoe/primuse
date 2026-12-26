@@ -62,6 +62,9 @@ extension PalveniConnectService {
         cancelIdleClose()
         let endpoints = endpoints
         let hasClient = client != nil
+        if hasClient {
+            refreshCertificatesIfNeeded()
+        }
         // Run `networkChanged()` BEFORE `setActive(true)` in a single ordered task
         // so prewarm runs on refreshed tunnels instead of racing stale sockets.
         Task {

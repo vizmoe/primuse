@@ -703,7 +703,7 @@ final class TVStore {
     private(set) var medleyPrefersPlaybackRange = false
     @ObservationIgnored private var medleyPlayback: TVMedleyPlayback?
     // crash-pattern: allow library-array-property 仅在串烧播放期间保存当前激活选集的高潮切片，endMedley() 立即清空
-    @ObservationIgnored private var medleySlices: [String: Song] = [:]
+    @ObservationIgnored var medleySlices: [String: Song] = [:]
     // crash-pattern: allow library-array-property 仅在串烧播放期间保存当前激活选集的原始曲目供完整续播，endMedley() 立即清空
     @ObservationIgnored private var medleyOriginals: [String: Song] = [:]
     /// 本次串烧里播自己时间段的歌(不换成找到的高潮),和已经找过高潮的歌。
@@ -835,11 +835,15 @@ final class TVStore {
             self.radioMetadataTitle = title
             self.nowPlaying.artist = title
         }
+        engine.onMediaServicesReset = { [weak self] shouldResume, position in
+            self?.handleMediaServicesReset(shouldResume: shouldResume, position: position)
+        }
         engine.onRemotePlay = { [weak self] in self?.resumePlayback() }
         engine.onRemotePause = { [weak self] in self?.pausePlayback() }
         engine.onRemoteTogglePlayPause = { [weak self] in self?.togglePlayPause() }
         engine.onRemotePreviousTrack = { [weak self] in self?.previous() }
         engine.onRemoteNextTrack = { [weak self] in self?.next() }
+        engine.spokenWordNames = { [weak self] in self?.spokenWordNamesForSystem() }
         self.library.collectionRenameHandler = { renames in
             LibraryFavoritesStore.shared.applyCollectionRenames(renames)
         }
@@ -1109,7 +1113,7 @@ final class TVStore {
     @ObservationIgnored private var playbackMediaInspection: (song: Song, task: Task<Void, Never>)?
     // crash-pattern: allow song-id-collection-property 仅记录本会话文件头探测失败的曲目(连错 5 首即熔断停止)
     @ObservationIgnored private var containerCodecUnreadableSongIDs: Set<String> = []
-    private var isApplyingSnapshot = false
+    var isApplyingSnapshot = false
     /// 每次进入 `installSnapshot` 自增。安装的纯计算挪到主 actor 之外后,回到主
     /// actor 的那一段要靠它确认自己仍然是当前这次安装。
     private var installGeneration = 0
@@ -1123,7 +1127,7 @@ final class TVStore {
     @ObservationIgnored var cloudSnapshotRetrySceneActive = false
     /// 曲库是空的、而且确定云端还没有快照:首页和设置页请用户先在 iPhone / Mac 上传。
     var cloudSnapshotNeedsUpload = false
-    private var locallyRemovedSourceIDs: Set<String>
+    var locallyRemovedSourceIDs: Set<String>
     var locallyScannedSourceIDs: Set<String>
     /// 「服务端删掉的歌」选了「立即移除」的源。和手机、Mac 一样按源记在本机。
     private(set) var immediateCatalogRemovalSourceIDs: Set<String> = []
@@ -1271,14 +1275,14 @@ final class TVStore {
     /// 「整本听完后停止」锁住的那本书。
     private(set) var sleepStopAfterBookID: String?
     /// 「本章结束后停止」锁住的那一条里的那个章节标记。
-    private(set) var sleepStopAfterChapter: (songID: String, chapterIndex: Int)?
+    var sleepStopAfterChapter: (songID: String, chapterIndex: Int)?
     private(set) var selectedChapterSleep: SpokenWordSleepSelection?
 
     // 有声内容的续播:每一条记住自己听到哪一秒(与 iPhone / Mac 共用 SpokenWordStore)。
     /// 正在播的这条是有声内容。正在播放页据此把上一首 / 下一首换成后退 15 / 前进 30 秒。
     private(set) var currentItemIsSpokenWord = false
     /// 有声书「单章循环」锁定的章节，与音乐的 `repeatMode` 隔离。
-    private(set) var spokenWordChapterRepeat: SpokenWordChapterRepeatTarget?
+    var spokenWordChapterRepeat: SpokenWordChapterRepeatTarget?
     @ObservationIgnored private var pendingSpokenWordChapterRepeat: SpokenWordChapterRepeatTarget?
     /// 这一条已经真正开始出声:之前时钟报的是解码器起点,写进去会把保存的位置抹掉。
     @ObservationIgnored private(set) var spokenWordPositionArmed = false
@@ -1308,7 +1312,10 @@ final class TVStore {
     @ObservationIgnored var sleepTimerPausedSongID: String?
     /// 正在播的这一条所在的书:播放页每拍都要问。分书按(书、分类修订、曲库修订)缓存,
     /// 只是存了进度就只重读进度,不重新分书(见 `SpokenWordCurrentBookCache`)。
-    @ObservationIgnored private var spokenWordBookCache = SpokenWordCurrentBookCache()
+    @ObservationIgnored private(set) var spokenWordBookCache = SpokenWordCurrentBookCache()
+    /// 正在放的书名、章节名,见 `spokenWordNames`。
+    @ObservationIgnored var spokenWordNamesCache = TVSpokenWordNamesCache()
+    var publishedSpokenWordNames: TVPublishedSpokenWordNames?
     /// 「有声」页的书架与播客页里本机节目,各一份后台分好的书(见 `TVSpokenWordShelfModel`)。
     @ObservationIgnored private let spokenWordBookShelf = TVSpokenWordShelfModel()
     @ObservationIgnored private let localPodcastShelf = TVSpokenWordShelfModel()
@@ -1363,7 +1370,7 @@ final class TVStore {
     /// 这一集的片尾已经跳过了,别每拍再触发一次。
     @ObservationIgnored private var podcastOutroHandledEpisodeID: String?
     /// 媒体流没有章节时使用 ABS 条目或 RSS 单集提供的章节。
-    private var sourceChapterInfo = SpokenWordServerChapters()
+    private(set) var sourceChapterInfo = SpokenWordServerChapters()
     private(set) var libraryPodcastShowNotes: String?
     @ObservationIgnored private var sourceChapterTask: Task<Void, Never>?
 }
@@ -1732,10 +1739,10 @@ extension TVStore {
               library.song(id: request.songID)?.sourceID == request.source.id else { return }
         resumePlayback()
     }
-    private struct ScanCheckpoint: Codable, Sendable {
+    struct ScanCheckpoint: Codable, Sendable {
         let connectionIdentity: String
         let roots: [String]
-        let state: SourceScanResumeState
+        var state: SourceScanResumeState
         let localImportDate: Date?
     }
     var canMutateLibrary: Bool {
@@ -1984,10 +1991,8 @@ extension TVStore {
     }
 
     func registerServerSearchPreviewSongs(_ hits: [ServerSearchHit]) {
-        serverSearchPreviewSongs = Dictionary(
-            hits.map { ($0.song.id, $0.song) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        library.searchFavorites.register(hits: hits, sources: sourcesStore)
+        serverSearchPreviewSongs = Dictionary(hits.map { ($0.song.id, $0.song) }, uniquingKeysWith: { first, _ in first })
     }
 
     func playableSong(id: String) -> Song? {
@@ -2068,6 +2073,10 @@ extension TVStore {
     /// 从这台 Apple TV 的曲库里移除这些歌,网盘、服务器上的文件不动。网盘上已经删掉、扫描又没
     /// 清掉的失效条目靠它清;记在本机排除表里,之后的扫描和手机同步过来的曲库都不会再加回来。
     func removeSongsFromThisDevice(_ songIDs: [String]) {
+        guard canMutateLibrary else {
+            playbackIssue = .failed(PMString("ext.tv.persistence.failed"))
+            return
+        }
         let songs = songIDs.compactMap { library.song(id: $0) }
         guard !songs.isEmpty else { return }
         if let current = currentSongID, songs.contains(where: { $0.id == current }) {
@@ -3446,6 +3455,7 @@ extension TVStore {
         // installed external snapshot may replace it from the portable JSON.
         if reloadLibrary, activeScanSourceID == nil, !isApplyingSnapshot, !hasPendingSnapshotImport {
             library.reloadFromDisk(preferExternalSnapshot: false)
+            TVArtworkRefresh.shared.clear()
         }
         if migrateLegacyIDs { migrateLegacySongIDs() }
         sourcesStore.reloadFromDisk()
@@ -3855,7 +3865,7 @@ extension TVStore {
         let books: [TopShelfPublisher.Draft] = listeningBooks.map { book in
             let cover = shelf.covers[book.id]
             return .init(
-                id: "book:" + book.id, title: book.title, subtitle: book.author ?? "",
+                id: "book:" + book.id, title: SpokenWordNaming.title(of: book), subtitle: SpokenWordNaming.book(book).author ?? "",
                 artist: "", album: "", coverKey: "", songID: cover?.id,
                 coverRef: cover?.coverArtFileName,
                 playURL: Self.topShelfLink(host: "book", key: "id", book.id),
@@ -4700,7 +4710,7 @@ extension TVStore {
         }
     }
 
-    private static func connectionIdentity(_ source: MusicSource) -> String {
+    static func connectionIdentity(_ source: MusicSource) -> String {
         [source.type.rawValue, source.host ?? "", String(source.port ?? 0),
          source.basePath ?? "", source.shareName ?? "", String(source.useSsl)].joined(separator: "\u{0}")
     }
@@ -4874,8 +4884,7 @@ extension TVStore {
               ),
               let lister = makeLister(for: source) else { return .unavailable }
         let before = sourceSongCount(sourceID)
-        guard await runScan(source: source, lister: lister, dirs: [directory],
-                            mode: .incremental, folder: directory) else { return .busy }
+        guard await runScan(source: source, lister: lister, dirs: [directory], mode: .incremental, folder: directory) else { return .busy }
         let outcome: FolderRescanOutcome
         switch scanner.phase {
         case .done: outcome = .completed
@@ -5165,6 +5174,7 @@ extension TVStore {
                 + (mode == .incremental ? "-incremental" : "") + ".json")
         let roots = TVScanPipelinePolicy.normalizedScanRoots(dirs)
         let connection = Self.connectionIdentity(source)
+        if let folder { await Self.relistInPausedScans(folder, source: source, connection: connection, sessionURL: sessionStore.url) }
         let (saved, checkpointModifiedAt) = await Task.detached(priority: .utility) {
             let data = try? Data(contentsOf: checkpointURL)
             let saved = data.flatMap { try? JSONDecoder().decode(ScanCheckpoint.self, from: $0) }
@@ -5196,9 +5206,7 @@ extension TVStore {
             }.value
         }
         let result = await scanner.scan(
-            source: source,
-            lister: lister,
-            dirs: dirs,
+            source: source, lister: lister, dirs: dirs,
             credential: cred,
             existingSongs: existingSourceSongs
                 + library.locallyRemovedEntries(forSourceID: source.id).map(\.song).filter(SourceFileDeletionPolicy.isFileSegment),
@@ -5223,10 +5231,15 @@ extension TVStore {
                 plog("⏸ TV scan \(source.name): picked-files source, merging without removals")
             } else if result.canPrune, isCompleteListing || folder != nil ||
                         (mode == .incremental && TVFolderRescanPolicy.supports(source.type)) {
+                let evidenceRoots = Self.scanEvidenceRoots(
+                    isCompleteListing: isCompleteListing, folder: folder, mode: mode,
+                    previousScannedDirectories: currentSource.scannedDirectories,
+                    scannedDirectories: dirs, sourceType: currentSource.type, normalizedRoots: roots
+                )
                 pruningRecovery = try await reconcileScanListing(
                     result.songs, source: source, generation: generation,
                     folders: isCompleteListing ? nil : folder.map { [$0] } ?? roots,
-                    connection: connection, roots: roots,
+                    connection: connection, roots: evidenceRoots,
                     evidenceURL: checkpointURL.deletingLastPathComponent()
                         .appendingPathComponent(TVScanPipelinePolicy.hash32(source.id) + "-missing.json")
                 )
@@ -5278,6 +5291,7 @@ extension TVStore {
                 includesMetadata: !rereadMetadata && !TVSourceScanner.serverCatalogTypes.contains(source.type)
             )
             enqueueSnapshotUpload()
+            if let folder { await Self.foldIntoPausedScans(folder, listed: result.resumeState, source: source, connection: connection, sessionURL: sessionStore.url) }
             return true
         } catch {
             if let pruningRecovery,
@@ -5335,26 +5349,17 @@ extension TVStore {
                 }
             }
             if let evidence = plan.evidence {
-                if plan.collectionOnly != tracked {
+                if folders == nil, plan.collectionOnly != tracked {
                     CollectionOnlySongStore.shared.replace(plan.collectionOnly, forSourceID: id)
                 }
-                scanCatalogDeletionHold = (id, plan.hold)
+                if Self.shouldApplyScanDeletionHold(folders: folders, hold: plan.hold, evidence: evidence) {
+                    scanCatalogDeletionHold = (id, plan.hold)
+                }
                 await Task.detached(priority: .utility) { evidence.save(to: evidenceURL) }.value
             }
             return recovery
         }
         throw LibraryCatalogReaderError.unavailable
-    }
-
-    /// 源页上给不给「服务端删掉的歌」这个选择:和手机一样,只有删歌走证词模型的服务器源。
-    func supportsCatalogRemovalModeChoice(sourceID: String) -> Bool {
-        sourcesStore.source(id: sourceID)?.type.holdsServerDeletionsForConfirmation == true
-    }
-
-    /// 完整扫描里服务端少了的歌怎么处理。没给选择的源照旧先留着、凑够几次扫描再删。
-    func catalogRemovalMode(for sourceID: String) -> ServerCatalogRemovalMode {
-        guard supportsCatalogRemovalModeChoice(sourceID: sourceID) else { return .confirmFirst }
-        return immediateCatalogRemovalSourceIDs.contains(sourceID) ? .immediate : .confirmFirst
     }
 
     /// 改成「立即移除」时,源上正挂着「先保留」的说明就马上完整扫一次把那些歌清掉,
@@ -6179,7 +6184,9 @@ extension TVStore {
                         for: raw, source: source, credential: credential
                     )
                     guard !Task.isCancelled, let self, self.currentSongID == raw.id else { return }
+                    let previous = self.spokenWordChapters
                     self.sourceChapterInfo = details.server
+                    self.spokenWordMarksDidChange(from: previous)
                     self.libraryPodcastShowNotes = details.showNotes
                     self.reconcileSpokenWordChapterRepeatForCurrentItem()
                 }
@@ -6519,12 +6526,11 @@ extension TVStore {
         return CueTrackLyricsTimelinePolicy.presenting(lines, for: song)
     }
 
-    /// 这一条文件里的章节标记(AVPlayer 从流里读,SFB 路径从下载的文件里读);
-    /// 媒体流没有章节时再用服务端或 RSS 单集提供的章节。
+    /// 这一条的章节标记:文件里自带的,和服务端、RSS 单集给的。两份都有时用哪一份见 `SpokenWordNaming.marks`。
     var spokenWordChapters: [MediaChapter] {
         guard currentItemIsSpokenWord, !isLiveRadio else { return [] }
         if let chapters = library.generatedChapters(for: nowPlaying.songID) { return chapters }
-        return engine.chapters.isEmpty ? sourceChapterInfo.chapters : engine.chapters
+        return SpokenWordNaming.marks(inFile: engine.chapters, server: sourceChapterInfo)
     }
 
     /// 播放头所在的章节;读播放头。
@@ -6533,8 +6539,7 @@ extension TVStore {
     }
 
     var currentSpokenWordChapter: MediaChapter? {
-        guard let index = currentSpokenWordChapterIndex, spokenWordChapters.indices.contains(index) else { return nil }
-        return spokenWordChapters[index]
+        SpokenWordNaming.mark(at: currentSpokenWordChapterIndex, in: spokenWordChapters)
     }
 
     /// 本章(有章节标记时到下一个标记,否则到这一条结尾)还剩多少内容时长。
@@ -6544,23 +6549,6 @@ extension TVStore {
             duration: duration,
             chapters: spokenWordChapters,
             currentChapterIndex: currentSpokenWordChapterIndex
-        )
-    }
-
-    /// 目录按存档位置刷新，上千章的列表不随播放头每拍重排。
-    func spokenWordContentsRows() -> [SpokenWordContentsRow] {
-        guard currentItemIsSpokenWord, hasNowPlaying, !isLiveRadio else { return [] }
-        let songID = nowPlaying.songID
-        let stored = SpokenWordStore.shared.position(forSongID: songID)?.position ?? 0
-        let chapters = spokenWordChapters
-        return SpokenWordContentsPolicy.rows(
-            book: currentSpokenWordBook,
-            currentItemID: songID,
-            currentItemTitle: nowPlaying.title,
-            position: stored,
-            duration: duration > 0 ? duration : nowPlaying.duration,
-            chapters: chapters, currentChapterIndex: chapters.chapterIndex(at: stored),
-            isPodcast: currentItemIsPodcast, server: sourceChapterInfo, savedChapters: { library.generatedChapters(for: $0) }
         )
     }
 
@@ -7125,46 +7113,6 @@ extension TVStore {
         return playResolvedQueue(songIDs: queue.map(\.id), shuffled: false)
     }
 
-    /// 在电视上新建一个歌单(看板 PRIM-35),经 iCloud 同步到其他设备。名字去掉首尾空白后为空时不建,
-    /// 取消也不会留下空歌单。
-    @discardableResult
-    func createPlaylist(named rawName: String) -> Bool {
-        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return false }
-        _ = library.createPlaylist(name: name)
-        return true
-    }
-
-    /// 电视上能往里加歌的歌单:自己建的那些(和能改名的是同一批)。镜像歌单、文件夹歌单归各自的来源管。
-    var playlistsAcceptingSongs: [TVPlaylist] {
-        normalPlaylists.filter(canRename)
-    }
-
-    /// 把歌加进一张自己建的歌单;已经在里面的不重复加。经 iCloud 同步到其他设备。
-    func addSongs(_ songIDs: [String], toPlaylist playlistID: String) {
-        guard !songIDs.isEmpty else { return }
-        library.add(songIDs: songIDs, toPlaylist: playlistID)
-    }
-
-    /// 新建一张歌单并把歌放进去。
-    func createPlaylist(named rawName: String, adding songIDs: [String]) {
-        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !songIDs.isEmpty else { return }
-        let playlist = library.createPlaylist(name: name)
-        library.add(songIDs: songIDs, toPlaylist: playlist.id)
-    }
-
-    /// 自己建的歌单才能改名;镜像歌单、文件夹歌单、「我喜欢」不行(`MusicLibrary.allowsRename`)。
-    func canRename(_ playlist: TVPlaylist) -> Bool {
-        guard playlist.kind == .normal, let stored = library.playlist(id: playlist.id) else { return false }
-        return MusicLibrary.allowsRename(stored)
-    }
-
-    @discardableResult
-    func renamePlaylist(id: String, to name: String) -> Bool {
-        library.renamePlaylist(id: id, to: name)
-    }
-
     func canEditPlaylistDescription(_ playlist: TVPlaylist) -> Bool {
         guard let stored = library.playlist(id: playlist.id), !stored.isDeleted else { return false }
         if !MirrorPlaylistIdentity.isMirrorPlaylist(stored.id) { return MusicLibrary.allowsRename(stored) }
@@ -7496,31 +7444,15 @@ extension TVStore {
         sleepStopAfterItemID = nowPlaying.songID
     }
 
-    private var sleepChapterItemIDs: [String] {
-        guard currentItemIsSpokenWord, hasNowPlaying else { return [] }
-        guard let bookID = currentSpokenWordBookID else { return [nowPlaying.songID] }
-        let ids = queue.filter { spokenWordBookID(forSongID: $0) == bookID }
-        return ids.contains(nowPlaying.songID) ? ids : [nowPlaying.songID]
-    }
-
-    var sleepChapterChoices: [SpokenWordSleepChapter] {
-        let ids = sleepChapterItemIDs
-        guard let index = ids.firstIndex(of: nowPlaying.songID) else { return [] }
-        return ids[index...].flatMap { id -> [SpokenWordSleepChapter] in
-            let title = id == nowPlaying.songID ? nowPlaying.title : playableSong(id: id)?.title ?? ""
-            let chapters = id == nowPlaying.songID ? spokenWordChapters : library.generatedChapters(for: id) ?? []
-            return SpokenWordSleepChapter.choices(songID: id, title: title, chapters: chapters)
-        }
-    }
-
     func canScheduleSleep(after chapter: SpokenWordSleepChapter) -> Bool {
         guard currentItemIsSpokenWord, hasNowPlaying else { return false }
         return chapter.songID != nowPlaying.songID || chapter.endTime.map { $0 > currentTime } ?? true
     }
 
+    /// 按 id 认:选好之后章节名才晚到、或者改过名,仍是同一章。
     @discardableResult
-    func scheduleSleep(after chapter: SpokenWordSleepChapter) -> Bool {
-        guard sleepChapterChoices.contains(chapter),
+    func scheduleSleep(after picked: SpokenWordSleepChapter) -> Bool {
+        guard let chapter = sleepChapterChoices.first(where: { $0.id == picked.id }),
               let selection = SpokenWordSleepSelection(chapter: chapter, orderedSongIDs: sleepChapterItemIDs,
                   currentSongID: nowPlaying.songID, position: currentTime,
                   chapterRevision: library.generatedChapterRecord(id: chapter.songID)?.revision) else { return false }
@@ -8084,8 +8016,8 @@ extension TVStore {
     }
 
     /// 设置展示元数据 + 触发真实解析播放。
-    private func startPlaying(_ song: TVSong, resumeTime: Double = 0, autoPlay: Bool = true,
-                              isRecovery: Bool = false, prepareWhenPaused: Bool = true) {
+    func startPlaying(_ song: TVSong, resumeTime: Double = 0, autoPlay: Bool = true,
+                      isRecovery: Bool = false, prepareWhenPaused: Bool = true) {
         if embeddedKaraokeFile?.songID != song.id { embeddedKaraokeFile = nil }
         appleMusicSelection = nil
         if isMedleyActive, let slice = medleySlices[song.id] {
@@ -8167,6 +8099,8 @@ extension TVStore {
             albumVersion: rawSong?.albumVersion)
         updateAutomaticThemePalette(albumPalette ?? songPalette)
         hasNowPlaying = true
+        // 解析地址要等一会儿,侧栏、顶栏先写上这一章的名字,不闪一下标签里的标题。
+        _ = spokenWordNamesForSystem()
         lyrics = []
         refreshUpNext()
     }
@@ -8326,7 +8260,7 @@ extension TVStore {
     }
 
     /// 同一集换管线(放画面 ⇄ 只放声音):不动队列与播放页,从 `time` 重开这一集。
-    private func reloadCurrentPodcastEpisode(at time: Double, autoPlay: Bool) {
+    func reloadCurrentPodcastEpisode(at time: Double, autoPlay: Bool) {
         guard let id = currentPodcastEpisodeID, let found = podcastStore.episode(id: id) else { return }
         rememberSpokenWordPosition(force: true)
         playbackTask?.cancel()
@@ -8442,13 +8376,13 @@ extension TVStore {
     /// 换到一集时找它的章节:feed 里直接写的立刻有,JSON 和音频文件里的取回来再换上。
     private func loadPodcastChapters(for episode: PodcastEpisode) {
         sourceChapterTask?.cancel()
-        sourceChapterInfo = .init(chapters: episode.chapters.map(\.mediaChapter))
+        sourceChapterInfo = .init(chapters: episode.chapters.map(\.mediaChapter), isEpisode: true)
         guard sourceChapterInfo.chapters.isEmpty else { return }
         let episodeID = episode.id
         sourceChapterTask = Task { @MainActor [weak self] in
             let chapters = await PodcastChapterLoader.chapters(for: episode)
             guard !Task.isCancelled, let self, self.currentPodcastEpisodeID == episodeID else { return }
-            self.sourceChapterInfo = .init(chapters: chapters)
+            self.sourceChapterInfo = .init(chapters: chapters, isEpisode: true)
         }
     }
 
@@ -8496,6 +8430,7 @@ extension TVStore {
                 guard !Task.isCancelled, let self, self.activePlaybackRequestID == requestID,
                       self.engine.isPlaying, self.engine.status == .playing else { return }
                 self.rememberSpokenWordPosition()
+                self.republishSpokenWordNamesIfChanged()
                 self.enforceSpokenWordChapterSleepIfNeeded()
                 self.applyPodcastOutroSkipIfNeeded()
             }
@@ -8623,7 +8558,7 @@ extension TVStore {
     private func handlePlaybackFailure(_ message: String) {
         playbackIssue = .failed(message)
         if isLiveRadio {
-            scheduleRadioReconnect()
+            if !engine.lastFailureWasUserRefusal { scheduleRadioReconnect() }
             return
         }
         finishListeningSession()
@@ -8724,6 +8659,7 @@ extension TVStore {
                 PlayHistoryStore.shared.tick(playedDelta: delta)
                 ScrobbleService.shared.handleProgressTick(playedDelta: delta)
                 self.rememberSpokenWordPosition()
+                self.republishSpokenWordNamesIfChanged()
                 self.enforceSpokenWordChapterSleepIfNeeded()
                 self.enforceSpokenWordChapterRepeatIfNeeded()
                 self.applyServerSpokenWordOutroSkipIfNeeded()
@@ -9258,7 +9194,7 @@ extension TVStore {
         return true
     }
 
-    private func startMedleySelection(_ slice: Song, at time: Double = 0, autoPlay: Bool = true) {
+    func startMedleySelection(_ slice: Song, at time: Double = 0, autoPlay: Bool = true) {
         medleyPlayback?.stop()
         medleyPlayback = nil
         coordinator.cancelAuxiliaryTasks()

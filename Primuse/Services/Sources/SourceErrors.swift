@@ -344,10 +344,69 @@ enum ScanDirectoryFailureKind {
         error is RemoteLocationUnreadableError
     }
 
-    /// 网络一时不通（超时、断线、连不上）：这一轮最后再列一次（见 `ScanDirectoryRetryLedger`）。服务器明确答复的错误不算。
+    /// 网络一时不通：超时、断线、连不上。服务器明确答复的错误不算。
     static func isNetworkFailure(_ error: Error) -> Bool {
         if case SourceError.timeout = error { return true }
-        return SourceNetworkFailurePolicy.isNetworkFailure(error)
+        // 内网的明文连接由 App 自己收发，对方半路断开时抛的不是 `URLError`。
+        return SourceNetworkFailurePolicy.isNetworkFailure(error) || PlainHTTPClient.isInterruptedExchange(error)
+    }
+
+    /// 隔一会儿再试多半就好的（见 `ScanRequestRetryPolicy`、`ScanDirectoryRetryLedger`）：网络一时不通；服务器没答上来，由前面的
+    /// 反向代理代答了 504 这类；云盘接口临时出错（5xx、自己写明可以重试的业务码）；请求太多、这一次没排上。
+    /// 服务器自己答的 500 不算；被限流也不算，要等服务器说的那么久。
+    static func isWorthAnotherTry(_ error: Error) -> Bool {
+        if isNetworkFailure(error) || error is RequestExecutor.AdmissionError || unansweredStatus(of: error) != nil { return true }
+        guard let failure = error as? HTTPResponseFailure else { return false }
+        return failure.isRetryable == true && !failure.isRateLimitFailure
+    }
+
+    /// 服务器没答上来时前面那一层代答的状态码（见 `ScanTemporaryFailurePolicy`）；别的错误答 nil。
+    static func unansweredStatus(of error: Error) -> Int? {
+        guard let failure = error as? RemoteDirectoryHTTPStatusError else { return ScanTemporaryFailurePolicy.unansweredStatus(of: error) }
+        return !failure.isRateLimited && ScanTemporaryFailurePolicy.isUnanswered(statusCode: failure.statusCode) ? failure.statusCode : nil
+    }
+}
+
+/// 扫描停在过一会儿多半自己会好的错误上时的原因：日志里写 `rawValue`，界面上写几个字。
+enum ScanPauseReason: String, Sendable {
+    case rateLimited
+    case timeout
+    case network
+    /// 服务器答了，但出了错（5xx），或者前面的反向代理连不上它（502 这类）。
+    case server
+    /// 排不上队：前面的请求都还没回来。
+    case queue
+    case other
+
+    init(_ error: any Error) {
+        if let status = ScanDirectoryFailureKind.unansweredStatus(of: error) {
+            self = ScanTemporaryFailurePolicy.isTimeout(statusCode: status) ? .timeout : .server
+        } else if let failure = error as? HTTPResponseFailure {
+            self = failure.isRateLimitFailure ? .rateLimited : .server
+        } else if case CloudDriveError.rateLimited = error {
+            self = .rateLimited
+        } else if (error as? RemoteDirectoryHTTPStatusError)?.isRateLimited == true {
+            self = .rateLimited
+        } else if error is RequestExecutor.AdmissionError {
+            self = .queue
+        } else if case SourceError.timeout = error {
+            self = .timeout
+        } else if (error as NSError).domain == NSURLErrorDomain, (error as NSError).code == URLError.timedOut.rawValue {
+            self = .timeout
+        } else if error is FnConnectError || ScanDirectoryFailureKind.isNetworkFailure(error) {
+            self = .network
+        } else {
+            self = .other
+        }
+    }
+
+    var text: String {
+        switch self {
+        case .rateLimited: String(localized: "source_diag_advice_rate_title")
+        case .timeout, .queue: String(localized: "source_diag_advice_timeout_title")
+        case .network: String(localized: "source_diag_advice_network_title")
+        case .server, .other: String(localized: "source_diag_advice_server_title")
+        }
     }
 }
 
@@ -368,5 +427,27 @@ enum SourceErrorPresentation {
         default:
             return String(localized: "playback_error_connection")
         }
+    }
+}
+
+/// 请服务器替一首歌找相似歌曲时，它到底答了没有。没等到答复不能说成「没有相似歌曲」：隔一会儿再问多半就有。
+enum SimilarSongsReply {
+    /// 没有等到服务器的答复。只有真收到了它的答复（拒绝登录、没有这个接口、一份读不懂的正文）才不算。
+    /// 各连接器把「没有能走的线路」「握手没成」和别的连接问题报成 `SourceError.connectionFailed`、`.timeout`；
+    /// 服务器自己在正文里说「不行」的，连接器当场就认了（`SubsonicSource.fetchSimilarSongIDs`），不会走到这里。
+    static func gotNoAnswer(_ error: any Error) -> Bool {
+        switch error {
+        case SourceError.authenticationFailed, SourceError.pathNotFound, SourceError.fileNotFound:
+            return false
+        case is SourceConnectionTerminalError, is SubsonicHTTPStatusError:
+            return false
+        default:
+            return SlowAnswerPolicy.gotNoAnswer(error)
+        }
+    }
+
+    /// 连上了、没等到答复就断了：马上再问一次多半就有。公网明文地址走的是裸连接，断开时报的不是 `URLError`。
+    static func deservesAnotherTry(_ error: any Error) -> Bool {
+        SlowAnswerPolicy.deservesAnotherTry(error) || PlainHTTPClient.isInterruptedExchange(error)
     }
 }

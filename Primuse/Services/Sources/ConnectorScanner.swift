@@ -14,6 +14,8 @@ actor ConnectorScanner {
 
     let connector: any MusicSourceConnector
     let sourceID: String
+    /// 协议不同，读文件的脾气也不同（见 `MusicSourceType.clipsReadsPastFileEnd`、`concernsOnlyOneFile`）。
+    let sourceType: MusicSourceType?
     private let metadataService = MetadataService()
     var cloudListings: CloudListingSnapshot?
     private var completedSyncIndex = SourceSyncIndex()
@@ -21,6 +23,17 @@ actor ConnectorScanner {
     private var completedMissingStableKeys: [String: Int] = [:]
     /// 这一轮跳过的、读不了的子文件夹数（见 `ScanUnreadableDirectoryPolicy`）。
     private(set) var skippedUnreadableDirectoryCount = 0
+    /// 这一轮服务器不肯给内容的 .cue 和光盘镜像数（见 `wasRefused`），扫完源卡片据此说明。
+    private(set) var refusedSheetCount = 0
+    /// 一次请求因为网络一时不通没成之后，各隔多久再发（见 `ScanRequestRetryPolicy`）。
+    let requestPauses: [TimeInterval]
+    /// 列出来了、子文件夹也排进了队列，只是里面的 CUE 没读成的文件夹：下一轮重新列它，走过的子文件夹不跟着再列一遍。
+    private(set) var foldersAwaitingFiles: Set<String>
+    /// 最后一次问的是什么，和没走完的走查停在什么上（见 `requestAtStop`）。
+    var lastRequest = ScanRequestKind.folderListing, stoppedRequest: ScanRequestKind?
+    /// 连着几次没读到文件内容。存文件的那台一直不通时，第一次原地重发几遍，再有两次不行这一轮就不读了，
+    /// 免得几百个 CUE 每个都等一分钟；没读到的文件夹留给下一轮，下一轮先从没试过的读起。
+    private var fileReadFailures: (inARow: Int, last: (any Error)?) = (0, nil)
     /// IDs returned by server-catalog scanners whose API already supplied the
     /// title and other useful metadata. ScanService drains this alongside scan
     /// snapshots so MetadataBackfillService does not repeat the same inspection
@@ -37,8 +50,8 @@ actor ConnectorScanner {
     /// re-encodes its ids (Navidrome 0.64) must not turn them into new songs.
     private let carriesServerSongIdentities: Bool
     /// 没变过的 .cue 和整轨 WAV 的 DTS 判定不再每轮重扫都下载。
-    private let cueSheetCache: CueSheetScanCache
-    private let refreshCueSheets: Bool
+    let cueSheetCache: CueSheetScanCache
+    let refreshCueSheets: Bool
     /// 同账号别的设备读好标签的行(见 `PeerScanSeedStore`)。新文件、还没读过的行文件
     /// 没变时直接用它,不再生成要补读的裸行。
     private let peerSeeds: PeerScanSeedLookup?
@@ -60,13 +73,18 @@ actor ConnectorScanner {
     init(
         connector: any MusicSourceConnector,
         sourceID: String,
+        sourceType: MusicSourceType? = nil,
         refreshCueSheets: Bool = false,
         carriesServerSongIdentities: Bool = false,
         peerSeeds: PeerScanSeedLookup? = nil,
-        peerCoverLinker: (@Sendable (_ songID: String, _ contentKey: String) -> String?)? = nil
+        peerCoverLinker: (@Sendable (_ songID: String, _ contentKey: String) -> String?)? = nil,
+        requestPauses: [TimeInterval] = ScanRequestRetryPolicy.pauses, foldersAwaitingFiles: Set<String> = []
     ) {
         self.connector = connector
         self.sourceID = sourceID
+        self.sourceType = sourceType
+        self.requestPauses = requestPauses
+        self.foldersAwaitingFiles = foldersAwaitingFiles
         self.refreshCueSheets = refreshCueSheets
         self.carriesServerSongIdentities = carriesServerSongIdentities
         self.cueSheetCache = CueSheetScanCache(directory: CueSheetScanCache.directory(sourceID: sourceID))
@@ -272,7 +290,7 @@ actor ConnectorScanner {
             let oldEntries = entriesByParent[directory] ?? [:]
             let siblings: [RemoteFileItem]
             do {
-                siblings = try await connector.listFiles(at: directory)
+                siblings = try await askingSource(.folderListing) { try await connector.listFiles(at: directory) }
             } catch {
                 if !requiresCompleteListings,
                    Self.isMissingPathError(error),
@@ -333,7 +351,7 @@ actor ConnectorScanner {
                 if cueListing.invalidDiscPaths.contains(item.path) {
                     let tracks = retainedDiscTracks(item, priorEntry: oldEntry) { existing.discTracks(atPath: $0) }
                     for song in tracks { putSong(song) }
-                    recordSyncItem(item, songIDs: tracks.map(\.id), seenEpoch: scanEpoch, pendingCueRead: cueListing.skippedQuotaCueSheet, in: &index)
+                    recordSyncItem(item, songIDs: tracks.map(\.id), seenEpoch: scanEpoch, pendingCueRead: cueListing.awaitsReread, in: &index)
                     continue
                 }
                 if ext == "iso", cueTracks[item.path]?.isEmpty != false { continue }
@@ -379,7 +397,7 @@ actor ConnectorScanner {
                     var cueSongs = buildCueSongs(
                         from: cueImage, descriptors: descriptors, sidecarIndex: sidecarIndex, cueImageCount: cueTracks.count
                     )
-                    reuseCueSongIdentities(in: &cueSongs, entry: oldEntry, existing: existing)
+                    reuseCueSongIdentities(in: &cueSongs, entry: oldEntry, existing: existing, sheets: cueListing.sheets)
                     for song in cueSongs {
                         if let old = baselineSong(song.id) {
                             putSong(carriedOverCueTrack(existing: old, rebuilt: song, cueImage: cueImage))
@@ -391,12 +409,12 @@ actor ConnectorScanner {
                     changedCount += 1
                     continue
                 }
-                if cueListing.skippedQuotaCueSheet {
-                    let retained = retainedCueTracks(item, directory: directory, priorEntry: oldEntry, existing: existing)
+                if !cueListing.sheets.isEmpty {
+                    let retained = retainedCueTracks(item, sheets: cueListing.sheets, priorEntry: oldEntry, existing: existing)
                     if !retained.isEmpty {
                         let cueImage = SidecarHintResolver.cueImageItem(item, index: sidecarIndex)
                         for song in retained { putSong(song) }
-                        recordSyncItem(cueImage, songIDs: retained.map(\.id), seenEpoch: scanEpoch, pendingCueRead: true, in: &index)
+                        recordSyncItem(cueImage, songIDs: retained.map(\.id), seenEpoch: scanEpoch, pendingCueRead: cueListing.awaitsReread, in: &index)
                         continue
                     }
                 }
@@ -428,7 +446,7 @@ actor ConnectorScanner {
                     putSong(adoptingPeerSeed(onto: incoming) ?? incoming)
                     changedCount += 1
                 }
-                recordSyncItem(item, songIDs: [songID], seenEpoch: scanEpoch, pendingCueRead: cueListing.skippedQuotaCueSheet, in: &index)
+                recordSyncItem(item, songIDs: [songID], seenEpoch: scanEpoch, pendingCueRead: cueListing.awaitsReread, in: &index)
             }
 
             if requiresCompleteListings,
@@ -508,9 +526,10 @@ actor ConnectorScanner {
         completedReconciliation = nil
         completedMissingStableKeys = [:]
         skippedUnreadableDirectoryCount = 0
+        refusedSheetCount = 0
         pendingMetadataInspectedSongIDs.removeAll(keepingCapacity: true)
         pendingChangedSongs.removeAll(keepingCapacity: true)
-        downloadQuotaExhausted = false
+        downloadQuotaExhausted = false; fileReadFailures = (0, nil); stoppedRequest = nil
         // 只有终态那一条带完整快照, 中途全是进度。带上累积数组的那一条会被
         // 流缓冲和消费端各持有一份引用, 于是紧接着的 append 必然触发整份写时
         // 复制 —— 每 20 首一次, 7 万首的库里就是 O(n²)。中途新增/刷新的行改
@@ -699,11 +718,11 @@ actor ConnectorScanner {
                                         // Same path can either be the same file (skip) or
                                         // a remote replacement (refresh). Decide on size
                                         // first since lastModified isn't always populated.
-                                        if !songContentChanged(existing: existing, incoming: scannedSong.song) {
+                                        if !serverFileReplaced(existing: existing, incoming: scannedSong.song) {
                                             if pendingRootRepairs.contains(existing.id) {
                                                 recordRow(existing, for: existing.id)
                                             } else if connector is any RefreshingMetadataSongConnector {
-                                                let refreshed = refreshServerMetadata(
+                                                let refreshed = refreshedServerRow(
                                                     existing: existing,
                                                     incoming: scannedSong.song
                                                 )
@@ -847,46 +866,33 @@ actor ConnectorScanner {
                     }
                     var visitedDirectories: Set<String> = []
                     var failedDirectories: [String] = []
-                    var listingRetries = ScanDirectoryRetryLedger()
-                    // 等过 Retry-After 仍被限流、登录失效这类整个源的问题时停下这一轮: 再往下列只会把剩下的目录全撞成失败。
+                    let listingConcurrency = max(1, min(8, connector.directoryListingConcurrency))
+                    var listingRetries = ScanDirectoryRetryLedger(listingsAtOnce: listingConcurrency, pauses: requestPauses)
+                    var lastListingError: Error?
+                    // 等过 Retry-After 仍被限流、登录失效、歇过几次还是一个都列不出来, 这类整个源的问题时停下这一轮: 再往下列只会把剩下的目录全撞成失败。
                     var sourceStopError: Error?
 
                     continuation.yield(
                         ScanUpdate(
-                            scannedCount: scannedCount,
-                            addedCount: addedCount,
-                            mutationCount: mutationCount,
-                            totalCount: totalCount,
-                            currentFile: pendingDirectories.last ?? "",
-                            songs: [],
-                            carriesFullSnapshot: false,
-                            resumeState: walkResumeState(pendingDirectories)
+                            scannedCount: scannedCount, addedCount: addedCount, mutationCount: mutationCount,
+                            totalCount: totalCount, currentFile: pendingDirectories.last ?? "", songs: [],
+                            carriesFullSnapshot: false, resumeState: walkResumeState(pendingDirectories)
                         )
                     )
 
-                    let listingConcurrency = max(1, min(8, connector.directoryListingConcurrency))
                     let listingConnector = connector
                     try await withThrowingTaskGroup(of: DirectoryListingResult.self) { group in
                         var inFlight: Set<String> = []
                         defer { group.cancelAll() }
                         func enqueueListings(_ group: inout ThrowingTaskGroup<DirectoryListingResult, Error>) {
                             for candidate in pendingDirectories.reversed() {
-                                guard inFlight.count < listingConcurrency else { break }
-                                guard !visitedDirectories.contains(candidate),
+                                guard inFlight.count < listingRetries.listingsAtOnce else { break }
+                                guard !visitedDirectories.contains(candidate), listingRetries.admits(candidate),
                                       inFlight.insert(candidate).inserted else { continue }
                                 let observed = observedChildren?.childPaths(in: candidate) ?? []
                                 group.addTask {
                                     do {
-                                        try Task.checkCancellation()
-                                        let siblings: [RemoteFileItem]
-                                        if let confirming = listingConnector as?
-                                            any DestructiveDirectoryListingConfirmingConnector {
-                                            siblings = try await confirming.listFiles(
-                                                at: candidate, confirmingPreviouslyObservedPaths: observed
-                                            )
-                                        } else {
-                                            siblings = try await listingConnector.listFiles(at: candidate)
-                                        }
+                                        let siblings = try await Self.listing(of: candidate, from: listingConnector, expecting: observed)
                                         return DirectoryListingResult(directory: candidate, listing: .success(siblings))
                                     } catch {
                                         return DirectoryListingResult(directory: candidate, listing: .failure(error))
@@ -897,6 +903,16 @@ actor ConnectorScanner {
                         directoryWalk: while !pendingDirectories.isEmpty {
                             try Task.checkCancellation()
                             enqueueListings(&group)
+                            if inFlight.isEmpty, listingRetries.isHolding {
+                                // 能列的都列过了, 剩下的是刚才没列出来的, 或者源不应答了: 歇一会儿再列一趟。
+                                guard let pause = listingRetries.nextRound() else {
+                                    (sourceStopError, hadDirectoryFailure) = (lastListingError, true)
+                                    stoppedRequest = .folderListing
+                                    break directoryWalk
+                                }
+                                try await restBeforeListingAgain(pause, foldersLeft: pendingDirectories.count)
+                                continue
+                            }
                             guard let result = try await group.next() else { break }
                             try Task.checkCancellation()
                             let directory = result.directory
@@ -907,25 +923,19 @@ actor ConnectorScanner {
                             pendingSet.remove(directory)
                             guard visitedDirectories.insert(directory).inserted else { continue }
 
-                            let inFlightResumeState = walkResumeState(
-                                pendingDirectories + [directory] + failedDirectories
-                            )
+                            let inFlightResumeState = walkResumeState(pendingDirectories + [directory] + failedDirectories)
                             continuation.yield(
                                 ScanUpdate(
-                                    scannedCount: scannedCount,
-                                    addedCount: addedCount,
-                                    mutationCount: mutationCount,
-                                    totalCount: totalCount,
-                                    currentFile: directory,
-                                    songs: [],
-                                    carriesFullSnapshot: false,
-                                    resumeState: inFlightResumeState
+                                    scannedCount: scannedCount, addedCount: addedCount, mutationCount: mutationCount,
+                                    totalCount: totalCount, currentFile: directory, songs: [],
+                                    carriesFullSnapshot: false, resumeState: inFlightResumeState
                                 )
                             )
 
                             do {
                                 let siblings = try result.listing.get()
                                 listingRetries.noteListed()
+                                let relisted = foldersAwaitingFiles.remove(directory) != nil
                                 try existingByID.prepareDirectory(directory)
                                 let sidecarIndex = await directoryIndex(siblings, of: directory)
                                 for directoryItem in siblings where directoryItem.isDirectory {
@@ -941,7 +951,8 @@ actor ConnectorScanner {
                                     )
                                 }
                                 for child in siblings
-                                    .filter({ $0.isDirectory && !skipsSystemFolder($0) && !Self.skipsLoopingDirectory($0.path) })
+                                    .filter({ $0.isDirectory && !skipsSystemFolder($0) && !Self.skipsLoopingDirectory($0.path)
+                                        && !(relisted && Self.wasQueued($0, in: identityBaseline.upper)) })
                                     .map(\.path)
                                     .sorted()
                                     .reversed()
@@ -950,6 +961,7 @@ actor ConnectorScanner {
                                     && pendingSet.insert(child).inserted {
                                     pendingDirectories.append(child)
                                 }
+                                foldersAwaitingFiles.insert(directory)
                                 // Keep directory I/O moving while CUE/STRM reads process this result.
                                 // Admitted children stay pending until consumed, including on cancellation.
                                 if listingConcurrency > 1 { enqueueListings(&group) }
@@ -982,13 +994,8 @@ actor ConnectorScanner {
                                         lastProgressYieldAt = Date()
                                         continuation.yield(
                                             ScanUpdate(
-                                                scannedCount: scannedCount,
-                                                addedCount: addedCount,
-                                                mutationCount: mutationCount,
-                                                totalCount: totalCount,
-                                                currentFile: item.name,
-                                                songs: [],
-                                                carriesFullSnapshot: false
+                                                scannedCount: scannedCount, addedCount: addedCount, mutationCount: mutationCount,
+                                                totalCount: totalCount, currentFile: item.name, songs: [], carriesFullSnapshot: false
                                             )
                                         )
                                     }
@@ -1013,7 +1020,7 @@ actor ConnectorScanner {
                                         let tracks = retainedDiscTracks(item, priorEntry: priorEntry) { existingByID.discTracks(atPath: $0) }
                                         let ids = tracks.map(\.id)
                                         walk.insertSongIDs(ids)
-                                        recordSyncItem(item, songIDs: ids, seenEpoch: scanEpoch, pendingCueRead: cueListing.skippedQuotaCueSheet, in: &walk)
+                                        recordSyncItem(item, songIDs: ids, seenEpoch: scanEpoch, pendingCueRead: cueListing.awaitsReread, in: &walk)
                                         for song in tracks where existingByID[song.id] != song {
                                             if let index = allSongs.index(ofID: song.id) { allSongs[index] = song }
                                             recordRow(song, for: song.id)
@@ -1091,7 +1098,7 @@ actor ConnectorScanner {
                                         var cueSongs = buildCueSongs(
                                             from: cueImage, descriptors: descriptors, sidecarIndex: sidecarIndex, cueImageCount: cueTracksByAudioPath.count
                                         )
-                                        reuseCueSongIdentities(in: &cueSongs, entry: priorEntry, existing: existingByID)
+                                        reuseCueSongIdentities(in: &cueSongs, entry: priorEntry, existing: existingByID, sheets: cueListing.sheets)
                                         recordSyncItem(cueImage, songIDs: cueSongs.map(\.id), seenEpoch: scanEpoch, in: &walk)
                                         for cueSong in cueSongs {
                                             walk.insertSongID(cueSong.id)
@@ -1110,13 +1117,13 @@ actor ConnectorScanner {
                                         }
                                         continue
                                     }
-                                    if cueListing.skippedQuotaCueSheet {
-                                        let retained = retainedCueTracks(item, directory: directory, priorEntry: priorEntry, existing: existingByID)
+                                    if !cueListing.sheets.isEmpty {
+                                        let retained = retainedCueTracks(item, sheets: cueListing.sheets, priorEntry: priorEntry, existing: existingByID)
                                         if !retained.isEmpty {
                                             let cueImage = SidecarHintResolver.cueImageItem(item, index: sidecarIndex)
                                             let ids = retained.map(\.id)
                                             walk.insertSongIDs(ids)
-                                            recordSyncItem(cueImage, songIDs: ids, seenEpoch: scanEpoch, pendingCueRead: true, in: &walk)
+                                            recordSyncItem(cueImage, songIDs: ids, seenEpoch: scanEpoch, pendingCueRead: cueListing.awaitsReread, in: &walk)
                                             for song in retained where existingByID[song.id] != song {
                                                 if let idx = allSongs.index(ofID: song.id) { allSongs[idx] = song }
                                                 recordRow(song, for: song.id)
@@ -1126,7 +1133,7 @@ actor ConnectorScanner {
                                     }
 
                                     walk.insertSongID(songID)
-                                    recordSyncItem(item, songIDs: [songID], seenEpoch: scanEpoch, pendingCueRead: cueListing.skippedQuotaCueSheet, in: &walk)
+                                    recordSyncItem(item, songIDs: [songID], seenEpoch: scanEpoch, pendingCueRead: cueListing.awaitsReread, in: &walk)
 
                                     if let existing = existingByID[songID] {
                                         // Same path can either be unchanged (skip) or a
@@ -1207,16 +1214,11 @@ actor ConnectorScanner {
                                 }
 
                                 successfulDirectoryCount += 1
-
+                                foldersAwaitingFiles.remove(directory)
                                 continuation.yield(
                                     ScanUpdate(
-                                        scannedCount: scannedCount,
-                                        addedCount: addedCount,
-                                        mutationCount: mutationCount,
-                                        totalCount: totalCount,
-                                        currentFile: "",
-                                        songs: [],
-                                        carriesFullSnapshot: false,
+                                        scannedCount: scannedCount, addedCount: addedCount, mutationCount: mutationCount,
+                                        totalCount: totalCount, currentFile: "", songs: [], carriesFullSnapshot: false,
                                         resumeState: walkResumeState(pendingDirectories + failedDirectories)
                                     )
                                 )
@@ -1226,6 +1228,7 @@ actor ConnectorScanner {
                                 if case .failure = result.listing, Self.listsAgainLater(directory, after: error, &listingRetries, &pendingDirectories) {
                                     pendingSet.insert(directory)
                                     visitedDirectories.remove(directory)
+                                    lastListingError = error
                                     continue
                                 }
                                 let skipsUnreadable = ScanUnreadableDirectoryPolicy.skips(
@@ -1259,13 +1262,8 @@ actor ConnectorScanner {
                                          : "↷ Dropped stale child directory from scan checkpoint: \(directory)")
                                     continuation.yield(
                                         ScanUpdate(
-                                            scannedCount: scannedCount,
-                                            addedCount: addedCount,
-                                            mutationCount: mutationCount,
-                                            totalCount: totalCount,
-                                            currentFile: "",
-                                            songs: [],
-                                            carriesFullSnapshot: false,
+                                            scannedCount: scannedCount, addedCount: addedCount, mutationCount: mutationCount,
+                                            totalCount: totalCount, currentFile: "", songs: [], carriesFullSnapshot: false,
                                             resumeState: walkResumeState(pendingDirectories + failedDirectories)
                                         )
                                     )
@@ -1274,7 +1272,7 @@ actor ConnectorScanner {
                                     break
                                 }
                                 hadDirectoryFailure = true
-                                if firstDirectoryError == nil { firstDirectoryError = error }
+                                if firstDirectoryError == nil { firstDirectoryError = error; noteStop(at: result.listing) }
                                 if !failedDirectories.contains(directory) { failedDirectories.append(directory) }
                                 plog("⚠️ Failed to scan directory \(directory): \(error)")
                                 continuation.yield(
@@ -1292,6 +1290,7 @@ actor ConnectorScanner {
                                 // 限流、登录失效、凭据读不出这类整个源都一样的问题：停下这一轮，没走到的留给继续扫描，已有的歌不动。
                                 if let failure = Self.stopsWalk(error) {
                                     sourceStopError = error
+                                    noteStop(at: result.listing)
                                     plog("⏸ Source-wide failure (\(failure)); stopping with \(pendingDirectories.count + failedDirectories.count) directories left for Continue Scan")
                                     break directoryWalk
                                 }
@@ -1410,42 +1409,17 @@ actor ConnectorScanner {
         let track: CueTrack
     }
 
-    private func retainedDiscTracks(
-        _ item: RemoteFileItem, priorEntry: SourceSyncIndexedItem?, tracksAtPath: (String) -> [Song]?
-    ) -> [Song] {
-        let oldPath = priorEntry?.path ?? item.path
-        guard oldPath != item.path, let movedTracks = tracksAtPath(oldPath) else { return tracksAtPath(item.path) ?? [] }
-        return movedTracks.map { track in
-            var moved = track
-            moved.filePath = item.path
-            if moved.cueSheetPath == oldPath { moved.cueSheetPath = item.path }
-            return moved
-        }
-    }
-
-    private func retainedCueTracks(
-        _ item: RemoteFileItem, directory: String, priorEntry: SourceSyncIndexedItem?, existing: ScanExistingSongs
-    ) -> [Song] {
-        let oldPath = priorEntry?.path ?? item.path
-        let candidateIDs = (priorEntry?.songIDs).flatMap { $0.isEmpty ? nil : $0 }
-            ?? existing.songIDs(under: directory) { $0 == oldPath || $0 == item.path }
-        return candidateIDs.compactMap { existing[$0] }.filter { $0.isCueTrack && !$0.isDiscImageTrack }.map { track in
-            var retained = track
-            retained.filePath = item.path
-            if item.size > 0 { retained.fileSize = item.size }
-            retained.lastModified = track.lastModified ?? item.modifiedDate
-            retained.revision = item.revision ?? track.revision
-            return retained
-        }
-    }
-
-    private func fetchScanRange(path: String, offset: Int64, length: Int64) async throws -> Data {
-        if downloadQuotaExhausted {
-            throw CloudDriveError.downloadQuotaExceeded(service: "", detail: "")
-        }
+    func fetchScanRange(path: String, offset: Int64, length: Int64) async throws -> Data {
+        if downloadQuotaExhausted { throw CloudDriveError.downloadQuotaExceeded(service: "", detail: "") }
+        if fileReadFailures.inARow >= 3, let error = fileReadFailures.last { throw error }
         do {
-            return try await connector.fetchMetadataRange(path: path, offset: offset, length: length)
+            let data = try await askingSource(.fileRead, pauses: fileReadFailures.inARow > 0 ? [] : requestPauses) {
+                try await connector.fetchMetadataRange(path: path, offset: offset, length: length)
+            }
+            fileReadFailures = (0, nil)
+            return data
         } catch {
+            if ScanDirectoryFailureKind.isWorthAnotherTry(error) { fileReadFailures = (fileReadFailures.inARow + 1, error) }
             if Self.stopsRemoteReads(error) {
                 downloadQuotaExhausted = true
                 plog("⏸ Scan skipped remote file reads after download quota exhausted for source \(sourceID.prefix(8))")
@@ -1457,7 +1431,10 @@ actor ConnectorScanner {
     private struct CueListing {
         var tracks: [String: [CueTrackDescriptor]] = [:]
         var invalidDiscPaths: Set<String> = []
-        var skippedQuotaCueSheet = false
+        /// 这一轮没读出来的 .cue，它们切的分轨沿用曲库里的。
+        var sheets = UnreadCueSheets()
+        /// 有没读到内容、下一轮值得再读的 .cue 或光盘镜像。
+        var awaitsReread = false
     }
 
     private func loadCueTracks(from siblings: [RemoteFileItem]) async throws -> CueListing {
@@ -1470,6 +1447,7 @@ actor ConnectorScanner {
         }.sorted {
             Self.lowercasedExtension($0.name) < Self.lowercasedExtension($1.name)
         }
+        result.sheets.listed = Set(ordered.map(\.path))
         for cueItem in ordered {
             let cue: CueSheet
             if Self.lowercasedExtension(cueItem.name) == "iso" {
@@ -1488,23 +1466,28 @@ actor ConnectorScanner {
                     result.invalidDiscPaths.insert(cueItem.path)
                     plog("Skipping ISO track scan for \(cueItem.path): \(error)")
                     continue
-                } catch where Self.stopsRemoteReads(error) {
+                } catch where Self.leavesSheetUnread(error, path: cueItem.path, sourceType: sourceType) {
                     result.invalidDiscPaths.insert(cueItem.path)
-                    result.skippedQuotaCueSheet = true
+                    result.awaitsReread = true
+                    if Self.wasRefused(error) { refusedSheetCount += 1 }
                     continue
                 }
             } else {
                 let data: Data
                 do {
                     data = try await cueSheetData(for: cueItem)
-                } catch where Self.stopsRemoteReads(error) {
-                    result.skippedQuotaCueSheet = true
+                } catch where Self.leavesSheetUnread(error, path: cueItem.path, sourceType: sourceType) {
+                    result.sheets.unread.insert(cueItem.path)
+                    result.awaitsReread = true
+                    if Self.wasRefused(error) { refusedSheetCount += 1 }
                     continue
                 }
                 guard let parsed = CueSheetParser.parse(data: data) else {
                     plog("⚠️ CUE: unable to parse '\(cueItem.name)'")
+                    result.sheets.broken.insert(cueItem.path)
                     continue
                 }
+                if let warning = parsed.scanWarning(path: cueItem.path, byteCount: data.count, listedSize: cueItem.size) { plog("⚠️ \(warning)") }
                 cue = parsed
                 externalSheets.append(.init(name: cueItem.name, sheet: parsed))
             }
@@ -1537,15 +1520,6 @@ actor ConnectorScanner {
             }
         }
         return result
-    }
-
-    private func cueSheetData(for item: RemoteFileItem) async throws -> Data {
-        let version = CueSheetScanCache.FileVersion(size: item.size, modifiedDate: item.modifiedDate, revision: item.revision)
-        if !refreshCueSheets, let cached = await cueSheetCache.sheet(path: item.path, version: version) { return cached }
-        let requestedLength = min(item.size > 0 ? item.size : 64 * 1024, Int64(CueSheetScanCache.maximumSheetBytes))
-        let data = try await fetchScanRange(path: item.path, offset: 0, length: requestedLength)
-        await cueSheetCache.storeSheet(data, path: item.path, version: version, requestedLength: requestedLength)
-        return data
     }
 
     private func wavContainsDTS(_ item: RemoteFileItem) async -> Bool {
@@ -1657,11 +1631,10 @@ actor ConnectorScanner {
     /// keeps what was read into it and only follows the image's path,
     /// identity and sidecars; otherwise the rebuilt track replaces it.
     private func carriedOverCueTrack(existing: Song, rebuilt cueSong: Song, cueImage: RemoteFileItem) -> Song {
-        if songContentChanged(existing: existing, incoming: cueSong) {
-            var replacement = cueSong
-            replacement.dateAdded = existing.dateAdded
-            return SongUserMetadataPolicy.preservingUserEdits(from: existing, in: replacement)
-        }
+        let isReplaced = cueSong.isDiscImageTrack
+            ? songContentChanged(existing: existing, incoming: cueSong)
+            : !CueTrackRescanPolicy.keepsStoredRow(existing: existing, rebuilt: cueSong)
+        if isReplaced { return CueTrackRescanPolicy.replacement(existing: existing, rebuilt: cueSong) }
         var refreshed = ISOAlbumMetadataPolicy.refreshingIdentity(of: existing, from: cueSong)
         refreshed.filePath = cueSong.filePath
         refreshed.fileSize = cueSong.fileSize
@@ -1735,7 +1708,7 @@ actor ConnectorScanner {
             || cueChanged
     }
 
-    private func refreshServerMetadata(existing: Song, incoming: Song) -> Song {
+    func refreshServerMetadata(existing: Song, incoming: Song) -> Song {
         if existing.userMetadataEditedAt != nil {
             var refreshed = SongUserMetadataPolicy.preservingUserEdits(
                 from: existing,
@@ -2327,7 +2300,8 @@ actor ConnectorScanner {
     ) throws {
         guard connector is any StableProviderSongIdentityConnector,
               let stableKey = item.providerID else { return }
-        if observedPaths[stableKey] != nil {
+        // 续扫重新列一个走过的文件夹时，同一个文件在原处再出现一次，不是撞了 ID。
+        if let seen = observedPaths[stableKey], seen != item.path {
             throw BaiduSnapshotDiffError.duplicateStableKey(stableKey)
         }
         observedPaths[stableKey] = item.path
