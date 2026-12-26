@@ -469,6 +469,7 @@ targets:
       - path: PrimuseTests/ScrobbleCredentialHealthTests.swift
       - path: PrimuseTests/CloudRequestTests.swift
       - path: PrimuseTests/CloudRequestTestFixtures.swift
+      - path: PrimuseTests/CloudCacheLinkBackfillTests.swift
       - path: PrimuseTests/BaiduWriteReplayTests.swift
       - path: PrimuseTests/MediaRemoteCommandTests.swift
       - path: PrimuseTests/SongSpeedPitchTests.swift

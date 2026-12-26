@@ -690,48 +690,47 @@ actor MetadataAssetStore {
         freshSourceCoverFileName(sourceID: sourceID, reference: reference, maximumPixels: maximumPixels, checksAge: checksAge) != nil
     }
 
-    nonisolated func displayCoverIdentity(songID: String?, reference: String?) -> String? {
-        if let reference, !reference.isEmpty, !reference.contains("/"),
-           !SourceArtworkPolicy.isOpaqueCoverReference(reference) {
-            return coverContentIdentifier(named: reference)
-        }
-        guard let songID else { return nil }
-        if let reference, !reference.isEmpty {
-            guard let data = try? Data(contentsOf: mirrorURL(songID)),
-                  let mirror = try? JSONDecoder().decode(ArtworkMirror.self, from: data),
-                  mirror.reference == Self.sha256Hex(Data(reference.utf8)) else { return nil }
-            return coverContentIdentifier(named: expectedCoverFileName(for: mirror.cacheID))
-        }
-        return coverContentIdentifier(named: expectedCoverFileName(for: songID))
+    nonisolated private func matchedMirror(songID: String?, reference: String) -> ArtworkMirror? {
+        guard let songID, let data = try? Data(contentsOf: mirrorURL(songID)),
+              let mirror = try? JSONDecoder().decode(ArtworkMirror.self, from: data),
+              mirror.reference == Self.sha256Hex(Data(reference.utf8)) else { return nil }
+        return mirror
     }
 
-    /// Derived thumbnails must also notice content eviction: redirects retain
-    /// their hash after the backing image is removed and when it is restored.
-    nonisolated func readableDisplayCoverIdentity(songID: String?, reference: String?) -> String? {
-        guard let identity = displayCoverIdentity(songID: songID, reference: reference) else { return nil }
-        guard identity.hasPrefix("sha256:"),
-              StoredArtworkOrigin.resolve(reference) != .selected else { return identity }
-        let hash = String(identity.dropFirst("sha256:".count))
-        let content = artworkContentDirectoryURL.appendingPathComponent("\(hash).jpg")
-        return FileManager.default.fileExists(atPath: content.path) ? identity : nil
+    nonisolated func displayCoverIdentity(songID: String?, reference: String?, sourceID: String? = nil) -> String? {
+        if let reference, !reference.isEmpty {
+            if !reference.contains("/"), !SourceArtworkPolicy.isOpaqueCoverReference(reference) {
+                return coverContentIdentifier(named: reference)
+            }
+            if let mirror = matchedMirror(songID: songID, reference: reference) {
+                return coverContentIdentifier(named: expectedCoverFileName(for: mirror.cacheID))
+            }
+            return sourceID.flatMap { id in
+                [1536, 480].lazy.compactMap { SourceArtworkPolicy.cacheID(sourceID: id, reference: reference, maximumPixels: $0) }
+                    .compactMap { self.coverContentIdentifier(named: self.expectedCoverFileName(for: $0)) }.first
+            }
+        }
+        return songID.flatMap { coverContentIdentifier(named: expectedCoverFileName(for: $0)) }
     }
 
-    /// Read-only consumers use the chosen reference, not whichever writer most
-    /// recently populated the historical song mirror.
-    nonisolated func displayCoverData(songID: String?, reference: String?, allowsStale: Bool = true) -> Data? {
-        if let reference, !reference.isEmpty, !reference.contains("/"),
-           !SourceArtworkPolicy.isOpaqueCoverReference(reference) {
-            return readCoverData(named: reference)
-        }
-        guard let songID else { return nil }
+    nonisolated func readableDisplayCoverIdentity(songID: String?, reference: String?, sourceID: String? = nil) -> String? {
+        guard let identity = displayCoverIdentity(songID: songID, reference: reference, sourceID: sourceID) else { return nil }
+        guard identity.hasPrefix("sha256:"), StoredArtworkOrigin.resolve(reference) != .selected else { return identity }
+        let path = artworkContentDirectoryURL.appendingPathComponent("\(identity.dropFirst("sha256:".count)).jpg").path
+        return FileManager.default.fileExists(atPath: path) ? identity : nil
+    }
+
+    nonisolated func displayCoverData(songID: String?, reference: String?, sourceID: String? = nil, allowsStale: Bool = true) -> Data? {
         if let reference, !reference.isEmpty {
-            guard let data = try? Data(contentsOf: mirrorURL(songID)),
-                  let mirror = try? JSONDecoder().decode(ArtworkMirror.self, from: data),
-                  mirror.reference == Self.sha256Hex(Data(reference.utf8)) else { return nil }
-            return allowsStale ? readCoverData(named: expectedCoverFileName(for: mirror.cacheID))
-                : freshSourceData(cacheID: mirror.cacheID, sourceID: mirror.sourceID)
+            if !reference.contains("/"), !SourceArtworkPolicy.isOpaqueCoverReference(reference) { return readCoverData(named: reference) }
+            if let mirror = matchedMirror(songID: songID, reference: reference) {
+                return allowsStale ? readCoverData(named: expectedCoverFileName(for: mirror.cacheID))
+                    : freshSourceData(cacheID: mirror.cacheID, sourceID: mirror.sourceID)
+            }
+            return sourceID.flatMap { cachedSourceCover(sourceID: $0, reference: reference, maximumPixels: 480,
+                                                        allowsStale: allowsStale, checksAge: !allowsStale) }
         }
-        return readCoverData(named: expectedCoverFileName(for: songID))
+        return songID.flatMap { readCoverData(named: expectedCoverFileName(for: $0)) }
     }
 
     func storeAttributedCover(_ data: Data, songID: String?, origin: StoredArtworkOrigin) -> String? {
@@ -751,13 +750,8 @@ actor MetadataAssetStore {
         return reference
     }
 
-    func cachedSubsonicCover(sourceID: String?, reference: String?, maximumPixels: Int) -> Data? {
-        cachedSourceCover(sourceID: sourceID, reference: reference, maximumPixels: maximumPixels)
-    }
-
-    func cacheSubsonicCover(_ data: Data, songID: String?, sourceID: String?, reference: String?, maximumPixels: Int) {
-        cacheSourceCover(data, songID: songID, sourceID: sourceID, reference: reference, maximumPixels: maximumPixels)
-    }
+    func cachedSubsonicCover(sourceID: String?, reference: String?, maximumPixels: Int) -> Data? { cachedSourceCover(sourceID: sourceID, reference: reference, maximumPixels: maximumPixels) }
+    func cacheSubsonicCover(_ data: Data, songID: String?, sourceID: String?, reference: String?, maximumPixels: Int) { cacheSourceCover(data, songID: songID, sourceID: sourceID, reference: reference, maximumPixels: maximumPixels) }
 
     /// Cache lyrics using song ID as the cache key.
     ///
@@ -1811,12 +1805,15 @@ actor MetadataAssetStore {
                 let base = hashedBaseName(for: song.id)
                 protectedCovers.insert(base + ".jpg")
                 protectedLyrics.insert(base + ".json")
-                if let name = Self.localAssetName(song.coverArtFileName, extension: "jpg") {
-                    protectedCovers.insert(name)
+                if let name = Self.localAssetName(song.coverArtFileName, extension: "jpg") { protectedCovers.insert(name) }
+                if hasCovers, let ref = song.coverArtFileName {
+                    for px in [480, 1536] {
+                        if let key = SourceArtworkPolicy.cacheID(sourceID: song.sourceID, reference: ref, maximumPixels: px) {
+                            protectedCovers.insert(expectedCoverFileName(for: key))
+                        }
+                    }
                 }
-                if let name = Self.localAssetName(song.lyricsFileName, extension: "json") {
-                    protectedLyrics.insert(name)
-                }
+                if let name = Self.localAssetName(song.lyricsFileName, extension: "json") { protectedLyrics.insert(name) }
             }
             await invalidateCaches(forSongIDs: Array(songIDs.subtracting(retainedIDs)), lastWrittenBefore: cutoff,
                                    preservingCoverNames: protectedCovers, preservingLyricsNames: protectedLyrics)

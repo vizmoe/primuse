@@ -182,12 +182,13 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
             ($0 as NSString).deletingLastPathComponent
         })
         for directory in affectedDirectories {
-            guard let cached = dirListingCache[directory] else { continue }
+            guard let cached = dirListingCache.peek(forKey: directory) else { continue }
             let remaining = cached.entries.filter { entry in
                 guard let path = entry["path"] as? String else { return true }
                 return !deletedSet.contains(path)
             }
-            dirListingCache[directory] = (remaining, cached.expiresAt)
+            dirListingCache.insert(BaiduCachedDirListing(entries: remaining, expiresAt: cached.expiresAt),
+                                   forKey: directory, expiresAt: cached.expiresAt)
         }
         plog("🗑️ Baidu batch deleted \(requestedPaths.count) paths")
     }
@@ -211,53 +212,32 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
     /// 命中缓存，省下 38 次 list/filemetas API 调用。
     private static let dlinkTTL: TimeInterval = 30 * 60
 
-    /// path → (dlink, expiry). Reset on token refresh because the access
-    /// token is appended to the dlink at request time, but the dlink
-    /// itself is signed for the user account; existing entries stay valid.
-    private var dlinkCache: [String: (url: String, expiresAt: Date)] = [:]
+    private struct BaiduCachedDirListing: @unchecked Sendable {
+        let entries: [[String: Any]]
+        let expiresAt: Date
+    }
 
-    /// path → (resolved CDN URL, expiry). The CDN URL is the 302 target of
-    /// the dlink (host typically `d.pcs.baidu.com`), pre-signed and good
-    /// for the dlink's lifetime. We resolve it once via HEAD and pin it so
-    /// subsequent range GETs go straight to the CDN with our `pan.baidu.com`
-    /// UA — URLSession does NOT preserve custom headers across the
-    /// `pan.baidu.com → d.pcs.baidu.com` cross-origin redirect, so the
-    /// auto-followed GET would otherwise hit the CDN with the default
-    /// `CFNetwork/...` UA and 403.
-    private var cdnURLCache: [String: (url: URL, expiresAt: Date)] = [:]
-    /// Concurrent fetchRange callers that arrive while the CDN URL is being
-    /// resolved should share the same in-flight HEAD instead of issuing N
-    /// parallel HEADs (which would themselves stampede Baidu).
+    private static let maxDlinkCacheEntries = 512
+    private static let maxDirListingCacheEntries = 128
+
+    /// path → dlink (bounded LRU + TTL).
+    private var dlinkCache = BoundedExpiringCache<String, String>(capacity: maxDlinkCacheEntries)
+    private let dlinkCoalescer = InFlightTaskCoalescer<String, String>()
+
+    /// path → resolved CDN URL (bounded LRU + TTL).
+    private var cdnURLCache = BoundedExpiringCache<String, URL>(capacity: maxDlinkCacheEntries)
+    /// Concurrent fetchRange callers sharing one in-flight HEAD resolution.
     private var cdnURLResolveTasks: [String: (id: UUID, task: Task<URL, Error>)] = [:]
 
-    /// path → cooldown-until-this-time. After a 403/410 from a fresh
-    /// dlink, refuse to re-resolve for `dlinkRetryCooldown` seconds —
-    /// otherwise CloudPlaybackSource's prefetch-ahead spawns parallel
-    /// `fetchRange` Tasks per chunk, each failure triggers another
-    /// `invalidate + getDlink` chain, and Baidu's anti-abuse system
-    /// rate-limits the account globally (then even the dlink-resolve
-    /// API starts returning 403 — observed in production as a 1+
-    /// minute "no sound after tap" window plus a logged storm).
+    /// path → cooldown-until-this-time after a 403/410 from a fresh dlink.
     private var dlinkRetryCooldownUntil: [String: Date] = [:]
     private static let dlinkRetryCooldown: TimeInterval = 30
 
-    /// Required for any dlink fetch (range or full download). See
-    /// `rangeRequestUsingCachedDlink` — Baidu's CDN refuses or throttles
-    /// to ~10KB/s otherwise, mimicking what alist & openlist's official
-    /// driver pin verbatim ("pan.baidu.com").
     private static let dlinkUserAgent = "pan.baidu.com"
     private static let dlinkReferer = "https://pan.baidu.com/"
 
-    /// dir → (full paginated listing, expiry).
-    /// Lets backfill skip the file/list call entirely for songs that share
-    /// a directory with a previously-resolved song. For a typical album
-    /// folder of 10-20 tracks this turns "20 list calls + 20 filemetas"
-    /// into "1 list call + 20 filemetas" — and during backfill of a
-    /// 2200-song library, dropping ~2000 redundant list calls is what
-    /// cuts the throughput floor from minutes/song to seconds/song.
-    private var dirListingCache: [String: (entries: [[String: Any]], expiresAt: Date)] = [:]
-    /// 5 min: long enough to amortize across a backfill batch, short
-    /// enough that a user who adds files to Baidu sees them re-listed.
+    /// dir → full paginated listing (bounded LRU + 5 min TTL).
+    private var dirListingCache = BoundedExpiringCache<String, BaiduCachedDirListing>(capacity: maxDirListingCacheEntries)
     private static let dirListingTTL: TimeInterval = 5 * 60
 
     /// Lazy-load 标志:第一次 dlink/cdnURL 读写时从磁盘 load 一次。
@@ -327,9 +307,12 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
             plog("⚠️ Baidu dlink cache decode failed at \(dlinkFile.url.path)")
             return
         }
+        let now = Date()
         for entry in entries {
-            if let dlink = entry.dlink { dlinkCache[entry.path] = (dlink, entry.expiresAt) }
-            if let cdnStr = entry.cdnURL, let url = URL(string: cdnStr) { cdnURLCache[entry.path] = (url, entry.expiresAt) }
+            if let dlink = entry.dlink { dlinkCache.insert(dlink, forKey: entry.path, expiresAt: entry.expiresAt, now: now) }
+            if let cdnStr = entry.cdnURL, let url = URL(string: cdnStr) {
+                cdnURLCache.insert(url, forKey: entry.path, expiresAt: entry.expiresAt, now: now)
+            }
         }
         if !entries.isEmpty { plog("☁️ Baidu loaded persisted dlink cache: \(entries.count) links") }
     }
@@ -369,14 +352,16 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
     private func persistDlinksNow() {
         guard unsavedDlinks != nil else { return }
         let now = Date()
-        dlinkCache = dlinkCache.filter { $0.value.expiresAt > now }
-        cdnURLCache = cdnURLCache.filter { $0.value.expiresAt > now }
+        dlinkCache.pruneExpired(now: now)
+        cdnURLCache.pruneExpired(now: now)
         guard persistsLinks else { return unsavedDlinks = nil }
-        let entries = Set(dlinkCache.keys).union(cdnURLCache.keys).map { path in
-            let dlink = dlinkCache[path], cdn = cdnURLCache[path]
+        let dlinksByPath = Dictionary(uniqueKeysWithValues: dlinkCache.liveEntries(now: now).map { ($0.key, ($0.value, $0.expiresAt ?? .distantPast)) })
+        let cdnsByPath = Dictionary(uniqueKeysWithValues: cdnURLCache.liveEntries(now: now).map { ($0.key, ($0.value, $0.expiresAt ?? .distantPast)) })
+        let entries = Set(dlinksByPath.keys).union(cdnsByPath.keys).map { path in
+            let dlink = dlinksByPath[path], cdn = cdnsByPath[path]
             return BaiduLinkCacheFile.Entry(
-                path: path, dlink: dlink?.url, cdnURL: cdn?.url.absoluteString,
-                expiresAt: max(dlink?.expiresAt ?? .distantPast, cdn?.expiresAt ?? .distantPast)
+                path: path, dlink: dlink?.0, cdnURL: cdn?.0.absoluteString,
+                expiresAt: max(dlink?.1 ?? .distantPast, cdn?.1 ?? .distantPast)
             )
         }
         // 写不下去也算过了:只是个缓存,下一条新链接来了再排一次,不逐条去撞。
@@ -870,6 +855,7 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
     private func invalidateDlink(for path: String) {
         loadPersistedDlinksIfNeeded()
         if dlinkCache.removeValue(forKey: path) != nil { forgetPersistedDlink(for: path) }
+        Task { await dlinkCoalescer.invalidate(forKey: path) }
     }
 
     private func invalidateCdnURL(for path: String) {
@@ -886,8 +872,8 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
     /// stale the CDN sig also is).
     private func getCdnURL(for path: String) async throws -> URL {
         loadPersistedDlinksIfNeeded()
-        if let cached = cdnURLCache[path], cached.expiresAt > Date() {
-            return cached.url
+        if let cached = cdnURLCache.value(forKey: path) {
+            return cached
         }
         if let inFlight = cdnURLResolveTasks[path] {
             let resolved = try await inFlight.task.value
@@ -910,7 +896,7 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
         }
         let resolved = try await task.value
         guard cdnURLResolveTasks[path]?.id == taskID else { throw CancellationError() }
-        cdnURLCache[path] = (resolved, Date().addingTimeInterval(Self.dlinkTTL))
+        cdnURLCache.insert(resolved, forKey: path, ttl: Self.dlinkTTL)
         scheduleDlinkPersist()
         try Task.checkCancellation()
         return resolved
@@ -1001,12 +987,7 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
         loadPersistedDlinksIfNeeded()
         // 过滤掉已经在 cache 内且未过期的 path。剩下的才需要走 filemetas。
         let now = Date()
-        let neededPaths = paths.filter { path in
-            if let cached = dlinkCache[path], cached.expiresAt > now {
-                return false
-            }
-            return true
-        }
+        let neededPaths = paths.filter { dlinkCache.peek(forKey: $0, now: now) == nil }
         guard !neededPaths.isEmpty else {
             plog("☁️ Baidu prefetchMetadata: all \(paths.count) paths already in dlink cache")
             return
@@ -1079,7 +1060,7 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
                     guard let fsId = meta["fs_id"] as? Int64,
                           let dlink = meta["dlink"] as? String,
                           let path = pathByFsId[fsId] else { continue }
-                    dlinkCache[path] = (dlink, Date().addingTimeInterval(Self.dlinkTTL))
+                    dlinkCache.insert(dlink, forKey: path, ttl: Self.dlinkTTL)
                     resolvedCount += 1
                 }
             } catch {
@@ -1100,17 +1081,19 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
     ///   resolution within `dirListingTTL`
     private func getDlink(for path: String) async throws -> String {
         loadPersistedDlinksIfNeeded()
-        if let cached = dlinkCache[path], cached.expiresAt > Date() {
-            return cached.url
+        if let cached = dlinkCache.value(forKey: path) { return cached }
+        return try await dlinkCoalescer.run(forKey: path) { [self] in
+            if let cached = await self.cachedDlink(for: path) { return cached }
+            do {
+                return try await self.resolveDlink(for: path, forceRefreshDirectory: false)
+            } catch CloudDriveError.fileNotFound {
+                return try await self.resolveDlink(for: path, forceRefreshDirectory: true)
+            }
         }
-        do {
-            return try await resolveDlink(for: path, forceRefreshDirectory: false)
-        } catch CloudDriveError.fileNotFound {
-            // The five-minute sibling listing cache can outlive a remote
-            // rename/move. Refresh the parent and resolve the current fs_id
-            // once before declaring the persisted song path permanently stale.
-            return try await resolveDlink(for: path, forceRefreshDirectory: true)
-        }
+    }
+
+    private func cachedDlink(for path: String) -> String? {
+        dlinkCache.value(forKey: path)
     }
 
     private func resolveDlink(
@@ -1140,7 +1123,7 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
         guard let dlink = metas.first?["dlink"] as? String else {
             throw CloudDriveError.fileNotFound(path)
         }
-        dlinkCache[path] = (dlink, Date().addingTimeInterval(Self.dlinkTTL))
+        dlinkCache.insert(dlink, forKey: path, ttl: Self.dlinkTTL)
         scheduleDlinkPersist()
         return dlink
     }
@@ -1152,7 +1135,7 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
         forceRefresh: Bool = false
     ) async throws -> [[String: Any]] {
         if !forceRefresh,
-           let cached = dirListingCache[dir], cached.expiresAt > Date() {
+           let cached = dirListingCache.value(forKey: dir) {
             return cached.entries
         }
         if forceRefresh { dirListingCache.removeValue(forKey: dir) }
@@ -1179,7 +1162,9 @@ actor BaiduPanSource: MusicSourceConnector, OAuthCloudSource,
             ) else { break }
             start = next
         }
-        dirListingCache[dir] = (all, Date().addingTimeInterval(Self.dirListingTTL))
+        let expiresAt = Date().addingTimeInterval(Self.dirListingTTL)
+        dirListingCache.insert(BaiduCachedDirListing(entries: all, expiresAt: expiresAt),
+                               forKey: dir, expiresAt: expiresAt)
         return all
     }
 
