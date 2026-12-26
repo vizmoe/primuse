@@ -20,13 +20,14 @@ extension XCTestCase {
     }
 
     /// 宿主视图之下有没有 SwiftUI 生成的可访问性元素(它们不是 NSView,只从可访问性子节点里走得到)。
+    /// 输入框、按钮这些原生控件的 cell 也是 SwiftUI 里的类型,没有辅助功能客户端时照样在,不算数。
     @MainActor
     private static func hasSwiftUIAccessibilityElements(in root: NSView) -> Bool {
         var pending: [NSObject] = [root]
         var visited = Set<ObjectIdentifier>()
         while let object = pending.popLast() {
             guard visited.insert(ObjectIdentifier(object)).inserted else { continue }
-            if !(object is NSView), String(reflecting: type(of: object)).contains("SwiftUI") { return true }
+            if !(object is NSView), !(object is NSCell), String(reflecting: type(of: object)).contains("SwiftUI") { return true }
             if let children = (object as? NSAccessibilityProtocol)?.accessibilityChildren() as? [NSObject] {
                 pending += children
             }

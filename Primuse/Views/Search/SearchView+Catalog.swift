@@ -137,9 +137,8 @@ enum SearchCatalogSupport {
         for id in songArtistIDs where seen.insert(id).inserted {
             orderedIDs.append(id)
         }
-        let boundedIDs = orderedIDs.count > LibraryScale.maxMaterializedRows
-            ? Array(orderedIDs.prefix(LibraryScale.maxMaterializedRows))
-            : orderedIDs
+        // 一次搜索的结果里最多列五千位。
+        let boundedIDs = Array(orderedIDs.prefix(LibraryScale.maxMaterializedRows))
 
         var resolved: [Artist]
         if let reader = library.readableCatalogReader {

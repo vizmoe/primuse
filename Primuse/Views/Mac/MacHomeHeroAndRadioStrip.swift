@@ -16,8 +16,8 @@ enum MacHomeCatalogRetryPolicy {
     }
 }
 
-/// 隔离情景推荐专辑主卡的观察边界，并在后台线程按 id 从目录解析推荐专辑，
-/// 避免 `MacHomeView.body` 订阅 `visibleAlbumsRevision` 或在主线程同步查 SQLite。
+/// 主卡:有情景推荐专辑时换成推荐(与 iPhone、电视首页同源),否则仍是曲库叙事。
+/// 单独成一个视图,推荐的专辑按 id 在后台从目录取:整页不跟着 `visibleAlbumsRevision` 重算,也不在主线程上查目录。
 struct MacHomeHeroOrAlbumPick<FallbackHero: View>: View {
     let showAlbumPick: Bool
     let hasContent: Bool
@@ -110,8 +110,8 @@ struct MacHomeHeroOrAlbumPick<FallbackHero: View>: View {
     }
 }
 
-/// 隔离正在收听的电台条，把 `player.isLiveRadio` / `isPlaying` / `radioMetadataTitle` 观察限制在独立子视图内，
-/// 避免电台曲目更新或播放态变化令整页 `MacHomeView.body` 失效重建。
+/// 正在收听的电台条:只把在听的那一台提到主卡下面,全部电台仍在后面的货架里,不占住首页开头。
+/// 单独成一个视图,电台换曲目、播放态变化时不带着整页重算。
 struct MacHomeRadioNowPlayingStrip: View {
     let showRadio: Bool
     let onToggleRadio: (RadioStation) -> Void

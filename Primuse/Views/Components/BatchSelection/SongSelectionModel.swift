@@ -266,7 +266,7 @@ final class SongSelectionModel {
     /// 页面的批量操作(`songBatchActions`)登记在这里:Mac 上右键点选中的行时,菜单直接调它,
     /// 作用于全部选中的歌(`SongSelectionBatchCommands.swift`)。
     @ObservationIgnored var batchCommandHandler: SongBatchCommandHandler?
-    /// 目录列表在异步加载或受物化上限约束时的「全选」异步解析回调，避免待加载态点全选静默无响应。
+    /// 目录列表的 id 还没取好时「全选」走它:等整份取齐再选,不是点了没反应。
     @ObservationIgnored var selectAllResolver: (@MainActor (@escaping @MainActor ([String]) -> Void) -> Void)?
 
     init(
@@ -502,7 +502,7 @@ extension SongSelectionModel {
         publishSelectionChange(changedSongIDs: changedSongIDs)
     }
 
-    /// 锚点到目标之间整段选中（替换本轮 Shift 锚定区间，保留此前非区间选中行），锚点保持固定不随目标漂移。
+    /// 锚点到目标之间整段选中:换掉这一轮 ⇧ 选的那一段,此前一首首选的不动,锚点不跟着目标走。没有锚点时只切换这一首。
     func selectRange(to songID: String, in orderedIDs: [String]) {
         guard let anchorID,
               let start = orderedIDs.firstIndex(of: anchorID),
@@ -568,6 +568,15 @@ extension SongSelectionModel {
         guard kept.count != selectedIDsStorage.count else { return }
         rangeBaseIDs = nil
         replaceSelection(with: kept)
+    }
+
+    /// 只去掉这几首（查过,它们已经不在列表里了）。别的一概不动:查的这会儿新选上的还在。
+    func prune(removing gone: Set<String>) {
+        guard !gone.isEmpty else { return }
+        recentMemberships.removeAll { gone.contains($0.songID) }
+        sweepDeadGroupMemberships()
+        rangeBaseIDs?.subtract(gone)
+        remove(gone)
     }
 
     /// 按列表当前顺序还原成 Song，跟用户看到的顺序一致（加入队列时尤其重要）。

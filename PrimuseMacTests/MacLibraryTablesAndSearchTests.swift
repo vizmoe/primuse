@@ -75,6 +75,7 @@ final class MacLibraryTablesAndSearchTests: XCTestCase {
     private func makeTableConfig(
         songs: [Song],
         rowRevision: Int = 1,
+        resetKey: String = "wave3",
         library: MusicLibrary,
         selection: SongSelectionModel,
         orderedSongIDs: @escaping @MainActor () -> [String],
@@ -106,7 +107,7 @@ final class MacLibraryTablesAndSearchTests: XCTestCase {
             playCountsBySongID: [:],
             isSongDownloaded: { _ in false },
             sourceLookup: [:],
-            resetKey: "wave3",
+            resetKey: resetKey,
             locateRequest: nil,
             chromeModel: MacSongScrollChromeModel(),
             tableLayout: layout,
@@ -138,30 +139,44 @@ final class MacLibraryTablesAndSearchTests: XCTestCase {
         XCTAssertEqual(MacSongNativeTableNSView.nextRowForDownArrow(previous: nil, count: 3), 0)
     }
 
-    func testNativeTableStructureChangeResetsFocusAndHoverAndRightClickSyncsFocus() async throws {
+    /// 扫描每写进一批列表就重查一次:键盘焦点跟着那首歌走,不回到最上面;它不在了就留在原处,换了筛选条件才从头来。
+    func testTheFocusedRowFollowsItsSongWhenTheListIsReadAgain() async throws {
         let songs = (0..<5).map { makeSong(id: "s-\($0)") }
         let library = try await makeCatalogLibrary(prefix: "w3-table-focus", songs: songs)
         let selection = SongSelectionModel()
-        let config = makeTableConfig(songs: songs, rowRevision: 1, library: library, selection: selection) {
-            songs.map(\.id)
+        func config(_ songs: [Song], revision: Int, resetKey: String = "wave3") -> MacSongNativeTableConfig {
+            makeTableConfig(songs: songs, rowRevision: revision, resetKey: resetKey, library: library, selection: selection) {
+                songs.map(\.id)
+            }
         }
-        let coordinator = MacSongNativeTableView.Coordinator(config: config)
+        let coordinator = MacSongNativeTableView.Coordinator(config: config(songs, revision: 1))
         let scrollView = MacSongNativeScrollView()
         let tableView = MacSongNativeTableNSView()
         scrollView.documentView = tableView
         coordinator.attach(scrollView: scrollView, tableView: tableView)
-        coordinator.apply(config: config, reduceMotion: true)
+        coordinator.apply(config: config(songs, revision: 1), reduceMotion: true)
 
         coordinator.selectRowForContextMenu(3, song: songs[3])
         XCTAssertEqual(tableView.focusedRow, 3, "Right-clicking a row must synchronize tableView.focusedRow")
 
-        let narrowed = Array(songs.prefix(2))
-        let nextConfig = makeTableConfig(songs: narrowed, rowRevision: 2, library: library, selection: selection) {
-            narrowed.map(\.id)
-        }
-        coordinator.apply(config: nextConfig, reduceMotion: true)
-        XCTAssertNil(tableView.focusedRow, "structureChanged reload must clear stale focusedRow")
+        // 前面多了两首:焦点还在那首歌上。
+        coordinator.apply(config: config([makeSong(id: "n-0"), makeSong(id: "n-1")] + songs, revision: 2), reduceMotion: true)
+        XCTAssertEqual(tableView.focusedRow, 5)
+        XCTAssertEqual(tableView.focusedSongID, "s-3")
         XCTAssertNil(tableView.hoveredRow, "structureChanged reload must clear stale hoveredRow")
+
+        // 那首歌没了:留在原来的位置,不超出末尾。
+        coordinator.apply(config: config(Array(songs.prefix(2)), revision: 3), reduceMotion: true)
+        XCTAssertEqual(tableView.focusedRow, 1)
+
+        // 换了来源、筛选、查找词:列表回到最上面,焦点也从头来。
+        coordinator.apply(config: config(songs, revision: 4, resetKey: "filtered"), reduceMotion: true)
+        XCTAssertNil(tableView.focusedRow)
+
+        // 歌曲页没有「从歌单移除」:删除键什么也不做,不会忽然进多选。
+        tableView.focusedRow = 0
+        XCTAssertFalse(coordinator.handleKeyDelete())
+        XCTAssertFalse(selection.isActive)
     }
 
     // MARK: - LIB-P1-2: Shift range anchor pinning, reverse shrink & rapid catalog Shift+↓
@@ -187,6 +202,21 @@ final class MacLibraryTablesAndSearchTests: XCTestCase {
         selection.selectRange(to: "s-1", in: ordered)
         XCTAssertEqual(selection.anchorSongID, "s-2")
         XCTAssertEqual(selection.selectedIDs, ["s-0", "s-1", "s-2"], "Crossing anchor must flip range cleanly")
+    }
+
+    /// 目录里查过不在了的才从选中里去掉;⇧ 连选的底子里也一起去掉,往回收的时候不会又选上。
+    func testOnlySongsThatAreGoneLeaveTheSelection() {
+        let ordered = (0..<8).map { "s-\($0)" }
+        let selection = SongSelectionModel()
+        selection.activate(seed: "s-0")
+        selection.toggle("s-2")
+        selection.selectRange(to: "s-5", in: ordered)
+        selection.prune(removing: ["s-0", "s-4", "never-selected"])
+        XCTAssertEqual(selection.selectedIDs, ["s-2", "s-3", "s-5"])
+        XCTAssertTrue(selection.isActive)
+
+        selection.selectRange(to: "s-3", in: ordered)
+        XCTAssertEqual(selection.selectedIDs, ["s-2", "s-3"], "A song that is gone must not come back with the next range")
     }
 
     func testRapidCatalogShiftArrowsNeverSkipIntermediateRowsAndReverseShrinks() async throws {
@@ -255,8 +285,8 @@ final class MacLibraryTablesAndSearchTests: XCTestCase {
 
         let ratings = MacSongRatingLookup.ratingsByID(in: library)
         XCTAssertEqual(ratings, ["r-2": 2, "r-5": 5, "r-3": 3])
-        XCTAssertEqual(MacSongRatingLookup.rating(for: songs[2], in: library, cached: ratings), 5)
-        XCTAssertNil(MacSongRatingLookup.rating(for: songs[0], in: library, cached: ratings))
+        XCTAssertEqual(MacSongRatingLookup.rating(for: songs[2], in: library), 5)
+        XCTAssertNil(MacSongRatingLookup.rating(for: songs[0], in: library))
 
         let descMemory = MacSongRatingLookup.sortSongs(songs, ratings: ratings, order: .descending)
         XCTAssertEqual(descMemory.map(\.id), ["r-5", "r-3", "r-2", "r-unrated"])
@@ -277,6 +307,71 @@ final class MacLibraryTablesAndSearchTests: XCTestCase {
         }
         XCTAssertEqual(descCatalogIDs, ["r-5", "r-3", "r-2", "r-unrated"])
         XCTAssertEqual(ascCatalogIDs, ["r-2", "r-3", "r-5", "r-unrated"])
+    }
+
+    /// 表格里的星级是查表得来的:改了、清了马上看得到,绑在服务端条目上的和资料库自己算的一样。
+    func testTheIndexedRatingAgreesWithTheLibrary() async throws {
+        let songs = ["own", "shared-a", "shared-b", "moved", "comment"].map { makeSong(id: $0) }
+        let library = try await makeCatalogLibrary(prefix: "w3-rating-index", songs: songs)
+        func agree(_ step: String, line: UInt = #line) {
+            for song in songs {
+                XCTAssertEqual(
+                    MacSongRatingLookup.rating(for: song, in: library),
+                    library.libraryReview(for: .song(song.id), song: song)?.rating, "\(step): \(song.id)", line: line
+                )
+            }
+        }
+        library.updateLibraryReview(for: .song("own"), rating: 4, comment: "")
+        library.updateLibraryReview(for: .song("comment"), rating: nil, comment: "Listen again")
+        agree("local ratings")
+        XCTAssertEqual(MacSongRatingLookup.rating(for: songs[0], in: library), 4)
+
+        // 两首本机的歌是服务端的同一首;另一首的评分是在换账号之前打的。
+        let shared = ServerSongRatingTarget(sourceID: "src-local", itemID: "item-1", accountFingerprint: "now")
+        let current = ServerSongRatingTarget(sourceID: "src-local", itemID: "item-2", accountFingerprint: "now")
+        let previous = ServerSongRatingTarget(sourceID: "src-local", itemID: "item-2", accountFingerprint: "before")
+        library.serverRatingTargetProvider = {
+            switch $0.id {
+            case "shared-a", "shared-b": shared
+            case "moved": current
+            default: nil
+            }
+        }
+        library.applyServerObservedRating(3, to: .song("shared-a"), target: shared)
+        library.applyServerObservedRating(5, to: .song("moved"), target: previous)
+        agree("bound ratings")
+        XCTAssertEqual(MacSongRatingLookup.rating(for: songs[2], in: library), 3, "The other copy of the same server song")
+        XCTAssertNil(MacSongRatingLookup.rating(for: songs[3], in: library), "A rating from another account is not this one's")
+
+        library.updateLibraryReview(for: .song("shared-b"), rating: 1, comment: "")
+        library.updateLibraryReview(for: .song("own"), rating: nil, comment: "")
+        agree("changed ratings")
+        XCTAssertNil(MacSongRatingLookup.rating(for: songs[0], in: library))
+    }
+
+    /// 不走目录的那份列表按评分排:没变就不重排(行版本不变,表格不整张重载),改了评分才换新的。
+    func testRowsSortedByRatingAreArrangedAgainOnlyWhenSomethingChanged() async throws {
+        let songs = (0..<4).map { makeSong(id: "o-\($0)") }
+        let library = try await makeCatalogLibrary(prefix: "w3-rating-rows", songs: songs)
+        library.updateLibraryReview(for: .song("o-1"), rating: 2, comment: "")
+        library.updateLibraryReview(for: .song("o-3"), rating: 5, comment: "")
+        let rows = songs.map { SongListRowIdentity(id: $0.id, offset: 0) }
+        let order = MacSongRatingRowOrder()
+
+        let first = order.arranged(rows, in: library, order: .descending)
+        XCTAssertEqual(first.ids, ["o-3", "o-1", "o-2", "o-0"])
+        XCTAssertEqual(first.rows.map(\.id), first.ids)
+        XCTAssertLessThan(first.revision, 0)
+        XCTAssertEqual(order.arranged(rows, in: library, order: .descending).revision, first.revision)
+
+        library.updateLibraryReview(for: .song("o-0"), rating: 4, comment: "")
+        let second = order.arranged(rows, in: library, order: .descending)
+        XCTAssertEqual(second.ids, ["o-3", "o-0", "o-1", "o-2"])
+        XCTAssertNotEqual(second.revision, first.revision)
+
+        let ascending = order.arranged(Array(rows.dropLast()), in: library, order: .ascending)
+        XCTAssertEqual(ascending.ids, ["o-1", "o-0", "o-2"])
+        XCTAssertNotEqual(ascending.revision, second.revision)
     }
 
     // MARK: - LIB-P1-4: Playlist table rows cache invalidates on offline mode & revision
@@ -352,63 +447,36 @@ final class MacLibraryTablesAndSearchTests: XCTestCase {
 
     // MARK: - LIB-P1-7: ArtistListView catalog selection validation
 
-    func testArtistCatalogSelectionReturnsNilOnEmptyAndRevalidatesOnKeyChange() {
-        let radiohead = Artist(id: "art-radiohead", name: "Radiohead", albumCount: 2, songCount: 20)
-        let beatles = Artist(id: "art-beatles", name: "The Beatles", albumCount: 3, songCount: 30)
-        let allKey = ArtistCatalogKey(search: "")
-        let searchBeatlesKey = ArtistCatalogKey(search: "Beatles")
-        let searchEmptyKey = ArtistCatalogKey(search: "zzzzz")
+    func testTheChosenArtistStaysUntilTheConditionsExcludeThem() {
+        let chosen = Artist(id: "art-nora", name: "Nora Sample", albumCount: 2, songCount: 20)
+        let first = Artist(id: "art-boats", name: "Paper Boats", albumCount: 3, songCount: 30)
+        let everyone = ArtistCatalogKey(search: "")
+        func shown(
+            _ key: ArtistCatalogKey, count: Int = 500, chosen: Artist? = chosen, chosenUnder: ArtistCatalogKey? = everyone,
+            liked: Set<String> = []
+        ) -> String? {
+            ArtistListView.resolveCatalogSelection(
+                count: count, chosen: chosen, chosenKey: chosenUnder, shownKey: key,
+                isLiked: { liked.contains($0.id) }, firstItem: { first }
+            )?.id
+        }
 
-        // Empty catalog result must return nil instead of stale cached artist.
-        let emptyResult = ArtistListView.resolveCatalogSelection(
-            count: 0,
-            selectedID: radiohead.id,
-            cachedArtist: radiohead,
-            cachedKey: allKey,
-            activeKey: searchEmptyKey,
-            materialized: [],
-            firstItem: { nil }
-        )
-        XCTAssertNil(emptyResult)
+        XCTAssertEqual(shown(everyone, chosen: nil), first.id, "Nobody chosen yet: the first one")
+        XCTAssertEqual(shown(everyone), chosen.id, "The row may be far off screen")
+        XCTAssertNil(shown(ArtistCatalogKey(search: "zzzzz"), count: 0), "Nothing found: nobody, not the previous artist")
 
-        // Key changed and previous selection is absent from new results -> fall back to first new result.
-        let narrowedResult = ArtistListView.resolveCatalogSelection(
-            count: 1,
-            selectedID: radiohead.id,
-            cachedArtist: radiohead,
-            cachedKey: allKey,
-            activeKey: searchBeatlesKey,
-            materialized: [beatles],
-            firstItem: { beatles }
-        )
-        XCTAssertEqual(narrowedResult?.id, beatles.id)
+        XCTAssertEqual(shown(ArtistCatalogKey(search: "nora")), chosen.id)
+        XCTAssertEqual(shown(ArtistCatalogKey(search: "boats")), first.id)
+        XCTAssertEqual(shown(everyone), chosen.id, "Clearing the search returns to the chosen artist")
 
-        // Key changed but previous selection IS present in new materialized results -> preserve it.
-        let stillMatchingResult = ArtistListView.resolveCatalogSelection(
-            count: 2,
-            selectedID: radiohead.id,
-            cachedArtist: nil,
-            cachedKey: nil,
-            activeKey: ArtistCatalogKey(search: "Radio"),
-            materialized: [beatles, radiohead],
-            firstItem: { beatles }
-        )
-        XCTAssertEqual(stillMatchingResult?.id, radiohead.id)
-
-        // Same key and off-screen cached artist -> keep cached artist without scanning unloaded pages.
-        let sameKeyOffscreenResult = ArtistListView.resolveCatalogSelection(
-            count: 500,
-            selectedID: radiohead.id,
-            cachedArtist: radiohead,
-            cachedKey: allKey,
-            activeKey: allKey,
-            materialized: [beatles],
-            firstItem: { beatles }
-        )
-        XCTAssertEqual(sameKeyOffscreenResult?.id, radiohead.id)
+        // 喜欢的账本每变一次键就变一次,不算换了条件;就在「只看喜欢」里选的,后来取消了喜欢也不从眼前换走。
+        let liked = ArtistCatalogKey(search: "", likedRevision: 4), likedLater = ArtistCatalogKey(search: "", likedRevision: 5)
+        XCTAssertEqual(shown(liked), first.id)
+        XCTAssertEqual(shown(liked, liked: [chosen.id]), chosen.id)
+        XCTAssertEqual(shown(likedLater, chosenUnder: liked), chosen.id)
     }
 
-    // MARK: - LIB-P1-8: Large-library discipline (streaming offline probe, bounded selection, genre model, search)
+    // MARK: - LIB-P1-8: Large-library discipline (streaming offline probe, complete selection, search)
 
     func testPlaylistCatalogStreamingOfflineProbeShortCircuitsAndHandlesRemoteOnly() async throws {
         let localSource = MusicSource(id: "src-local-w3", name: "Local", type: .local)
@@ -416,7 +484,8 @@ final class MacLibraryTablesAndSearchTests: XCTestCase {
         let mixedSongs = (0..<12).map { index in
             makeSong(
                 id: "off-\(index)",
-                sourceID: index == 1 ? localSource.id : remoteSource.id
+                // 排在后面的那一批里:不能只看前面几首就说「没有」。
+                sourceID: index == 10 ? localSource.id : remoteSource.id
             )
         }
         let remoteOnlySongs = (0..<8).map { index in
@@ -445,14 +514,16 @@ final class MacLibraryTablesAndSearchTests: XCTestCase {
         XCTAssertFalse(remoteOnly)
     }
 
-    func testSongListCatalogBoundedSelectionMembershipAndSelectAllResolver() async throws {
-        let songs = (0..<12).map { idx in
+    /// 五千首是一次最多物化多少行,不是能选多少首:全选、⇧ 连选、批量操作的先后在更大的曲库里也一首不少。
+    func testSelectingAllAndRangesAreCompleteAboveTheMaterialisationLimit() async throws {
+        let count = LibraryScale.maxMaterializedRows + 200
+        let songs = (0..<count).map { index in
             makeSong(
-                id: String(format: "sel-%02d", idx),
-                title: String(format: "Title %02d", idx),
-                coverArtFileName: idx == 5 ? "cover-5.jpg" : nil
+                id: String(format: "sel-%05d", index), title: String(format: "Title %05d", index),
+                coverArtFileName: index == 5 ? "cover-5.jpg" : nil
             )
         }
+        let expected = songs.map(\.id)
         let library = try await makeCatalogLibrary(prefix: "w3-song-sel", songs: songs)
         let host = try XCTUnwrap(library.catalogHost)
 
@@ -460,73 +531,61 @@ final class MacLibraryTablesAndSearchTests: XCTestCase {
         let key = SongListCatalogList.Key(order: .title, scope: .visibleMusic, baseScope: .visibleMusic)
         let prepared = await catalogList.prepare(key: key, host: host)
         XCTAssertTrue(prepared)
-        XCTAssertEqual(catalogList.coverSong?.id, "sel-05", "loadSummary must resolve first covered song via bounded LIMIT 1 probe")
+        XCTAssertEqual(catalogList.coverSong?.id, "sel-00005", "loadSummary must resolve first covered song via bounded LIMIT 1 probe")
 
-        let bounded = await catalogList.boundedSelectionSongIDs(limit: 5)
-        XCTAssertEqual(bounded?.count, 5)
+        let everything = await catalogList.orderedSongIDs()
+        XCTAssertEqual(everything, expected)
+        let range = await catalogList.orderedSongIDs(in: 10...(count - 5))
+        XCTAssertEqual(range, Array(expected[10...(count - 5)]))
+        let kept = await catalogList.existingSongIDs(among: ["sel-00000", "sel-05100", "missing-id"])
+        XCTAssertEqual(kept, ["sel-00000", "sel-05100"])
 
-        let kept = await catalogList.existingSongIDs(among: ["sel-00", "sel-05", "missing-id"])
-        XCTAssertEqual(kept, ["sel-00", "sel-05"])
+        // 多选进行中页面留着的那一份,和「全选」去目录里取的那一份,都要全。
+        let loaded = expectation(description: "selection IDs loaded")
+        catalogList.selectionIDsDidLoad = { loaded.fulfill() }
+        catalogList.setWantsSelectionIDs(true)
+        await fulfillment(of: [loaded], timeout: 10)
+        catalogList.selectionIDsDidLoad = nil
+        XCTAssertEqual(catalogList.selectionIDs, expected)
 
-        // When Select All is triggered while selectionIDs is nil/pending, selectAllResolver must resolve asynchronously.
         let selection = SongSelectionModel()
-        selection.activate(seed: "sel-00")
-        let expectation = expectation(description: "selectAllResolver resolves catalog IDs")
+        selection.activate(seed: "sel-00000")
+        let resolved = expectation(description: "selectAllResolver resolves catalog IDs")
         selection.selectAllResolver = { [catalogList] done in
             Task { @MainActor in
-                let ids = await catalogList.boundedSelectionSongIDs(limit: 6) ?? []
-                done(ids)
-                expectation.fulfill()
+                done(await catalogList.orderedSongIDs() ?? [])
+                resolved.fulfill()
             }
         }
         selection.selectAll(Array(selection.selectedIDs))
-        await fulfillment(of: [expectation], timeout: 3)
-        XCTAssertEqual(selection.count, 6)
+        await fulfillment(of: [resolved], timeout: 10)
+        XCTAssertEqual(selection.selectedIDs, Set(expected))
+
+        // 选了五千多首以后有歌不在列表里了:只去掉那几首。
+        selection.toggle("not-in-the-library")
+        await catalogList.dropVanishedSongs(from: selection)
+        XCTAssertEqual(selection.selectedIDs, Set(expected))
         catalogList.reset()
     }
 
-    func testGenreDetailCatalogModelLoadsAlbumsAndPagedSongsOffMain() async throws {
-        let songs = [
-            makeSong(id: "gd-1", title: "Old Track", albumTitle: "Older", artistName: "Band", genre: "Indie", year: 2019),
-            makeSong(id: "gd-2", title: "New Track", albumTitle: "Newer", artistName: "Band", genre: "Indie", year: 2024, coverArtFileName: "indie.jpg"),
-            makeSong(id: "gd-3", title: "Jazz Track", albumTitle: "Blue", artistName: "Miles", genre: "Jazz", year: 2022),
-        ]
-        let library = try await makeCatalogLibrary(prefix: "w3-genre-detail", songs: songs)
-        let reader = try XCTUnwrap(library.readableCatalogReader)
-        let genres = try await reader.read { try $0.genres() }
-        let indie = try XCTUnwrap(genres.first { $0.name == "Indie" })
-
-        let model = GenreDetailCatalogModel(genre: indie)
-        await model.load(genre: indie, library: library, wantsCoverWall: false)
-        defer { model.deactivate() }
-
-        XCTAssertFalse(model.isLoading)
-        XCTAssertEqual(model.albums.map(\.title), ["Newer", "Older"])
-        XCTAssertEqual(model.displayedHeaderAlbumCount, 2)
-        XCTAssertEqual(model.artworkTintSong?.id, "gd-2")
-
-        let ids = await model.orderedSongIDs()
-        XCTAssertEqual(Set(ids ?? []), ["gd-1", "gd-2"])
-    }
-
     func testSearchCatalogSpokenBooksAndAsyncMatchingArtists() async throws {
-        let musicSong = makeSong(id: "sr-m1", title: "Paranoid Android", albumTitle: "OK Computer", artistName: "Radiohead")
-        let secondArtistSong = makeSong(id: "sr-m2", title: "Teardrop", albumTitle: "Mezzanine", artistName: "Massive Attack")
+        let musicSong = makeSong(id: "sr-m1", title: "Low Tide", albumTitle: "Quiet Harbour", artistName: "Nora Sample")
+        let secondArtistSong = makeSong(id: "sr-m2", title: "Paper Lantern", albumTitle: "Night Ferry", artistName: "Paper Boats")
         let library = try await makeCatalogLibrary(prefix: "w3-search-artists", songs: [musicSong, secondArtistSong])
 
         let spokenSnapshot = await SearchCatalogSupport.catalogSpokenBooks(library)
         XCTAssertNotNil(spokenSnapshot)
 
-        let radioheadIDs = library.artistIDs(for: musicSong)
-        let massiveIDs = library.artistIDs(for: secondArtistSong)
-        let semanticExtra = Artist(id: "semantic-only", name: "Portishead", albumCount: 1, songCount: 5)
+        let firstIDs = library.artistIDs(for: musicSong)
+        let secondIDs = library.artistIDs(for: secondArtistSong)
+        let semanticExtra = Artist(id: "semantic-only", name: "Lantern Road", albumCount: 1, songCount: 5)
         let resolved = await SearchCatalogSupport.resolveMatchingArtists(
-            keywordArtists: [Artist(id: radioheadIDs[0], name: "Radiohead")],
-            songArtistIDs: radioheadIDs + massiveIDs,
+            keywordArtists: [Artist(id: firstIDs[0], name: "Nora Sample")],
+            songArtistIDs: firstIDs + secondIDs,
             semanticArtists: [semanticExtra],
             library: library
         )
-        XCTAssertEqual(resolved.map(\.name), ["Radiohead", "Massive Attack", "Portishead"])
+        XCTAssertEqual(resolved.map(\.name), ["Nora Sample", "Paper Boats", "Lantern Road"])
     }
 
     // MARK: - LIB-P1-12: macOS search total count includes all visible sections

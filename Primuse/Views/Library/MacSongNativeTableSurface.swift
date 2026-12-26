@@ -103,7 +103,6 @@ struct MacSongNativeTableConfig {
     let selectionRevision: UInt64
     let locale: Locale
     let playCountsBySongID: [String: Int]
-    var ratingsBySongID: [String: Int] = [:]
     var ratingSortOrder: MacSongRatingSortOrder? = nil
     var onSortByRating: (@MainActor () -> Void)? = nil
     let isSongDownloaded: @MainActor (String) -> Bool
@@ -127,7 +126,6 @@ struct MacSongNativeTableConfig {
     var onOpenArtist: (@MainActor (Song) -> Void)? = nil
     var onOpenNamedArtist: (@MainActor (Song, String, Int) -> Void)? = nil
     var onOpenAlbum: (@MainActor (Song) -> Void)? = nil
-    var onDeleteSelection: (@MainActor () -> Bool)? = nil
     let buildContextMenu: @MainActor (Song) -> NSMenu
     let onScrollInteractionChanged: @MainActor (Bool) -> Void
     let onLocateRevealed: @MainActor (String, UUID?) -> Void

@@ -783,8 +783,8 @@ struct MacHomeView: View {
         refreshDerivedFromCatalog(signature: signature, refresh: refresh, startedAt: startedAt)
     }
 
-    /// 从曲库目录读首页快照(`MacHomeDashboardSnapshot.fromCatalog`)，不物化整库数组；
-    /// 读失败时按 `MacHomeCatalogRetryPolicy.retryDelays` 退避重读，用尽后展示重试视图。
+    /// 从曲库目录读首页这几块(`MacHomeDashboardSnapshot.fromCatalog`)。目录这会儿不可读时留着上一份,变回可读时重算;
+    /// 读失败时按 `MacHomeCatalogRetryPolicy.retryDelays` 隔一会儿再读,用完了给重试。
     private func refreshDerivedFromCatalog(signature: DerivedSignature, refresh: Int, startedAt: TimeInterval) {
         let diagnostics = model.diagnostics
         guard let reader = library.readableCatalogReader else {
@@ -1572,6 +1572,7 @@ private struct MacHomeSourceStatusCard: View {
         }
     }
 
+    /// 当前正在扫描的源:`scanStates` 的键才是源的 id,所以遍历配对。
     private var activeScanEntry: (source: MusicSource, state: ScanService.ScanState)? {
         for (id, state) in scanService.scanStates where state.isScanning || state.canResume {
             if let source = sourcesStore.sources.first(where: { $0.id == id }) {
@@ -1581,6 +1582,7 @@ private struct MacHomeSourceStatusCard: View {
         return nil
     }
 
+    /// 正在进行的任务数:文件扫描、元数据刮削、补全标签。
     private var activeTaskCount: Int {
         scanService.scanStates.values.filter { $0.isScanning || $0.canResume }.count
             + (scraperService.isScraping ? 1 : 0)
@@ -1589,13 +1591,8 @@ private struct MacHomeSourceStatusCard: View {
 
     private var enabledSourcesCount: Int { sourcesStore.sources.filter(\.isEnabled).count }
 
-    private func taskBox(
-        title: String,
-        phase: String,
-        detail: String,
-        progress: Double,
-        indeterminate: Bool
-    ) -> some View {
+    /// 源任务进度块:源名 · 阶段 + 当前文件 + 带百分比的进度条。
+    private func taskBox(title: String, phase: String, detail: String, progress: Double, indeterminate: Bool) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Circle().fill(PMColor.brand).frame(width: 6, height: 6)

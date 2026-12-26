@@ -77,8 +77,7 @@ final class LibraryTableHeaderAndContextTests: XCTestCase {
         layout: MacSongTableLayout,
         enablesMetadataLinks: Bool = false,
         onOpenArtist: (@MainActor (Song) -> Void)? = nil,
-        onOpenNamedArtist: (@MainActor (Song, String, Int) -> Void)? = nil,
-        onDeleteSelection: (@MainActor () -> Bool)? = nil
+        onOpenNamedArtist: (@MainActor (Song, String, Int) -> Void)? = nil
     ) -> MacSongNativeTableConfig {
         let ids = songs.map(\.id)
         return MacSongNativeTableConfig(
@@ -121,7 +120,6 @@ final class LibraryTableHeaderAndContextTests: XCTestCase {
             onOpenArtist: onOpenArtist,
             onOpenNamedArtist: onOpenNamedArtist,
             onOpenAlbum: nil,
-            onDeleteSelection: onDeleteSelection,
             buildContextMenu: { _ in NSMenu() },
             onScrollInteractionChanged: { _ in },
             onLocateRevealed: { _, _ in }
@@ -372,10 +370,10 @@ final class LibraryTableHeaderAndContextTests: XCTestCase {
         )
         XCTAssertEqual(
             MacAlbumGridEmptyKind.resolve(
-                query: "miles", effectiveOfflineOnly: true, showsLikedOnly: true,
+                query: "harbour", effectiveOfflineOnly: true, showsLikedOnly: true,
                 releaseCategory: .live, hidesSingleSongAlbums: true
             ),
-            .search("miles")
+            .search("harbour")
         )
 
         let overLimit = (0...(SongDragPayload.maxSongs)).map { "id-\($0)" }
@@ -385,9 +383,9 @@ final class LibraryTableHeaderAndContextTests: XCTestCase {
         // Artist header favorite toggle round-trip.
         let favDir = try makeTempDirectory(prefix: "artist-fav")
         let favorites = LibraryFavoritesStore(fileURL: favDir.appendingPathComponent("favorites.json"))
-        XCTAssertFalse(favorites.isLiked(artistNamed: "Nujabes"))
-        ArtistDetailView.makeFavoriteToggle(artistName: "Nujabes", favorites: favorites).toggle()
-        XCTAssertTrue(favorites.isLiked(artistNamed: "Nujabes"))
+        XCTAssertFalse(favorites.isLiked(artistNamed: "Nora Sample"))
+        ArtistDetailView.makeFavoriteToggle(artistName: "Nora Sample", favorites: favorites).toggle()
+        XCTAssertTrue(favorites.isLiked(artistNamed: "Nora Sample"))
 
         // PlaylistShareTargets off-MainActor catalog resolution.
         let navSong1 = makeSong(id: "n1", sourceID: "nav-1", filePath: "/songs/track-101.flac")
@@ -401,10 +399,22 @@ final class LibraryTableHeaderAndContextTests: XCTestCase {
         let sources = SourcesStore(storageDirectoryURL: sourcesDir)
         sources.add(MusicSource(id: "nav-1", name: "Navidrome", type: .navidrome))
 
-        let resolvedTarget = await PlaylistShareTargets.makeOffMainActor(
-            for: playlist, library: library, sourcesStore: sources
+        // 一批一首也要核对到最后一首,分享出去的不少歌。
+        for batchSize in [LibraryScale.maxMaterializedRows, 1] {
+            let target = try await PlaylistShareTargets.makeOffMainActor(
+                for: playlist, library: library, sourcesStore: sources, batchSize: batchSize
+            )
+            XCTAssertEqual(target?.itemIDs, ["track-101", "track-102"], "batch \(batchSize)")
+        }
+        // 最后一批混进了别的源的歌:整张都不能这样分享,不是只分享前面那几首。
+        sources.add(MusicSource(id: "nas-1", name: "Home NAS", type: .smb))
+        library.addSongs([makeSong(id: "x1", sourceID: "nas-1", filePath: "/songs/x1.flac")], affectedSourceIDs: ["nas-1"])
+        library.add(songIDs: ["x1"], toPlaylist: playlist.id)
+        await library.waitForCatalogMirror()
+        let mixed = try await PlaylistShareTargets.makeOffMainActor(
+            for: playlist, library: library, sourcesStore: sources, batchSize: 1
         )
-        XCTAssertEqual(resolvedTarget?.itemIDs, ["track-101", "track-102"])
+        XCTAssertNil(mixed)
 
         // SpokenWordShelfSortOrder modes: custom, recent, title, author.
         struct SampleBook: Equatable {
@@ -414,8 +424,8 @@ final class LibraryTableHeaderAndContextTests: XCTestCase {
             let lastListenedAt: Date?
         }
         let sampleBooks = [
-            SampleBook(id: "b1", title: "Zenith", author: "Clarke", lastListenedAt: Date(timeIntervalSince1970: 100)),
-            SampleBook(id: "b2", title: "Atlas", author: "Asimov", lastListenedAt: Date(timeIntervalSince1970: 300)),
+            SampleBook(id: "b1", title: "Zenith", author: "Carrow Ines", lastListenedAt: Date(timeIntervalSince1970: 100)),
+            SampleBook(id: "b2", title: "Atlas", author: "Abel Quill", lastListenedAt: Date(timeIntervalSince1970: 300)),
             SampleBook(id: "b3", title: "Beacon", author: nil, lastListenedAt: nil),
         ]
         XCTAssertEqual(

@@ -5,7 +5,8 @@ import PrimuseKit
 /// - 歌曲模型在内存里:照旧是 `ReleaseDateLibraryView`(内存里的专辑分组),一行不改。
 /// - 不在内存里而曲库目录答得出:从目录给同样的年代、年份、先后、计数与分布图(`ReleaseDateCatalogQuery`),
 ///   专辑按页物化,不装模型。
-/// - 目录答不了(读不了、读失败):显示加载(已经有一份的照旧显示),读失败的由列表自己隔一段再读 —— 不拿空数组说「没有专辑」。
+/// - 目录答不了(读不了、读失败):显示加载(已经有一份的照旧显示),读失败的由列表自己隔一段再读,几次都读不出来给重试
+///   —— 不拿空数组说「没有专辑」。
 struct ReleaseDatePage: View {
     @Environment(MusicLibrary.self) private var library
     @State private var catalogList = ReleaseDateCatalogList(retryDelays: AlbumGridCatalogKey.retryDelays)
@@ -17,12 +18,13 @@ struct ReleaseDatePage: View {
             if catalogList.hasGivenUp {
                 LibraryReadFailedView { catalogList.retry() }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if catalogKey != nil {
+            } else if let key = catalogKey {
                 // 「在找」按眼前这份列表的条件算:新条件的列表取好之前先留着上一份,不拿没筛的列表当找的结果。
                 ReleaseDateCatalogPage(
                     model: catalogList.model, isFinding: catalogList.key.map { !$0.find.isEmpty } ?? false,
                     findText: $findText, collapsedDecades: $collapsedDecades
                 )
+                .task(id: key) { updateCatalogList(key) }
                 .onDisappear { catalogList.pageLeft() }
             } else if library.catalogHost == nil, library.isReady {
                 ReleaseDateLibraryView()
@@ -31,24 +33,12 @@ struct ReleaseDatePage: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: desiredCatalogKey) {
-            if let key = desiredCatalogKey {
-                updateCatalogList(key)
-            } else {
-                catalogList.reset()
-            }
-        }
     }
 
-    private var desiredCatalogKey: ReleaseDateCatalogKey? {
+    /// 目录此刻给得出这一页。读失败不影响它:失败的那组条件由列表自己重读,眼前的一份先留着。
+    private var catalogKey: ReleaseDateCatalogKey? {
         guard let host = library.catalogHost, host.revisions.isReadable else { return nil }
         return ReleaseDateCatalogKey(find: findText.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
-    /// 目录此刻给得出这一页;读失败后先退避重试，用尽后显示 `LibraryReadFailedView`。
-    private var catalogKey: ReleaseDateCatalogKey? {
-        guard let key = desiredCatalogKey else { return nil }
-        return catalogList.failedKey == key ? nil : key
     }
 
     private func updateCatalogList(_ key: ReleaseDateCatalogKey) {

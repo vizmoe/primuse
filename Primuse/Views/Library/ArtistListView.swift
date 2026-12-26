@@ -639,6 +639,7 @@ struct ArtistListView: View {
     @State private var macCatalogArtists = ArtistCatalogList(retryDelays: AlbumGridCatalogKey.retryDelays)
     /// 目录列表里点选(或从别处打开)的那位。目录列表只物化可见区附近,选中的那位单独留着。
     @State private var selectedCatalogArtist: Artist?
+    /// 选他的时候列表按什么条件列的,见 `resolveCatalogSelection`。
     @State private var selectedCatalogArtistKey: ArtistCatalogKey?
 
     /// 目录的艺人顺序与 `visibleArtists` / `visibleAlbumArtists` 一致,计数按可见歌曲算。读取任务按这个键走,失败由列表自己重读。
@@ -669,33 +670,31 @@ struct ArtistListView: View {
     private var listedArtists: [Artist] { macCatalogKey == nil ? filteredArtists : [] }
 
     private func updateCatalogArtistList() {
-        if selectedCatalogArtistKey != macDesiredCatalogKey {
-            selectedCatalogArtist = nil
-            selectedCatalogArtistKey = nil
-        }
         guard let key = macDesiredCatalogKey, let host = library.catalogHost else { return macCatalogArtists.reset() }
         macCatalogArtists.update(key, host: host, query: key.query(readingOrder: false))
     }
 
+    /// 右栏显示谁。点选(或从别处打开)的那位一直留着,他那一行滚远了、没取到也一样;换了查找词、打开「只看喜欢」以后
+    /// 他对不上了才先给第一位,条件清掉又回到他。就在眼前这组条件下选的,后来取消了喜欢也不换走。一个都没有时谁也不显示。
     static func resolveCatalogSelection(
-        count: Int, selectedID: String?, cachedArtist: Artist?,
-        cachedKey: ArtistCatalogKey?, activeKey: ArtistCatalogKey?,
-        materialized: [Artist], firstItem: () -> Artist?
+        count: Int, chosen: Artist?, chosenKey: ArtistCatalogKey?, shownKey: ArtistCatalogKey?,
+        isLiked: (Artist) -> Bool, firstItem: () -> Artist?
     ) -> Artist? {
         guard count > 0 else { return nil }
-        if let id = selectedID {
-            if let match = materialized.first(where: { $0.id == id }) { return match }
-            if let artist = cachedArtist, artist.id == id, cachedKey == activeKey { return artist }
-        }
-        return firstItem()
+        guard let chosen else { return firstItem() }
+        let search = shownKey?.search ?? "", likedOnly = shownKey?.likedRevision != nil
+        if let chosenKey, chosenKey.search == search, (chosenKey.likedRevision != nil) == likedOnly { return chosen }
+        let fits = (search.isEmpty || chosen.name.localizedCaseInsensitiveContains(search)) && (!likedOnly || isLiked(chosen))
+        return fits ? chosen : firstItem()
     }
 
     private func selectedArtist(in listed: [Artist]) -> Artist? {
         if showsCatalogArtistList, let model = catalogArtistList {
+            // 按眼前这一份列表的条件算:新条件的列表取好之前右栏先不动。
             return Self.resolveCatalogSelection(
-                count: model.count, selectedID: selectedArtistID, cachedArtist: selectedCatalogArtist,
-                cachedKey: selectedCatalogArtistKey, activeKey: macCatalogKey,
-                materialized: model.materializedItems, firstItem: { model.leadingItem }
+                count: model.count, chosen: selectedCatalogArtist, chosenKey: selectedCatalogArtistKey,
+                shownKey: macCatalogArtists.key ?? macCatalogKey,
+                isLiked: { favorites.isLiked($0) }, firstItem: { model.leadingItem }
             )
         }
         if let id = selectedArtistID, let match = listed.first(where: { $0.id == id }) { return match }

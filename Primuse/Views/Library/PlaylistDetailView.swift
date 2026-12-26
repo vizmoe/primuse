@@ -198,12 +198,16 @@ struct PlaylistDetailView: View {
     var songs: [Song] {
         #if os(macOS)
         if let ratingOrder = macRatingSortOrder {
-            return MacSongRatingLookup.sortSongs(
-                storedSongs,
-                ratings: MacSongRatingLookup.ratingsByID(in: library),
-                order: ratingOrder,
-                pinned: library.pinnedSongIDs(forPlaylist: playlist.id)
+            let key = PlaylistSortedSongsCache.Key(
+                content: library.playlistContentVersion, playlistID: playlist.id,
+                ratingOrder: ratingOrder, reviewRevision: library.libraryReviewRevision
             )
+            return sortedSongsCache.songs(for: key) {
+                MacSongRatingLookup.sortSongs(
+                    storedSongs, ratings: MacSongRatingLookup.ratingsByID(in: library), order: ratingOrder,
+                    pinned: library.pinnedSongIDs(forPlaylist: playlist.id)
+                )
+            }
         }
         #endif
         guard let order = displaySortOrder else { return storedSongs }
@@ -1979,7 +1983,6 @@ struct PlaylistDetailView: View {
     /// 主线程就卡死。这里按页面的滚动位置只建可见的一段行, 上下用占位撑出整张表的高度。
     private func macSongTable(_ table: MacPlaylistTableRows, viewportWidth: CGFloat, viewportHeight: CGFloat) -> some View {
         let playCounts = songPlays.counts
-        let ratings = tableLayout.activeColumns.contains(.rating) ? MacSongRatingLookup.ratingsByID(in: library) : [:]
         // 置顶的歌给「取消置顶」, 其余给「置顶」; 镜像与文件夹歌单都没有。
         let pinned = pinnedSongIDSet
         let indexColumnWidth = MacOrdinalColumn.width(
@@ -2024,7 +2027,6 @@ struct PlaylistDetailView: View {
                                     index: row.songIndex,
                                     indexColumnWidth: indexColumnWidth,
                                     playCount: playCounts[song.id, default: 0],
-                                    rating: MacSongRatingLookup.rating(for: song, in: library, cached: ratings),
                                     isPinned: rowPinned
                                 )
                                     .songLocationRow(song.id)
@@ -2096,7 +2098,6 @@ struct PlaylistDetailView: View {
         index: Int,
         indexColumnWidth: CGFloat,
         playCount: Int,
-        rating: Int?,
         isPinned: Bool?
     ) -> some View {
         let isCurrent = player.currentSong?.id == song.id
@@ -2124,7 +2125,6 @@ struct PlaylistDetailView: View {
                 liked: library.isLiked(songID: song.id),
                 disliked: library.isDisliked(songID: song.id),
                 plays: playCount,
-                rating: rating,
                 artistName: columns.contains(.artist) ? library.artistDisplayName(for: song) : nil,
                 sourceName: source.map(MacSongTableLayout.sourceDisplayName(for:)),
                 sourceDotColor: source.map(MacSongTableLayout.sourceDotColor(for:)),
@@ -2732,67 +2732,6 @@ struct PlaylistReorderSheet: View {
         }
     }
     #endif
-}
-
-
-/// 选了排序维度时, 歌单页一次重绘要读好几遍排好序的歌; 每读一遍都整份重排。
-/// 按歌单内容、排序方式和播放次数的版本记住。
-private final class PlaylistSortedSongsCache {
-    struct Key: Equatable {
-        let content: MusicLibrary.PlaylistContentVersion
-        let playlistID: String
-        let order: LibrarySongSortOrder
-        let playCountsVersion: UInt64
-    }
-
-    struct ContentKey: Equatable {
-        let content: MusicLibrary.PlaylistContentVersion
-        let playlistID: String
-    }
-
-    struct AvailabilityKey: Equatable {
-        let content: ContentKey
-        let sources: [MusicSource]
-    }
-
-    struct Availability {
-        let hasPlayable: Bool
-        let hasDownloadable: Bool
-        let supportsAlwaysDownload: Bool
-        /// 歌单里的歌来自哪几个源。
-        let sourceIDs: Set<String>
-        /// 头图能不能用封面墙(只有 iOS 用)。
-        let coverWallAvailable: Bool
-    }
-
-    private var key: Key?
-    private var cached: [Song] = [] // crash-pattern: allow library-array-property bounded cached songs of the single displayed playlist
-    private var durationKey: ContentKey?
-    private var cachedDuration: TimeInterval = 0
-    private var availabilityKey: AvailabilityKey?
-    private var cachedAvailability: Availability?
-
-    func songs(for key: Key, make: () -> [Song]) -> [Song] {
-        if key == self.key { return cached }
-        cached = make()
-        self.key = key
-        return cached
-    }
-
-    func availability(for key: AvailabilityKey, make: () -> Availability) -> Availability {
-        if key == availabilityKey, let cachedAvailability { return cachedAvailability }
-        let made = make()
-        availabilityKey = key
-        cachedAvailability = made
-        return made
-    }
-
-    func totalDuration(for key: ContentKey, make: () -> TimeInterval) -> TimeInterval {
-        if key == durationKey { return cachedDuration }
-        cachedDuration = make()
-        durationKey = key
-        return cachedDuration
-    }
 }
 
 // MARK: - 歌曲行显示什么、整页底色(#425)

@@ -331,9 +331,8 @@ struct MacSongNativeTableView: NSViewRepresentable {
             tableView.onKeyActivateRow = { [weak self] row, isSpace in
                 self?.handleKeyActivate(row: row, isSpace: isSpace)
             }
-            tableView.onKeyDelete = { [weak self] in
-                self?.handleKeyDelete() == true
-            }
+            tableView.onKeyDelete = { [weak self] in self?.handleKeyDelete() == true }
+            tableView.songIDForRow = { [weak self] in self?.config.cachedSongAt($0)?.id }
             tableView.isSelectionActive = { [weak self] in
                 self?.config.selection.isActive == true
             }
@@ -491,7 +490,7 @@ struct MacSongNativeTableView: NSViewRepresentable {
 
             if structureChanged {
                 tableView.clearHoverForScroll()
-                tableView.focusedRow = nil
+                tableView.focusedRow = lastResetKey == config.resetKey ? focusedRowAfterReload(of: tableView) : nil
                 lastHoveredRow = nil
                 lastPreparedRange = 0..<0
                 tableView.reloadData()
@@ -733,7 +732,7 @@ struct MacSongNativeTableView: NSViewRepresentable {
                 return cell
 
             case .rating:
-                let rating = MacSongRatingLookup.rating(for: song, in: config.library, cached: config.ratingsBySongID)
+                let rating = MacSongRatingLookup.rating(for: song, in: config.library)
                 let cell = dequeueTextCell(in: tableView)
                 cell.configure(text: MacSongRatingLookup.starText(for: rating), font: rating != nil ? Self.date11Font : Self.mono115Font,
                                color: rating != nil ? .systemOrange : NSColor(PMColor.textFaint), alignment: .right)

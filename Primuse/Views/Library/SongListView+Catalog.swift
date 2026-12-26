@@ -32,17 +32,15 @@ final class SongListCatalogList {
     @ObservationIgnored private weak var revisions: LibraryCatalogRevisions?
     @ObservationIgnored private var summaryTask: Task<Void, Never>?
     @ObservationIgnored private var rowModels: [String: SongListRowModel] = [:]
-    /// 多选进行中且行数不超过 `maxSelectionIDs` 时这份列表的歌曲 id(按显示顺序)；大库保持 nil 避免常驻整库 id 集合。
+    /// 多选进行中时这份列表的歌曲 id(按显示顺序),整份都在:范围选择和批量操作的先后要用它,少一首都会漏选或乱序。退出多选就放掉。
     @ObservationIgnored private(set) var selectionIDs: [String]?
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
     @ObservationIgnored private var wantsSelectionIDs = false
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var failureCount = 0
     @ObservationIgnored private let retryDelay: @Sendable (Int) -> Duration
-    /// 多选用的 id 取好之后回调(页面拿它修剪已选项)。
-    @ObservationIgnored var selectionIDsDidLoad: (@MainActor ([String]) -> Void)?
-    /// 超出 `maxSelectionIDs` 时目录变化后触发的按需修剪回调（只查已选项，不物化整库 id）。
-    @ObservationIgnored var selectionNeedsPrune: (@MainActor () -> Void)?
+    /// 多选用的 id 重新取好之后回调(页面借它去掉已经不在列表里的已选项)。
+    @ObservationIgnored var selectionIDsDidLoad: (@MainActor () -> Void)?
 
     init(retryDelay: @escaping @Sendable (Int) -> Duration = { LibraryIndexMaintenancePolicy.catalogUnavailableRetryDelay(afterWaits: $0) }) {
         self.retryDelay = retryDelay
@@ -50,8 +48,6 @@ final class SongListCatalogList {
 }
 
 extension SongListCatalogList {
-    static let maxSelectionIDs = LibraryScale.maxMaterializedRows
-
     /// 没读出来不是「没有歌」:隔一会儿放开这个键,页面看到它又能用了就再取一次。
     private func retryLater(_ key: Key) {
         failedKey = key
@@ -79,7 +75,8 @@ extension SongListCatalogList {
         /// 页内查找的词;没在查找时为 nil。
         var find: LibraryFindPolicy.Query?
 
-        /// 列表模型的数据来源。播放次数与评分排序走稀疏分数表,不物化整库 `[Song]`。
+        /// 列表模型的数据来源。播放次数排序总按页面给的计数排(没给就是都没播过:id 的先后,与内存排序一致),
+        /// 不走目录里没人写的 `songStat`;评分排序同样交一份只有评过分的歌的表。
         var content: LibrarySongListQuery.Content {
             #if os(macOS)
             if let ratingSort {
@@ -306,36 +303,12 @@ extension SongListCatalogList {
         swapRevision &+= 1
     }
 
-    /// 眼前这份列表的歌曲 id(按显示顺序)。大曲库在主线程外查询行号并解析 id，不在 `@MainActor` 逐行遍历整库。
+    /// 眼前这份列表的歌曲 id(按显示顺序),多少首都给全。只在播放、全选、多选这些动作里取,不进 body;
+    /// 行号整列直接交出去,换成 id 在主线程外做。
     func orderedSongIDs() async -> [String]? {
         guard let entry = current, let reader else { return nil }
-        let model = entry.model
-        let count = model.count
-        guard count > 0 else { return [] }
-        if count <= Self.maxSelectionIDs {
-            return await boundedSelectionSongIDs(limit: count)
-        }
-        let query = model.query
-        let scope = entry.key.scope
         do {
-            let ids = try await reader.read { catalog -> [String] in
-                let rowids = try query.fetchRows(catalog).ids
-                guard !rowids.isEmpty else { return [] }
-                let order = rowids.indices.sorted { rowids[$0] < rowids[$1] }
-                var result = [String?](repeating: nil, count: rowids.count)
-                var cursor = 0
-                try catalog.forEachSongIdentity(scope) { rowid, id, _ in
-                    while cursor < order.count, rowids[order[cursor]] < rowid { cursor += 1 }
-                    while cursor < order.count, rowids[order[cursor]] == rowid {
-                        result[order[cursor]] = id
-                        cursor += 1
-                    }
-                    return cursor < order.count
-                }
-                return result.compactMap { $0 }
-            }
-            guard current?.key == entry.key else { return nil }
-            return ids
+            return try await reader.songIDs(rowids: entry.model.rowids, scope: entry.key.scope)
         } catch {
             plog("📚 catalog song list ids failed: \(error)")
             return nil
@@ -392,28 +365,7 @@ extension SongListCatalogList {
         return rowids
     }
 
-    /// 多选「全选」与小列表预载用的有界 id 列表（至多 `maxSelectionIDs` 首），避免在 `@MainActor` 构造整库级 id 数组。
-    func boundedSelectionSongIDs(limit: Int = maxSelectionIDs) async -> [String]? {
-        guard let entry = current, let reader else { return nil }
-        let model = entry.model
-        let cap = min(model.count, max(0, min(limit, Self.maxSelectionIDs)))
-        guard cap > 0 else { return [] }
-        var rowids = ContiguousArray<Int32>()
-        rowids.reserveCapacity(cap)
-        for index in 0..<cap {
-            if let rowid = model.rowid(at: index) { rowids.append(rowid) }
-        }
-        do {
-            let ids = try await reader.songIDs(rowids: rowids, scope: entry.key.scope)
-            guard current?.key == entry.key else { return nil }
-            return ids
-        } catch {
-            plog("📚 catalog bounded selection ids failed: \(error)")
-            return nil
-        }
-    }
-
-    /// 按需核验已选歌曲 id 是否仍在当前目录列表内（复杂度仅与已选数量成正比，不构建整库 id 集合）。
+    /// 这些歌里哪些还在眼前这份列表里。只按给的几首去问目录,不拿整份列表的 id 建集合。
     func existingSongIDs(among candidates: Set<String>) async -> Set<String>? {
         guard let entry = current, let reader else { return nil }
         guard !candidates.isEmpty else { return [] }
@@ -445,14 +397,13 @@ extension SongListCatalogList {
         }
     }
 
-    /// 按行号区间解析歌曲 id（不触发中间未加载分页的物化，支持跨页 Shift 区间多选，单次区间上限 `maxSelectionIDs`）。
+    /// 按行号区间解析歌曲 id（不触发中间未加载分页的物化，支持跨页 Shift 区间多选），区间多长都给全。
     func orderedSongIDs(in range: ClosedRange<Int>) async -> [String]? {
         guard let entry = current, let reader else { return nil }
         let model = entry.model
         guard model.count > 0 else { return [] }
         let lower = max(0, min(range.lowerBound, model.count - 1))
-        let clampedUpper = max(lower, min(range.upperBound, model.count - 1))
-        let upper = min(clampedUpper, lower + Self.maxSelectionIDs - 1)
+        let upper = max(lower, min(range.upperBound, model.count - 1))
         var rowids = ContiguousArray<Int32>()
         rowids.reserveCapacity(upper - lower + 1)
         for index in lower...upper {
@@ -496,18 +447,13 @@ extension SongListCatalogList {
 
     private func reloadSelectionIDs() {
         selectionTask?.cancel()
-        guard let entry = current else { return }
-        if entry.model.count > Self.maxSelectionIDs {
-            selectionIDs = nil
-            selectionNeedsPrune?()
-            return
-        }
+        guard current != nil else { return }
         selectionTask = Task { [weak self] in
             guard let self else { return }
-            let ids = await self.boundedSelectionSongIDs()
+            let ids = await self.orderedSongIDs()
             guard !Task.isCancelled, self.wantsSelectionIDs, let ids else { return }
             self.selectionIDs = ids
-            self.selectionIDsDidLoad?(ids)
+            self.selectionIDsDidLoad?()
         }
     }
 
@@ -619,7 +565,8 @@ struct SongListCatalogLocatedRow: Equatable {
     let position: Int
 }
 
-/// 多选开始 / 结束时让目录列表取 / 放这份列表的有界 id，并按当前是否走目录路径绑定全选异步解析。
+/// 多选开始 / 结束时让目录列表取 / 放这份列表的 id，并按当前是否走目录路径绑定全选的异步解析
+/// (id 还没取好就点了「全选」,也等整份取齐再选,不是没反应)。零尺寸子视图,父视图不观察多选状态。
 struct SongListCatalogSelectionObserver: View {
     let selection: SongSelectionModel
     let catalogList: SongListCatalogList
@@ -643,7 +590,7 @@ struct SongListCatalogSelectionObserver: View {
             selection.selectAllResolver = { done in
                 Task { @MainActor in
                     guard catalog.hasCurrent else { return }
-                    let ids = await catalog.boundedSelectionSongIDs()
+                    let ids = await catalog.orderedSongIDs()
                     LibraryReadFailureNotice.deliver(ids, done)
                 }
             }
@@ -655,18 +602,18 @@ struct SongListCatalogSelectionObserver: View {
 
 extension SongListCatalogList {
     func bindSelectionPruning(to selection: SongSelectionModel) {
-        selectionIDsDidLoad = { [weak selection] ids in
-            guard let selection, selection.isActive, !selection.isEmpty else { return }
-            selection.prune(to: Set(ids))
+        selectionIDsDidLoad = { [weak self, weak selection] in
+            guard let self, let selection else { return }
+            Task { @MainActor in await self.dropVanishedSongs(from: selection) }
         }
-        selectionNeedsPrune = { [weak self, weak selection] in
-            guard let self, let selection, selection.isActive, !selection.isEmpty else { return }
-            let snapshot = selection.selectedIDs
-            Task { @MainActor in
-                guard let kept = await self.existingSongIDs(among: snapshot) else { return }
-                selection.prune(to: kept)
-            }
-        }
+    }
+
+    /// 已选里不在这份列表上的去掉,不然批量操作会作用到用户看不见的歌上。问目录的这会儿新勾上的歌不动。
+    func dropVanishedSongs(from selection: SongSelectionModel) async {
+        guard selection.isActive, !selection.isEmpty else { return }
+        let asked = selection.selectedIDs
+        guard let kept = await existingSongIDs(among: asked) else { return }
+        selection.prune(removing: asked.subtracting(kept))
     }
 }
 

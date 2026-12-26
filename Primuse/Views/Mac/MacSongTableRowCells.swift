@@ -458,7 +458,6 @@ struct MacSongTableRowCells: View, Equatable {
     /// 标了「不喜欢」:标题与封面压暗,标题后面带一枚标记(#584)。不挪位置。
     var disliked = false
     let plays: Int
-    var rating: Int? = nil
     let artistName: String?
     let sourceName: String?
     let sourceDotColor: Color?
@@ -577,7 +576,7 @@ struct MacSongTableRowCells: View, Equatable {
                 .foregroundStyle(PMColor.textMuted)
                 .lineLimit(1)
         case .rating:
-            MacSongTableRatingCell(song: song, overrideRating: rating)
+            MacSongTableRatingCell(song: song)
         case .dateAdded:
             // 资料库外补上的那首没加进过资料库:服务器给了入库日期就写它(资料库里服务器的歌也是这个日期),
             // 没给时写「—」,不拿现取的那一刻充数。

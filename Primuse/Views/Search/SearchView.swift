@@ -969,7 +969,7 @@ struct SearchView: View {
         }
     }
 
-    /// 有声的命中：直接读曲库目录预分好的 `book` + `songBook` 书架快照并在后台匹配标题与章节，不物化全库章节 `[Song]`。
+    /// 有声的命中：读曲库目录预分好的书架（`book` + `songBook`），不取全库的章节；逐章对标题和文件名放到后台算，新一轮搜索开始时取消上一轮。
     private func refreshBookHits(query: String) {
         workCoordinator.cancelBookSearch()
         guard showsSpace(.spokenWord), SearchCatalogSupport.answersFromCatalog(library) else {
@@ -1097,15 +1097,15 @@ struct SearchView: View {
         Task { await player.play(station: station, within: radioStore.stations) }
     }
 
-    /// 命中的是某一章就从那一章开始；点播时按单本书 id 从目录按需读取该书章节，不常驻全库章节 `[Song]`。
+    /// 命中的是某一章就从那一章开始，命中书名或作者时从上次停下的地方接着听（进度按点下去这一刻取）；这本书的章节点了才读。
     private func playBook(_ hit: BookSearchHit) {
         addRecentSearch(searchText)
         let bookID = hit.book.id
         let matchedItemID = hit.matchedItemID
         Task { @MainActor in
-            guard let resolved = await SpokenWordCatalogShelf.resolveBookSongs(
-                id: bookID, in: library, store: .shared
-            ), !resolved.songs.isEmpty else { return }
+            guard let resolved = await SpokenWordCatalogShelf.resolveBookSongs(id: bookID, in: library)
+            else { return LibraryReadFailureNotice.show() }
+            guard !resolved.songs.isEmpty else { return }
             SpokenWordBookSupport.play(resolved.book, songs: resolved.songs, from: matchedItemID, player: player)
         }
     }

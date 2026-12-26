@@ -27,7 +27,7 @@ struct MacSongCatalogRatingSort: Equatable, Sendable {
     }
 }
 
-/// macOS 歌曲表格评分列的轻量查找、星标格式化与排序（按 `libraryReviewRevision` 驱动，零整库 `[Song]` 物化）。
+/// Mac 歌曲表格「评分」列的查找、星号文字与排序,不为此读整库的歌。
 enum MacSongRatingLookup {
     nonisolated static func clampedRating(_ value: Int?) -> Int? {
         guard let value, (1...5).contains(value) else { return nil }
@@ -39,28 +39,41 @@ enum MacSongRatingLookup {
         return String(repeating: "★", count: value)
     }
 
-    /// 仅遍历用户/服务端已评分的 `libraryReviewsBySubject`（按歌曲评分记录规模，非整库 `[Song]`）。
+    /// 评分没变就一直用这一份:整页每次重绘、表格每一格都要问星级,不能每问一次就把全部评分走一遍。
+    private struct Index {
+        weak var library: MusicLibrary?
+        var revision = 0
+        var stars: [String: Int] = [:]
+        /// 服务端条目 → 绑在它上面的几条评分里的胜者。
+        var byServerTarget: [ServerSongRatingTarget: LibraryReview] = [:]
+    }
+
+    @MainActor private static var index = Index()
+
+    @MainActor
+    private static func currentIndex(of library: MusicLibrary) -> Index {
+        let revision = library.libraryReviewRevision
+        if index.library === library, index.revision == revision { return index }
+        var next = Index(library: library, revision: revision)
+        // crash-pattern: allow all-ratings-walked-in-a-view 评分的修订号变了才走一遍
+        for review in library.libraryReviewsBySubject.values where review.subject.kind == .song {
+            if !review.isDeleted, let stars = clampedRating(review.rating) {
+                next.stars[review.subject.entityID] = stars
+            }
+            if let target = review.serverRatingTarget {
+                next.byServerTarget[target] = next.byServerTarget[target].map {
+                    LibraryReviewReconciliationPolicy.winner(local: $0, remote: review)
+                } ?? review
+            }
+        }
+        index = next
+        return next
+    }
+
+    /// 本机评过分的歌各几星:只有评过的,不是整库。
     @MainActor
     static func ratingsByID(in library: MusicLibrary) -> [String: Int] {
-        _ = library.libraryReviewRevision
-        guard !library.libraryReviewsBySubject.isEmpty else { return [:] }
-        var winningByID: [String: LibraryReview] = [:]
-        for review in library.libraryReviewsBySubject.values where review.subject.kind == .song {
-            let songID = review.subject.entityID
-            if let existing = winningByID[songID] {
-                winningByID[songID] = LibraryReviewReconciliationPolicy.winner(local: existing, remote: review)
-            } else {
-                winningByID[songID] = review
-            }
-        }
-        var result: [String: Int] = [:]
-        result.reserveCapacity(winningByID.count)
-        for (songID, review) in winningByID where !review.isDeleted {
-            if let rating = clampedRating(review.rating) {
-                result[songID] = rating
-            }
-        }
-        return result
+        currentIndex(of: library).stars
     }
 
     /// 构造传给目录 `songRowList(playCounts:ascending:scope:)` 的稀疏评分键：
@@ -92,21 +105,21 @@ enum MacSongRatingLookup {
         return scores
     }
 
-    /// 查询单首歌的 1–5 星评分；无服务端目标映射时直接走 O(1) 缓存，否则复用已持有的 `song` 调和，不读整库。
+    /// 这首歌几星,和 `MusicLibrary.libraryReview(for:song:)` 说的一样,只是查表,不把全部评分逐条比一遍。
     @MainActor
-    static func rating(
-        for song: Song,
-        in library: MusicLibrary,
-        cached: [String: Int]? = nil
-    ) -> Int? {
-        guard !library.libraryReviewsBySubject.isEmpty else { return nil }
-        if let cached, library.serverRatingTargetProvider == nil {
-            return clampedRating(cached[song.id])
-        }
-        if let review = library.storedLibraryReview(for: .song(song.id), song: song), !review.isDeleted {
-            return clampedRating(review.rating)
-        }
-        return cached.flatMap { clampedRating($0[song.id]) }
+    static func rating(for song: Song, in library: MusicLibrary) -> Int? {
+        let index = currentIndex(of: library)
+        guard let target = library.serverRatingTargetProvider?(song) else { return index.stars[song.id] }
+        // 绑着别的条目(换过账号、线路)的评分不算这首歌现在的;还没绑过的算。
+        let own = library.libraryReviewsBySubject[LibraryReviewSubject.song(song.id).storageKey]
+        let unbound = own?.serverRatingTarget == nil ? own : nil
+        guard let bound = index.byServerTarget[target] else { return stars(of: unbound) }
+        return stars(of: unbound.map { LibraryReviewReconciliationPolicy.winner(local: bound, remote: $0) } ?? bound)
+    }
+
+    nonisolated private static func stars(of review: LibraryReview?) -> Int? {
+        guard let review, !review.isDeleted else { return nil }
+        return clampedRating(review.rating)
     }
 
     /// 内存中按评分排序（已评分按星级排在前、未评分始终在后；可保留置顶项）。
@@ -121,27 +134,6 @@ enum MacSongRatingLookup {
         }
         guard !pinned.isEmpty else { return sorted }
         return PlaylistPinnedSongsPolicy.pinnedFirst(sorted, pinned: pinned, id: \.id)
-    }
-
-    nonisolated static func sortIDs(
-        _ ids: [String],
-        ratings: [String: Int],
-        order: MacSongRatingSortOrder
-    ) -> [String] {
-        ids.sorted { lhs, rhs in
-            compare(lhsID: lhs, rhsID: rhs, ratings: ratings, order: order)
-        }
-    }
-
-    @MainActor
-    static func sortedRowIdentities(
-        _ rows: [SongListRowIdentity],
-        in library: MusicLibrary,
-        order: MacSongRatingSortOrder?
-    ) -> [SongListRowIdentity] {
-        guard let order else { return rows }
-        let ratings = ratingsByID(in: library)
-        return rows.sorted { compare(lhsID: $0.id, rhsID: $1.id, ratings: ratings, order: order) }
     }
 
     nonisolated static func compare(
@@ -166,15 +158,43 @@ enum MacSongRatingLookup {
     }
 }
 
-/// SwiftUI 歌曲表格（专辑、歌单等共享行）评分列视图：仅在评分列开启时实例化并按 `libraryReviewRevision` 更新。
+/// 不走目录的那份歌曲列表按评分排好的样子。整页每次重绘都要它:行、评分、升降都没变就不重排。
+@MainActor
+final class MacSongRatingRowOrder {
+    struct Arranged {
+        var rows: [SongListRowIdentity] = []
+        var ids: [String] = []
+        /// 重排一次变一次。都是负数,不和没按评分排时的行版本撞上。
+        var revision = 0
+    }
+
+    private var source: [SongListRowIdentity] = []
+    private var reviewRevision = 0
+    private var order: MacSongRatingSortOrder?
+    private var arranged = Arranged()
+
+    func arranged(
+        _ rows: [SongListRowIdentity], in library: MusicLibrary, order: MacSongRatingSortOrder
+    ) -> Arranged {
+        let reviewRevision = library.libraryReviewRevision
+        if self.order == order, self.reviewRevision == reviewRevision, source == rows { return arranged }
+        let ratings = MacSongRatingLookup.ratingsByID(in: library)
+        let sorted = rows.sorted { MacSongRatingLookup.compare(lhsID: $0.id, rhsID: $1.id, ratings: ratings, order: order) }
+        source = rows
+        self.reviewRevision = reviewRevision
+        self.order = order
+        arranged = Arranged(rows: sorted, ids: sorted.map(\.id), revision: arranged.revision - 1)
+        return arranged
+    }
+}
+
+/// 歌曲表格(专辑、歌单、智能歌单共用的行)里「评分」那一格。只在这一列开着时建,评分变了自己更新。
 struct MacSongTableRatingCell: View {
     @Environment(MusicLibrary.self) private var library
     let song: Song
-    var overrideRating: Int? = nil
 
     var body: some View {
-        let rating = MacSongRatingLookup.clampedRating(overrideRating)
-            ?? MacSongRatingLookup.clampedRating(library.libraryReview(for: .song(song.id), song: song)?.rating)
+        let rating = MacSongRatingLookup.rating(for: song, in: library)
         Text(verbatim: MacSongRatingLookup.starText(for: rating))
             .font(.system(size: rating != nil ? 10.5 : 11.5, design: rating != nil ? .default : .monospaced))
             .foregroundStyle(rating != nil ? Color.orange : PMColor.textFaint)

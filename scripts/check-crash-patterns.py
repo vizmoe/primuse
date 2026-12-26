@@ -1465,6 +1465,38 @@ def window_name_literal(lines):
             yield number
 
 
+CUT_WHEN_LONGER_RE = re.compile(
+    r"\b([\w.]+)\.count\s*>\s*LibraryScale\.maxMaterializedRows\b[^;]{0,160}?\b\1\.prefix\(\s*LibraryScale\.maxMaterializedRows\b")
+ID_LIMIT_CONSTANT_RE = re.compile(r"\blet\s+\w*(?:IDs|Selection)\w*\s*(?::\s*Int\s*)?=\s*LibraryScale\.maxMaterializedRows\b")
+
+
+@rule("id-list-cut-at-row-limit",
+      "把一列 id 截到 `LibraryScale.maxMaterializedRows`:这个数只管一次取多少行出来,不是能选、能分享、能检查多少首。"
+      "歌超过五千首时后面的悄悄没了,界面上看不出来。分批取到底,每批不超过这个数;真的只看前一截的,写明理由",
+      "#670:歌曲页的全选、⇧ 连选和批量操作,歌单的分享和「只看离线可用」都只看前五千首,合并时读代码查出,没有上线",
+      paths=product_code, hints=("LibraryScale.maxMaterializedRows",))
+def id_list_cut_at_row_limit(lines):
+    """认「比上限长就截」和拿这个数当 id、选中项的上限的常量;只取前一截给界面看的(`rowids.prefix(…)`)不算。"""
+    text = code_text(lines)
+    for pattern in (CUT_WHEN_LONGER_RE, ID_LIMIT_CONSTANT_RE):
+        for match in pattern.finditer(text):
+            yield line_of(text, match.start())
+
+
+@rule("all-ratings-walked-in-a-view",
+      "界面代码把全部评分的账本(`libraryReviewsBySubject`)走一遍:整页每次重绘、表格每一格都来一遍,评过几千首时滚动就掉帧。"
+      "一首歌的问 `libraryReview(for:)`,表格里用按评分修订号记着的那一份(`MacSongRatingLookup`)",
+      "#670:歌曲表格加上评分列以后每次重绘都把全部评分走一遍,按评分排的歌单每读一次就重排一次,合并时读代码查出",
+      paths=lambda path: path.startswith(("Primuse/Views/", "PrimuseTV/Views/", "<self-test>")),
+      hints=("libraryReviewsBySubject",))
+def all_ratings_walked_in_a_view(lines):
+    pattern = re.compile(r"\blibraryReviewsBySubject\s*\.\s*(?:values|keys|filter|map|compactMap|reduce|forEach|contains)\b"
+                         r"|\bin\s+[\w.]*\blibraryReviewsBySubject\b(?!\s*[.\[])")
+    for number, code in enumerate(code_only(lines), start=1):
+        if pattern.search(code):
+            yield number
+
+
 UNIQUE_BY_ID_RE = re.compile(
     r"\buniqueKeysWithValues:\s*[^{};]*?\.(?:map|compactMap)\s*\{\s*"
     r"(?:(?:\$0\.id|\(\s*\$0\.id)\s*,|(\w+)\s+in\s*(?:return\s+)?\(\s*\1\.id\s*,)")
@@ -2995,6 +3027,16 @@ SELF_TEST = [
     ("window-name-literal", "return !(window is NSPanel) && window.frameAutosaveName != \"PrimuseSettings\"", True),
     ("window-name-literal", "window.frameAutosaveName == MiniPlayerWindowController.frameAutosaveName", False),
     ("window-name-literal", "if window.frameAutosaveName == \"\" { return }", False),
+    ("id-list-cut-at-row-limit", "let bounded = ids.count > LibraryScale.maxMaterializedRows\n    ? Array(ids.prefix(LibraryScale.maxMaterializedRows))\n    : ids", True),
+    ("id-list-cut-at-row-limit", "if ids.count > LibraryScale.maxMaterializedRows {\n    ids = Array(ids.prefix(LibraryScale.maxMaterializedRows))\n}", True),
+    ("id-list-cut-at-row-limit", "static let maxSelectionIDs = LibraryScale.maxMaterializedRows", True),
+    ("id-list-cut-at-row-limit", "while start < ids.count {\n    let end = min(ids.count, start + LibraryScale.maxMaterializedRows)\n    songs += try catalog.songs(ids: Array(ids[start..<end]))\n    start = end\n}", False),
+    ("id-list-cut-at-row-limit", "return try catalog.songs(rowids: rowids.prefix(LibraryScale.maxMaterializedRows))", False),
+    ("id-list-cut-at-row-limit", "guard batch.count >= LibraryScale.maxMaterializedRows else { return nil }", False),
+    ("all-ratings-walked-in-a-view", "for review in library.libraryReviewsBySubject.values where review.subject.kind == .song {\n}", True),
+    ("all-ratings-walked-in-a-view", "for (key, review) in library.libraryReviewsBySubject {\n}", True),
+    ("all-ratings-walked-in-a-view", "let own = library.libraryReviewsBySubject[subject.storageKey]", False),
+    ("all-ratings-walked-in-a-view", "let stars = library.libraryReview(for: .song(song.id), song: song)?.rating", False),
     ("widget-button-ignores-click-switch", "var body: some View {\n  HStack {\n    Button(intent: PrimuseWidgetNextIntent()) { icon }\n  }\n}", True),
     ("widget-button-ignores-click-switch", "if state.isPlaying {\n  Toggle(isOn: isLiked, intent: PrimuseWidgetSetLikedIntent(value: !isLiked)) { icon }\n}", True),
     ("widget-button-ignores-click-switch", "if WidgetSettings.clickableInteractionEnabled() {\n  icon\n} else {\n  Button(intent: intent) { icon }\n}", True),

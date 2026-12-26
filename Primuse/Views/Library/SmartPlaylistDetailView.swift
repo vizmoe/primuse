@@ -900,7 +900,6 @@ struct SmartPlaylistDetailView: View {
         let columns = tableLayout.activeColumns
         let columnWidths = Dictionary(uniqueKeysWithValues: columns.map { ($0, tableLayout.width($0)) })
         let playCounts = songPlays.counts
-        let ratings = columns.contains(.rating) ? MacSongRatingLookup.ratingsByID(in: library) : [:]
         let sourcesByID = columns.contains(.source)
             ? Dictionary(sourcesStore.sources.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             : [:]
@@ -938,7 +937,6 @@ struct SmartPlaylistDetailView: View {
                     liked: library.isLiked(songID: song.id),
                     disliked: library.isDisliked(songID: song.id),
                     plays: playCounts[song.id, default: 0],
-                    rating: MacSongRatingLookup.rating(for: song, in: library, cached: ratings),
                     artistName: columns.contains(.artist) ? library.artistDisplayName(for: song) : nil,
                     sourceName: source.map(MacSongTableLayout.sourceDisplayName(for:)),
                     sourceDotColor: source.map(MacSongTableLayout.sourceDotColor(for:)),

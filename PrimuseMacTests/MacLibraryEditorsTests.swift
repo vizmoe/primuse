@@ -29,36 +29,36 @@ final class MacLibraryEditorsTests: XCTestCase {
         let source = MusicSource(id: "src-w3-\(UUID().uuidString)", name: "Studio Local", type: .webdav)
         let song1 = Song(
             id: "w3-song-1",
-            title: "So What",
+            title: "Low Tide",
             albumID: "album-kind-of-blue",
-            albumTitle: "Kind of Blue",
-            artistName: "Miles Davis",
+            albumTitle: "Quiet Harbour",
+            artistName: "Nora Sample",
             fileFormat: .flac,
-            filePath: "/Jazz/Kind of Blue/01 - Miles Davis - So What.flac",
+            filePath: "/Jazz/Quiet Harbour/01 - Nora Sample - Low Tide.flac",
             sourceID: source.id,
             fileSize: 1024,
             genre: "Jazz"
         )
         let song2 = Song(
             id: "w3-song-2",
-            title: "Freddie Freeloader",
+            title: "Paper Lantern",
             albumID: "album-kind-of-blue",
-            albumTitle: "Kind of Blue",
-            artistName: "Miles Davis",
+            albumTitle: "Quiet Harbour",
+            artistName: "Nora Sample",
             fileFormat: .flac,
-            filePath: "/Jazz/Kind of Blue/02 - Miles Davis - Freddie Freeloader.flac",
+            filePath: "/Jazz/Quiet Harbour/02 - Nora Sample - Paper Lantern.flac",
             sourceID: source.id,
             fileSize: 1024,
             genre: "Jazz"
         )
         let song3 = Song(
             id: "w3-song-3",
-            title: "Time",
+            title: "Slow Clock",
             albumID: "album-dsotm",
-            albumTitle: "Dark Side",
-            artistName: "Pink Floyd",
+            albumTitle: "Night Ferry",
+            artistName: "Paper Boats",
             fileFormat: .flac,
-            filePath: "/Rock/Dark Side/04 - Pink Floyd - Time.flac",
+            filePath: "/Rock/Night Ferry/04 - Paper Boats - Slow Clock.flac",
             sourceID: source.id,
             fileSize: 1024,
             genre: "Rock"
@@ -71,7 +71,7 @@ final class MacLibraryEditorsTests: XCTestCase {
         let macCandidates = await TagEditorCandidateLoader.load(
             for: song1,
             locationSong: song1,
-            fileNameDisplay: "01 - Miles Davis - So What.flac",
+            fileNameDisplay: "01 - Nora Sample - Low Tide.flac",
             sourceType: source.type,
             library: library
         )
@@ -83,16 +83,16 @@ final class MacLibraryEditorsTests: XCTestCase {
         let fullCandidates = await TagEditorCandidateLoader.load(
             for: song1,
             locationSong: song1,
-            fileNameDisplay: "01 - Miles Davis - So What.flac",
+            fileNameDisplay: "01 - Nora Sample - Low Tide.flac",
             sourceType: source.type,
             library: library,
             includesFilenameAndArtistCandidates: true
         )
         XCTAssertEqual(Set(fullCandidates.siblingNames), [
-            "01 - Miles Davis - So What.flac",
-            "02 - Miles Davis - Freddie Freeloader.flac",
+            "01 - Nora Sample - Low Tide.flac",
+            "02 - Nora Sample - Paper Lantern.flac",
         ])
-        XCTAssertTrue(fullCandidates.artistChips.contains("Miles Davis"))
+        XCTAssertTrue(fullCandidates.artistChips.contains("Nora Sample"))
         XCTAssertEqual(fullCandidates.genreChips, ["Jazz", "Rock"])
     }
 

@@ -15,7 +15,8 @@ struct MacPlaylistTableRows {
     let offsets: SongListScrollRowOffsets
 }
 
-/// 歌单表格分窗缓存：缓存键包含离线筛选状态与修订号、评分排序与修订号，确保全局离线模式或评分变更立即刷新可见行。
+/// 页面每滚过一段就重算一次页面;整张表的行与行高偏移只随歌单内容、排序、筛选与找歌的字变,几万首的歌单不必每次重建。
+/// 离线筛选和评分的修订号也在键里:切到离线模式、改了评分马上换新的行。
 final class MacPlaylistTableRowsCache {
     struct Key: Equatable {
         let content: MusicLibrary.PlaylistContentVersion

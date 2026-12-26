@@ -445,12 +445,7 @@ struct GenreDetailView: View {
 
     let genre: LibraryGenre
     @State private var selection = SongSelectionModel()
-    @State private var detailModel: GenreDetailCatalogModel
-
-    init(genre: LibraryGenre) {
-        self.genre = genre
-        _detailModel = State(initialValue: GenreDetailCatalogModel(genre: genre))
-    }
+    @State private var page = CatalogPageContent<GenreContents>()
 
     /// 手机横屏 (纵向紧凑) 才压缩 hero。Mac 没有纵向尺寸等级, 恒为 false。
     private var usesCompactHero: Bool {
@@ -461,16 +456,19 @@ struct GenreDetailView: View {
         #endif
     }
 
-    private var wantsCoverWall: Bool {
-        #if os(iOS)
-        usesCoverWallHeader && !usesCompactHero
-        #else
-        false
-        #endif
-    }
+    /// 主线程外读好的那份(`CatalogPageContent`),body 里不读目录;nil:还没读到。
+    private var contents: GenreContents? { page.value(for: genre.id) }
 
-    /// 风格没有自己的封面, 用后台异步解析出的第一首代表曲。
-    private var artworkTintSong: Song? { detailModel.artworkTintSong }
+    /// IDs only: a broad genre can hold most of a large library, and every
+    /// body pass used to copy all of its songs several times.
+    private var songIDs: [String] { contents?.songIDs ?? [] }
+    private var albums: [Album] { contents?.albums ?? [] }
+
+    /// 风格没有自己的封面, 用它的第一首代表曲 —— 也就是拼贴里最上面那张。
+    private var artworkTintSong: Song? {
+        genre.representativeSongIDs.lazy.compactMap { library.visibleSong(id: $0) }.first
+            ?? songIDs.first.flatMap { library.visibleSong(id: $0) }
+    }
 
     #if os(iOS)
     /// 取不到封面色时退回这个风格原来的固定配色, 风格之间仍然分得开。
@@ -483,6 +481,16 @@ struct GenreDetailView: View {
     }
     #endif
 
+    private func readContents() async -> GenreContents? {
+        guard var contents = await library.genreContentsOffTheMain(genre.id) else { return nil }
+        #if os(iOS)
+        // 墙要的歌: 每张专辑取一首, 最多扫前 600 首。
+        guard let head = await library.visibleSongsOffTheMain(ids: Array(contents.songIDs.prefix(600))) else { return nil }
+        contents.wallSongs = CollectionCoverWall.pool(from: head, focusGroupKey: nil).map(\.element)
+        #endif
+        return contents
+    }
+
     /// 详情页正文左右留白。Mac 跟头部(`MacLibraryHeader`)的 36 对齐。
     private var sectionInset: CGFloat {
         #if os(macOS)
@@ -492,98 +500,96 @@ struct GenreDetailView: View {
         #endif
     }
 
-    private func countLine(albumCount: Int, songCount: Int) -> String {
-        "\(LibraryCountText.albums(albumCount)) · \(LibraryCountText.songs(songCount))"
-    }
-
+    /// 歌还没读到时先用风格卡片上那两个数, 不写成零张零首。
     private var countLine: String {
-        countLine(albumCount: detailModel.displayedHeaderAlbumCount, songCount: detailModel.displayedHeaderSongCount)
+        let albumCount = contents?.albums.count ?? genre.albumCount
+        let songCount = contents?.songIDs.count ?? genre.songCount
+        return "\(LibraryCountText.albums(albumCount)) · \(LibraryCountText.songs(songCount))"
     }
 
     var body: some View {
-        let resolvedAlbums = detailModel.albums
-        let songCount = detailModel.displayedSongCount
-        Group {
-            #if os(iOS)
-            ImmersiveLibraryDetailScrollView { insets in
-                hero(insets: insets)
-            } content: {
-                VStack(alignment: .leading, spacing: 28) {
-                    if !resolvedAlbums.isEmpty { albumShelf(resolvedAlbums) }
-                    if songCount > 0 { songSection(count: songCount) } else { emptyOrLoading }
-                }
-                .padding(.top, 20)
-                .padding(.bottom, 16)
+        let key = page.taskKey(CatalogPageKey(genre.id, library: library))
+        layout
+            .task(id: key) {
+                await page.load(key, latest: { CatalogPageKey(genre.id, library: library) }) { await readContents() }
             }
-            .navigationTitle("")
-            #else
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    macHero(
-                        albumCount: detailModel.displayedHeaderAlbumCount,
-                        songCount: detailModel.displayedHeaderSongCount
-                    )
-
-                    VStack(alignment: .leading, spacing: 28) {
-                        LibraryReviewSection(subject: .genre(genre.id))
-                            .padding(.horizontal, sectionInset)
-                        if !resolvedAlbums.isEmpty { albumShelf(resolvedAlbums) }
-                        if songCount > 0 { songSection(count: songCount) } else { emptyOrLoading }
-                    }
-                    .padding(.top, PMSpace.l)
-                }
-                .padding(.bottom, 64)
-            }
-            .background(PMColor.bg.ignoresSafeArea())
-            #endif
-        }
-        .task(id: detailModel.loadKey(genre: genre, library: library, wantsCoverWall: wantsCoverWall)) {
-            await detailModel.load(genre: genre, library: library, wantsCoverWall: wantsCoverWall)
-        }
-        .onAppear {
-            let model = detailModel
-            selection.selectAllResolver = { done in
-                Task { @MainActor in
-                    let ids = await model.orderedSongIDs(limit: LibraryScale.maxMaterializedRows)
-                    LibraryReadFailureNotice.deliver(ids, done)
-                }
-            }
-        }
-        .onDisappear { detailModel.deactivate() }
         #if os(iOS)
-        .toolbarTitleDisplayMode(.inline)
-        .toolbar {
-            SongSelectionToolbarItems(
-                selection: selection,
-                orderedIDs: { detailModel.materializedOrderedSongIDs() },
-                titled: verticalBarEdge != nil
-            )
-        }
-        .libraryDetailTint(from: artworkTintSong)
-        .minimalNavigationDetail()
-        .librarySearchContext {
-            LibrarySearchScope(title: genre.name, songIDs: detailModel.boundedScopeSongIDs, kind: .genre)
-        }
+            .toolbarTitleDisplayMode(.inline)
+            .toolbar {
+                SongSelectionToolbarItems(
+                    selection: selection,
+                    orderedIDs: { songIDs },
+                    titled: verticalBarEdge != nil
+                )
+            }
+            .libraryDetailTint(from: artworkTintSong)
+            .minimalNavigationDetail()
+            .librarySearchContext {
+                LibrarySearchScope(title: genre.name, songIDs: Set(songIDs), kind: .genre)
+            }
         #endif
-        .songBatchActions(
-            selection: selection,
-            orderedIDs: { detailModel.materializedOrderedSongIDs() },
-            resolve: { library.song(id: $0) }
-        )
+            .songBatchActions(
+                selection: selection,
+                orderedIDs: { songIDs },
+                resolve: { library.song(id: $0) }
+            )
+    }
+
+    @ViewBuilder
+    private var layout: some View {
+        #if os(iOS)
+        ImmersiveLibraryDetailScrollView { insets in
+            hero(insets: insets)
+        } content: {
+            VStack(alignment: .leading, spacing: 28) {
+                if !albums.isEmpty { albumShelf(albums) }
+                if songIDs.isEmpty { emptyOrLoading } else { songSection(songIDs) }
+            }
+            .padding(.top, 20)
+            .padding(.bottom, 16)
+        }
+        .navigationTitle("")
+        #else
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                macHero
+
+                VStack(alignment: .leading, spacing: 28) {
+                    LibraryReviewSection(subject: .genre(genre.id))
+                        .padding(.horizontal, sectionInset)
+                    if !albums.isEmpty { albumShelf(albums) }
+                    if songIDs.isEmpty { emptyOrLoading } else { songSection(songIDs) }
+                }
+                .padding(.top, PMSpace.l)
+            }
+            .padding(.bottom, 64)
+        }
+        .background(PMColor.bg.ignoresSafeArea())
+        #endif
+    }
+
+    /// 还没读到时转圈;读到了、真的没有歌才说没有。
+    @ViewBuilder
+    private var emptyOrLoading: some View {
+        if contents == nil {
+            ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+        } else {
+            EmptyStateView(titleKey: "no_songs", descriptionKey: "no_songs_desc", systemImage: "guitars")
+        }
     }
 
     #if os(macOS)
     /// 跟专辑、艺人页同一副头部: 代表封面虚化成底图、往下化进页面底色, 左边那张「封面」换成风格的拼贴。
-    private func macHero(albumCount: Int, songCount: Int) -> some View {
+    private var macHero: some View {
         let palette = GenreVisualStyle.palette(for: genre.id)
         return MacLibraryHeader(
             eyebrow: "genre_label",
             title: genre.name,
-            subtitle: countLine(albumCount: albumCount, songCount: songCount),
+            subtitle: countLine,
             iconSystemName: "guitars",
             accent: palette.leading,
             darkAccent: palette.trailing,
-            canPlay: songCount > 0,
+            canPlay: !songIDs.isEmpty,
             onPlay: playAll,
             onShuffle: shuffleAll,
             showsMoreButton: false,
@@ -610,10 +616,18 @@ struct GenreDetailView: View {
         }
     }
 
-    /// 墙要的歌: 每张专辑取一首, 在后台异步取前 600 首拼成。不够上墙时返回 nil。
+    /// 墙要的歌(`readContents` 挑好的)。不够上墙时返回 nil。
     private var coverWallSongs: [Song]? {
-        guard wantsCoverWall else { return nil }
-        return detailModel.coverWallSongs
+        guard usesCoverWallHeader, !usesCompactHero else { return nil }
+        guard let contents else { return expectsCoverWall ? [] : nil }
+        return CoverWallLayoutPolicy.prefersWall(distinctCoverCount: contents.wallSongs.count) ? contents.wallSongs : nil
+    }
+
+    /// 歌还没读到时: 专辑够铺一面墙、代表曲又都有封面, 就先按墙的版式放名字和按钮, 封面读到了再淡入, 头图不跳一下。
+    private var expectsCoverWall: Bool {
+        CoverWallLayoutPolicy.prefersWall(distinctCoverCount: genre.albumCount)
+            && !genre.representativeSongIDs.isEmpty
+            && genre.representativeSongIDs.allSatisfy { library.visibleSong(id: $0)?.coverArtFileName?.isEmpty == false }
     }
 
     private func coverWallHero(_ wallSongs: [Song], insets: ImmersiveLibraryDetailInsets) -> some View {
@@ -623,7 +637,7 @@ struct GenreDetailView: View {
                 subtitle: countLine,
                 songs: wallSongs,
                 nowPlaying: player.currentSong,
-                songsAreLoading: detailModel.isLoading,
+                songsAreLoading: contents == nil,
                 wallHeight: horizontalSizeClass == .regular ? 340 : 300,
                 topInset: insets.top
             ) {
@@ -709,8 +723,8 @@ struct GenreDetailView: View {
     private var heroActions: some View {
         VStack(spacing: 14) {
             LibraryDetailPlayShuffleRow(
-                playDisabled: detailModel.displayedHeaderSongCount == 0,
-                shuffleDisabled: detailModel.displayedHeaderSongCount < 2,
+                playDisabled: songIDs.isEmpty,
+                shuffleDisabled: songIDs.count < 2,
                 play: playAll,
                 shuffle: shuffleAll
             )
@@ -786,15 +800,6 @@ struct GenreDetailView: View {
     }
     #endif
 
-    @ViewBuilder
-    private var emptyOrLoading: some View {
-        if detailModel.isLoading {
-            ProgressView().frame(maxWidth: .infinity, minHeight: 120)
-        } else {
-            EmptyStateView(titleKey: "no_songs", descriptionKey: "no_songs_desc", systemImage: "guitars")
-        }
-    }
-
     private func albumShelf(_ albums: [Album]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             detailSectionTitle("albums_section")
@@ -814,18 +819,19 @@ struct GenreDetailView: View {
         }
     }
 
-    private func songSection(count: Int) -> some View {
+    private func songSection(_ ids: [String]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             detailSectionTitle("all_songs_section")
 
+            let lastID = ids.last
             LazyVStack(spacing: 0) {
-                ForEach(0..<count, id: \.self) { index in
-                    if let song = detailModel.song(at: index) {
+                ForEach(EnumeratedRows(ids), id: \.element) { index, songID in
+                    if let song = library.unobservedVisibleSong(id: songID) {
                         SongRowView(
                             song: song,
                             isPlaying: player.currentSong?.id == song.id,
                             trackNumber: index + 1,
-                            largestTrackNumber: count,
+                            largestTrackNumber: ids.count,
                             selection: selection,
                             context: SongRowView.context(
                                 for: song,
@@ -836,30 +842,21 @@ struct GenreDetailView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .contentShape(Rectangle())
-                        .onTapGesture {
-                            selection.performRowPrimaryAction(
-                                songID: song.id,
-                                orderedIDs: { detailModel.materializedOrderedSongIDs() }
-                            ) { playSong(song) }
-                        }
+                        .onTapGesture { selection.performRowPrimaryAction(songID: song.id, orderedIDs: { songIDs }) { playSong(song) } }
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("genreSong.\(song.id)")
                         .songSelectable(
                             songID: song.id,
                             selection: selection,
-                            orderedIDs: { detailModel.materializedOrderedSongIDs() },
+                            orderedIDs: { songIDs },
                             defaultAction: SongSelectableDefaultAction.macOnly { playSong(song) }
                         )
-                    } else {
-                        Color.clear
-                            .frame(height: 54)
-                            .accessibilityHidden(true)
-                    }
 
-                    if index + 1 < count {
-                        Divider()
-                            .padding(.leading, 66)
-                            .accessibilityHidden(true)
+                        if songID != lastID {
+                            Divider()
+                                .padding(.leading, 66)
+                                .accessibilityHidden(true)
+                        }
                     }
                 }
             }
@@ -885,27 +882,23 @@ struct GenreDetailView: View {
     }
 
     private func playAll() {
-        Task {
-            guard let ids = await detailModel.orderedSongIDs(), !ids.isEmpty else { return }
-            await player.play(queueIDs: ids)
-        }
+        let ids = songIDs
+        guard !ids.isEmpty else { return }
+        Task { await player.play(queueIDs: ids) }
     }
 
     private func shuffleAll() {
-        Task {
-            guard let ids = await detailModel.orderedSongIDs(), !ids.isEmpty else { return }
-            player.shuffleEnabled = true
-            await player.play(queueIDs: ids, order: .shuffled)
-        }
+        let ids = songIDs
+        guard !ids.isEmpty else { return }
+        player.shuffleEnabled = true
+        Task { await player.play(queueIDs: ids, order: .shuffled) }
     }
 
     private func playSong(_ song: Song) {
+        let ids = songIDs
+        guard let index = ids.firstIndex(of: song.id) else { return }
         SiriMediaInteractionDonor.donate(song: song)
-        Task {
-            guard let ids = await detailModel.orderedSongIDs(),
-                  let index = ids.firstIndex(of: song.id) else { return }
-            await player.play(queueIDs: ids, startingAt: index, startsAtChosenSong: true)
-        }
+        Task { await player.play(queueIDs: ids, startingAt: index, startsAtChosenSong: true) }
     }
 }
 

@@ -65,7 +65,7 @@ struct SmartPlaylistRuleEditorPolicyTests {
 
     @Test("Field and operator transitions reset incompatible values while preserving compatible ones")
     func fieldAndOperatorTransitions() {
-        var rule = SmartPlaylistRule(field: .title, op: .contains, value: "Miles Davis")
+        var rule = SmartPlaylistRule(field: .title, op: .contains, value: "Nora Sample")
 
         SmartPlaylistRuleEditorPolicy.applyFieldSelection(.isInPlaylist, to: &rule)
         #expect(rule.op == .equals)

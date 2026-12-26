@@ -87,19 +87,17 @@ struct PlaylistListView: View {
         }
         let localSourceIDs = SourceManager.localDeviceSourceIDs(in: sourcesStore.sources)
         var matched = Set<String>()
-        // 模型不在内存里时歌在主线程外从曲库目录分段取;答不了的照样列出来,不当成没有离线的歌(6c 单元 4 U9b)。
+        // 歌在主线程外从曲库目录一批批取,看到一首就停;答不了的照样列出来,不当成没有离线的歌(6c 单元 4 U9b)。
         for playlist in playlists + dislikedPlaylistsForOfflineProbe {
-            let songs = await PlaylistListCatalog.offlineProbeSongs(playlist: playlist, library: library)
-            if await PlaylistListCatalog.mayPlayOffline(songs, sourceManager: sourceManager, localSourceIDs: localSourceIDs) {
-                matched.insert(playlist.id)
-            }
+            if await PlaylistListCatalog.hasOfflinePlayableSong(
+                playlist: playlist, library: library, sourceManager: sourceManager, localSourceIDs: localSourceIDs
+            ) { matched.insert(playlist.id) }
             guard !Task.isCancelled else { return }
         }
         for smart in smartPlaylists {
-            let songs = await PlaylistListCatalog.offlineProbeSongs(smart: smart, library: library)
-            if await PlaylistListCatalog.mayPlayOffline(songs, sourceManager: sourceManager, localSourceIDs: localSourceIDs) {
-                matched.insert(smart.id)
-            }
+            if await PlaylistListCatalog.hasOfflinePlayableSong(
+                smart: smart, library: library, sourceManager: sourceManager, localSourceIDs: localSourceIDs
+            ) { matched.insert(smart.id) }
             guard !Task.isCancelled else { return }
         }
         offlinePlaylistIDs = matched

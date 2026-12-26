@@ -102,10 +102,10 @@ struct SpokenWordLibrarySnapshot: Sendable {
         self.isPrepared = isPrepared; self.active = active
     }
 
-    /// 正在放(含暂停)的那本书算「在听」,哪怕它还没记下进度、或是听完了在重听(#349)。
+    /// 正在放(含暂停)的那本书算「在听」,哪怕它还没记下进度、或是听完了在重听(#349):只看存下的进度时,刚点开的那章要听满一阵
+    /// 才记,切走的那章却当场记一笔,「在听」就停在上一本书、上一章。原来的那本回到书架原来的位置,归档的照旧不进来。
     func listening(to playingBookID: String?) -> SpokenWordLibrarySnapshot {
-        guard let playingBookID, playingBookID != nowListening?.id,
-              let playing = entriesByID[playingBookID],
+        guard let playingBookID, playingBookID != nowListening?.id, let playing = entriesByID[playingBookID],
               !archived.contains(where: { $0.id == playingBookID }) else { return self }
         return SpokenWordLibrarySnapshot(
             entriesByID: entriesByID, inProgress: inProgress, nowListening: playing,

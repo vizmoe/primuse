@@ -34,7 +34,13 @@ final class MacSongNativeTableNSView: NSTableView {
     private var pendingClick: (row: Int, modifiers: NSEvent.ModifierFlags, clickCount: Int, onOrdinal: Bool)?
     private var dragStarted = false
     private(set) var hoveredRow: Int?
-    var focusedRow: Int?
+    /// 键盘走到(点到、定位到)哪一行。
+    var focusedRow: Int? {
+        didSet { focusedSongID = focusedRow.flatMap { songIDForRow?($0) } }
+    }
+    /// 那一行是哪首歌:列表重查以后按它把焦点放回去(`focusedRowAfterReload`)。那一行还没取到时是 nil。
+    private(set) var focusedSongID: String?
+    var songIDForRow: (@MainActor (Int) -> String?)?
 
     override class var isCompatibleWithResponsiveScrolling: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -511,23 +517,26 @@ extension MacSongNativeTableView.Coordinator {
         config.tableLayout.saveWidths()
     }
 
+    /// 删除键:多选条上此刻给得出「从歌单移除」才做,其余的页面照系统的来。
     func handleKeyDelete() -> Bool {
-        if let onDeleteSelection = config.onDeleteSelection, onDeleteSelection() {
-            return true
+        guard config.selection.availableBatchCommands.contains(.removeFromPlaylist) else { return false }
+        config.selection.performBatchCommand(.removeFromPlaylist)
+        return true
+    }
+
+    /// 列表重查以后键盘焦点落在哪一行:还是那首歌;它挪远了、不在了就留在原来的位置。扫描每写进一批就重查一次,
+    /// 清掉的话下一次按 ↓ 就跳回最上面。
+    func focusedRowAfterReload(of tableView: MacSongNativeTableNSView) -> Int? {
+        guard let row = tableView.focusedRow, config.rowCount > 0 else { return nil }
+        let rows = 0..<config.rowCount
+        if let songID = tableView.focusedSongID {
+            for distance in 0...500 {
+                if let found = [row - distance, row + distance].first(where: {
+                    rows.contains($0) && config.cachedSongAt($0)?.id == songID
+                }) { return found }
+            }
         }
-        if config.selection.availableBatchCommands.contains(.removeFromPlaylist) {
-            config.selection.performBatchCommand(.removeFromPlaylist)
-            return true
-        }
-        if !config.selection.isActive,
-           let row = tableView?.focusedRow,
-           (0..<config.rowCount).contains(row),
-           let song = config.cachedSongAt(row) ?? config.songAt(row) {
-            config.selection.activate(seed: song.id)
-            refreshVisibleRowSelectionStates()
-            return true
-        }
-        return false
+        return min(row, config.rowCount - 1)
     }
 
     func textAlignment(for column: MacSongsColumn) -> NSTextAlignment {
