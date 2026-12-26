@@ -145,7 +145,7 @@ extension TVStore {
 
         let reader = host.reader
         let pendingSnapshot = host.pendingWrites.pendingLookups()
-        let disabledSourceIDs = library.disabledSourceIDs
+        let visibility = library.songVisibility
         let capturedCandidates = candidates
         return TVRatingPlaylistCoordinator.schedule(
             for: self,
@@ -164,7 +164,7 @@ extension TVStore {
                     case .deleted:
                         continue
                     case .present(let song):
-                        if !disabledSourceIDs.contains(song.sourceID) {
+                        if visibility.shows(song) {
                             visibleIDs.insert(song.id)
                             coverCandidates[song.id] = song
                         }

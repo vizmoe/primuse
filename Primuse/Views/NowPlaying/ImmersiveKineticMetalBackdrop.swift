@@ -247,6 +247,55 @@ struct ImmersiveKineticUniforms {
 // MARK: - 渲染器
 
 /// 着色器整份源码只编一次（整个进程共用），每个场景的管线第一次用到时再建；都在后台做，没好之前画专辑色。
+/// 按请求方身份去重异步编译回调，并保留预热途中抵达的暂停态重绘回调，避免预热吞掉回调导致黑屏。
+@MainActor
+struct ImmersiveKineticPipelineWaiters<Scene: Hashable> {
+    private var libraryWaiters: [ObjectIdentifier: (scene: Scene, ready: @MainActor @Sendable () -> Void)] = [:]
+    private var pipelineWaiters: [Scene: [ObjectIdentifier: @MainActor @Sendable () -> Void]] = [:]
+
+    var hasPendingLibraryWork: Bool { !libraryWaiters.isEmpty }
+
+    mutating func registerLibraryWaiter(
+        requesterID: ObjectIdentifier,
+        scene: Scene,
+        ready: @escaping @MainActor @Sendable () -> Void
+    ) {
+        libraryWaiters[requesterID] = (scene, ready)
+    }
+
+    mutating func drainLibraryWaiters() -> [(requesterID: ObjectIdentifier, scene: Scene, ready: @MainActor @Sendable () -> Void)] {
+        let items = libraryWaiters.map { (requesterID: $0.key, scene: $0.value.scene, ready: $0.value.ready) }
+        libraryWaiters.removeAll()
+        return items
+    }
+
+    mutating func clearLibraryWaiters() {
+        libraryWaiters.removeAll()
+    }
+
+    /// 返回 `true` 表示需要为此场景启动新的异步管线编译；返回 `false` 表示已在编译中，只登记了回调。
+    mutating func registerPipelineWaiter(
+        for scene: Scene,
+        requesterID: ObjectIdentifier?,
+        ready: (@MainActor @Sendable () -> Void)?
+    ) -> Bool {
+        if var existing = pipelineWaiters[scene] {
+            if let requesterID, let ready { existing[requesterID] = ready }
+            pipelineWaiters[scene] = existing
+            return false
+        }
+        var waiters: [ObjectIdentifier: @MainActor @Sendable () -> Void] = [:]
+        if let requesterID, let ready { waiters[requesterID] = ready }
+        pipelineWaiters[scene] = waiters
+        return true
+    }
+
+    mutating func drainPipelineWaiters(for scene: Scene) -> [@MainActor @Sendable () -> Void] {
+        guard let waiters = pipelineWaiters.removeValue(forKey: scene) else { return [] }
+        return Array(waiters.values)
+    }
+}
+
 @MainActor
 final class ImmersiveKineticRenderer: NSObject {
     static let device: MTLDevice? = MTLCreateSystemDefaultDevice()
@@ -256,8 +305,7 @@ final class ImmersiveKineticRenderer: NSObject {
     private static var libraryLoading = false
     private static var libraryFailed = false
     private static var pipelines: [ImmersiveKineticScene: MTLRenderPipelineState] = [:]
-    private static var pipelinesLoading: Set<ImmersiveKineticScene> = []
-    private static var readyCallbacks: [() -> Void] = []
+    private static var waiters = ImmersiveKineticPipelineWaiters<ImmersiveKineticScene>()
 
     private let queue: MTLCommandQueue?
     var scene: ImmersiveKineticScene = .rainGlass
@@ -268,13 +316,102 @@ final class ImmersiveKineticRenderer: NSObject {
     var motionAmplitude: Float = 1
     /// 管线好了要重画一帧的那个画面（停着不动时也要换掉专辑色的底）。
     weak var view: MTKView?
+    private var wantsAnimating = false
+    private(set) var isBackgrounded = false
+    private(set) var isTornDown = false
+    private(set) var needsRedrawOnActive = false
+    var isApplicationActive: @MainActor () -> Bool = ImmersiveKineticRenderer.defaultIsApplicationActive
+    private var lifecycleObserverBag: ImmersiveKineticLifecycleObserverBag?
 
     override init() {
         queue = Self.device?.makeCommandQueue()
         super.init()
+        #if !os(macOS)
+        isBackgrounded = UIApplication.shared.applicationState == .background
+        installLifecycleObservers()
+        #endif
     }
 
+    private static func defaultIsApplicationActive() -> Bool {
+        #if os(macOS)
+        return true
+        #else
+        return UIApplication.shared.applicationState != .background
+        #endif
+    }
+
+    func canSubmitMetalWork() -> Bool {
+        !isTornDown && !isBackgrounded && isApplicationActive()
+    }
+
+    func updateAnimationState(isAnimating: Bool, on view: MTKView) {
+        wantsAnimating = isAnimating
+        let animate = isAnimating && canSubmitMetalWork()
+        view.enableSetNeedsDisplay = !animate
+        view.isPaused = !animate
+    }
+
+    func requestStaticFrameIfActive() {
+        guard canSubmitMetalWork() else {
+            if !isTornDown { needsRedrawOnActive = true }
+            return
+        }
+        redraw()
+    }
+
+    func handleApplicationBecameInactive() {
+        isBackgrounded = true
+        view?.enableSetNeedsDisplay = true
+        view?.isPaused = true
+        if !wantsAnimating, !isTornDown {
+            needsRedrawOnActive = true
+        }
+    }
+
+    func handleApplicationBecameActive() {
+        isBackgrounded = false
+        guard !isTornDown, let view else { return }
+        let animate = wantsAnimating && canSubmitMetalWork()
+        view.enableSetNeedsDisplay = !animate
+        view.isPaused = !animate
+        if !animate, needsRedrawOnActive {
+            redraw()
+        }
+    }
+
+    func tearDown() {
+        isTornDown = true
+        wantsAnimating = false
+        needsRedrawOnActive = false
+        lifecycleObserverBag = nil
+        view?.isPaused = true
+        view?.enableSetNeedsDisplay = true
+        view = nil
+        director = nil
+    }
+
+    #if !os(macOS)
+    private func installLifecycleObservers() {
+        let center = NotificationCenter.default
+        var tokens: [NSObjectProtocol] = []
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            tokens.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.handleApplicationBecameInactive() }
+            })
+        }
+        tokens.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleApplicationBecameActive() }
+        })
+        lifecycleObserverBag = ImmersiveKineticLifecycleObserverBag(tokens: tokens)
+    }
+    #endif
+
     func render(in view: MTKView) {
+        guard canSubmitMetalWork() else {
+            if !isTornDown { needsRedrawOnActive = true }
+            return
+        }
+        needsRedrawOnActive = false
         guard let queue,
               let pass = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
@@ -332,12 +469,16 @@ final class ImmersiveKineticRenderer: NSObject {
 
     private func pipeline(for scene: ImmersiveKineticScene) -> MTLRenderPipelineState? {
         if let ready = Self.pipelines[scene] { return ready }
-        Self.prepare(scene) { [weak self] in self?.redraw() }
+        Self.prepare(scene, requesterID: ObjectIdentifier(self)) { [weak self] in self?.redraw() }
         return nil
     }
 
-    private func redraw() {
-        guard let view else { return }
+    func redraw() {
+        guard canSubmitMetalWork(), let view else {
+            if !isTornDown { needsRedrawOnActive = true }
+            return
+        }
+        needsRedrawOnActive = false
         #if os(macOS)
         view.needsDisplay = true
         #else
@@ -346,10 +487,16 @@ final class ImmersiveKineticRenderer: NSObject {
     }
 
     /// 编源码、建这个场景的管线，都在后台；好了以后在主线程回调。
-    private static func prepare(_ scene: ImmersiveKineticScene, ready: @escaping @MainActor @Sendable () -> Void) {
+    private static func prepare(
+        _ scene: ImmersiveKineticScene,
+        requesterID: ObjectIdentifier?,
+        ready: (@MainActor @Sendable () -> Void)?
+    ) {
         guard let device, !libraryFailed else { return }
         guard let library else {
-            readyCallbacks.append { prepare(scene, ready: ready) }
+            if let requesterID, let ready {
+                waiters.registerLibraryWaiter(requesterID: requesterID, scene: scene, ready: ready)
+            }
             guard !libraryLoading else { return }
             libraryLoading = true
             device.makeLibrary(source: ImmersiveKineticShaderSource.source, options: nil) { compiled, error in
@@ -360,23 +507,27 @@ final class ImmersiveKineticRenderer: NSObject {
                     guard let compiled = box.value else {
                         plog("⚠️ Kinetic shaders failed to compile: \(message ?? "unknown")")
                         Self.libraryFailed = true
-                        Self.readyCallbacks.removeAll()
+                        Self.waiters.clearLibraryWaiters()
                         return
                     }
                     Self.library = compiled
-                    let callbacks = Self.readyCallbacks
-                    Self.readyCallbacks.removeAll()
-                    callbacks.forEach { $0() }
+                    let pending = Self.waiters.drainLibraryWaiters()
+                    for item in pending {
+                        prepare(item.scene, requesterID: item.requesterID, ready: item.ready)
+                    }
                     // 其余场景的管线也趁空建好：换歌换场景时不必等，画面不会先空一下。
                     for other in ImmersiveKineticScene.allCases {
-                        prepare(other) {}
+                        prepare(other, requesterID: nil, ready: nil)
                     }
                 }
             }
             return
         }
-        guard pipelines[scene] == nil, !pipelinesLoading.contains(scene) else { return }
-        pipelinesLoading.insert(scene)
+        if pipelines[scene] != nil {
+            ready?()
+            return
+        }
+        guard waiters.registerPipelineWaiter(for: scene, requesterID: requesterID, ready: ready) else { return }
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name: ImmersiveKineticShaderSource.vertexFunction)
         descriptor.fragmentFunction = library.makeFunction(name: ImmersiveKineticShaderSource.fragmentFunction(for: scene))
@@ -385,13 +536,13 @@ final class ImmersiveKineticRenderer: NSObject {
             let box = ImmersiveKineticUncheckedBox(pipeline)
             let message = error.map { "\($0)" }
             Task { @MainActor in
-                Self.pipelinesLoading.remove(scene)
+                let callbacks = Self.waiters.drainPipelineWaiters(for: scene)
                 guard let pipeline = box.value else {
                     plog("⚠️ Kinetic pipeline \(scene.rawValue) failed: \(message ?? "unknown")")
                     return
                 }
                 Self.pipelines[scene] = pipeline
-                ready()
+                for callback in callbacks { callback() }
             }
         }
     }
@@ -403,6 +554,20 @@ private final class ImmersiveKineticUncheckedBox<Value>: @unchecked Sendable {
 
     init(_ value: Value) {
         self.value = value
+    }
+}
+
+private final class ImmersiveKineticLifecycleObserverBag {
+    private let tokens: [NSObjectProtocol]
+
+    init(tokens: [NSObjectProtocol]) {
+        self.tokens = tokens
+    }
+
+    deinit {
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
     }
 }
 
@@ -553,16 +718,23 @@ private struct ImmersiveKineticMetalView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ImmersiveKineticMTKView {
         let view = ImmersiveKineticMTKView(frame: .zero, device: ImmersiveKineticRenderer.device)
+        context.coordinator.renderer.view = view
         configure(view, context: context)
         view.delegate = context.coordinator
-        context.coordinator.renderer.view = view
         view.layer?.isOpaque = true
         return view
     }
 
     func updateNSView(_ view: ImmersiveKineticMTKView, context: Context) {
         configure(view, context: context)
-        if !isAnimating { view.needsDisplay = true }
+        if !isAnimating { context.coordinator.renderer.requestStaticFrameIfActive() }
+    }
+
+    static func dismantleNSView(_ view: ImmersiveKineticMTKView, coordinator: ImmersiveKineticViewDelegate) {
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = nil
+        coordinator.renderer.tearDown()
     }
 
     private func configure(_ view: ImmersiveKineticMTKView, context: Context) {
@@ -598,9 +770,9 @@ private struct ImmersiveKineticMetalView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> ImmersiveKineticMTKView {
         let view = ImmersiveKineticMTKView(frame: .zero, device: ImmersiveKineticRenderer.device)
+        context.coordinator.renderer.view = view
         configure(view, context: context)
         view.delegate = context.coordinator
-        context.coordinator.renderer.view = view
         view.isOpaque = true
         view.isUserInteractionEnabled = false
         return view
@@ -608,7 +780,14 @@ private struct ImmersiveKineticMetalView: UIViewRepresentable {
 
     func updateUIView(_ view: ImmersiveKineticMTKView, context: Context) {
         configure(view, context: context)
-        if !isAnimating { view.setNeedsDisplay() }
+        if !isAnimating { context.coordinator.renderer.requestStaticFrameIfActive() }
+    }
+
+    static func dismantleUIView(_ view: ImmersiveKineticMTKView, coordinator: ImmersiveKineticViewDelegate) {
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = nil
+        coordinator.renderer.tearDown()
     }
 
     private func configure(_ view: ImmersiveKineticMTKView, context: Context) {
@@ -661,9 +840,8 @@ private enum ImmersiveKineticMetalViewSetup {
         if view.preferredFramesPerSecond != framesPerSecond {
             view.preferredFramesPerSecond = framesPerSecond
         }
-        // 停着时（减弱动态效果、省电、暂停）只在需要时画一帧，停在当下。
-        view.enableSetNeedsDisplay = !isAnimating
-        view.isPaused = !isAnimating
+        // 停着时（减弱动态效果、省电、暂停）或退到后台时只在需要且活跃时画一帧。
+        renderer.updateAnimationState(isAnimating: isAnimating, on: view)
         view.updateDrawableSize()
     }
 

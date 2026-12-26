@@ -247,7 +247,10 @@ extension TVCatalogLookups {
                 self.tokens[key]?.revision &+= 1
                 return
             }
-            guard revisions.isReadable, revisions.songs == request.generation else { return }
+            guard revisions.isReadable, revisions.songs == request.generation else {
+                self.tokens[key]?.revision &+= 1
+                return
+            }
             self.store(Entry(generation: request.generation, tag: tag, value: result), for: key)
         }
         return nil
@@ -285,6 +288,20 @@ extension TVCatalogLookups {
             tokens.removeValue(forKey: .albumSongIDs(evicted))
         }
     }
+
+    #if DEBUG
+    func lookupForTesting<T: Sendable>(
+        _ key: Key,
+        tag: Int,
+        fetch: @escaping @Sendable (LibraryCatalogReader) async throws -> T
+    ) -> T? {
+        value(key, tag: tag, makeFetch: { fetch })
+    }
+
+    func tokenRevisionForTesting(_ key: Key) -> UInt64 {
+        token(for: key).revision
+    }
+    #endif
 }
 
 private extension TVCatalogLookups.Key {

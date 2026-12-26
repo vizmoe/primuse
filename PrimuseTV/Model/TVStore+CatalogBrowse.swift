@@ -104,6 +104,11 @@ extension TVStore {
         isVisibleSong(id) && !library.nonMusicSongIDs.contains(id)
     }
 
+    /// 文件夹页列的歌:音乐,加上标成「其他」的文件夹里那些(它们只在这里列出来)。
+    func isVisibleFolderSong(_ id: String) -> Bool {
+        isVisibleSong(id) && (!library.nonMusicSongIDs.contains(id) || library.folderOnlySongIDs.contains(id))
+    }
+
     func visibleMusicSongsByID(_ ids: Set<String>) async -> [String: Song] {
         guard !ids.isEmpty else { return [:] }
         if let reader = readableCatalogReader,
@@ -645,7 +650,7 @@ extension TVStore {
         } onCancel: { worker.cancel() }
         guard !Task.isCancelled, revision == library.searchRevision else { return empty }
         searchCache = updatedCache
-        let spokenWordIDs = library.spokenWordSongIDs
+        let spokenWordIDs = library.spokenWordSongIDs.union(library.folderOnlySongIDs)
         var seen = Set<String>()
         var hits: [TVSearchHit] = []
         for (concept, output) in [(Optional<String>.none, primary)] + secondary.map({ (Optional($0.0), $0.1) }) {
@@ -710,6 +715,7 @@ extension TVStore {
         return result
     }
 
+    #if DEBUG
     func searchHits(_ query: String) -> (top: TVArtist?, songs: [TVSearchHit]) {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty, let catalog = caughtUpCatalog else { return (nil, []) }
@@ -767,6 +773,7 @@ extension TVStore {
         let supplement = composition.intelligentSupplementIDs.compactMap { candidatesByID[$0] }
         return (primary.top, primary.songs + supplement)
     }
+    #endif
 
     nonisolated private static func computeCatalogSearch(
         query: String,

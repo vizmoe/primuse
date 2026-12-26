@@ -6,7 +6,7 @@ public enum HomeFreeformPolicy {
 
     /// 每种数据源支持的展示形态。
     ///
-    /// 原生复合组件(`classicWidget`)自带专属视图,不切换卡片形态;其余数据源均可自由套用 8 种展示方案。
+    /// 原生复合组件(`classicWidget`)自带专属视图,不切换卡片形态;其余数据源均可自由套用 8 种展示方案,「常听艺人」另有人像卡片。
     public static func supportedStyles(for source: HomeFreeformBlockSource) -> [HomeFreeformDisplayStyle] {
         switch source {
         case .classicWidget:
@@ -35,8 +35,10 @@ public enum HomeFreeformPolicy {
                 return [.horizontalList, .verticalList, .compactCards, .coverCarousel, .coverGrid, .heroBanner, .collageCard, .colorBlocks]
             case .recentlyAddedAlbums, .allPlaylists, .audiobooks, .podcasts:
                 return [.coverCarousel, .coverGrid, .compactCards, .verticalList, .horizontalList, .heroBanner, .collageCard, .colorBlocks]
-            case .favorites, .listeningIntents, .radioStations, .topArtists:
+            case .favorites, .listeningIntents, .radioStations:
                 return [.colorBlocks, .compactCards, .coverCarousel, .coverGrid, .verticalList, .horizontalList, .heroBanner, .collageCard]
+            case .topArtists:
+                return [.colorBlocks, .artistCards, .compactCards, .coverCarousel, .coverGrid, .verticalList, .horizontalList, .heroBanner, .collageCard]
             }
         }
     }
@@ -60,7 +62,7 @@ public enum HomeFreeformPolicy {
     public static func rowsRange(for style: HomeFreeformDisplayStyle) -> ClosedRange<Int>? {
         switch style {
         case .horizontalList: 2...4
-        case .coverCarousel: 1...2
+        case .coverCarousel, .artistCards: 1...2
         default: nil
         }
     }
@@ -108,6 +110,8 @@ public enum HomeFreeformPolicy {
         case .compactCards: 2...16
         case .colorBlocks: 2...18
         case .coverCarousel: 3...24
+        // 首页的艺人一共只取到 20 位。
+        case .artistCards: 3...20
         case .coverGrid: 2...18
         }
     }
@@ -120,7 +124,7 @@ public enum HomeFreeformPolicy {
         case .horizontalList: 12
         case .compactCards: 6
         case .colorBlocks: 6
-        case .coverCarousel: 10
+        case .coverCarousel, .artistCards: 10
         case .coverGrid: 6
         }
     }
@@ -132,7 +136,7 @@ public enum HomeFreeformPolicy {
 
     public static func supportsCoverSize(_ style: HomeFreeformDisplayStyle) -> Bool {
         switch style {
-        case .coverCarousel, .heroBanner, .collageCard: true
+        case .coverCarousel, .artistCards, .heroBanner, .collageCard: true
         default: false
         }
     }
@@ -144,6 +148,13 @@ public enum HomeFreeformPolicy {
         case .playlist, .smartPlaylist, .curatedGroup, .dynamicFeed, .classicWidget:
             false
         }
+    }
+
+    /// 存下来的年代（「1990」）从哪一年开始。认不出、或者大得不像年份的给 nil：
+    /// 这个数会拿去算「往后九年」，存档里一个写坏的超大数字加九就溢出闪退，而且每次打开首页都会再来一次。
+    public static func decadeStart(_ value: String) -> Int? {
+        guard let year = Int(value), (0...9_990).contains(year) else { return nil }
+        return year
     }
 }
 
@@ -532,6 +543,22 @@ public extension HomeFreeformWorkspace {
     mutating func updateActiveScheme(_ mutation: (inout HomeFreeformScheme) -> Void) {
         guard case .freeform(let id) = activeMode else { return }
         updateScheme(id: id, mutation)
+    }
+
+    /// 界面上改一套方案里的东西都走这里:拿此刻存着的 `rawValue` 重读,按编号找到动手改的那一套再改,返回要存回去的内容。
+    /// 那一套已经没有了,或者改完没有变化,返回 nil,不用存。
+    ///
+    /// 编辑页、区块面板开着的时候,别的设备可能经 iCloud 换掉或删掉正在用的方案:「现在用着的那一套」不一定还是动手改的
+    /// 那一套,把画面上的整份写回去还会盖掉刚传来的改动。
+    static func editing(
+        _ rawValue: String,
+        schemeID: String,
+        _ mutation: (inout HomeFreeformScheme) -> Void
+    ) -> String? {
+        let stored = decode(rawValue)
+        var edited = stored
+        edited.updateScheme(id: schemeID, mutation)
+        return edited == stored ? nil : edited.encoded()
     }
 }
 

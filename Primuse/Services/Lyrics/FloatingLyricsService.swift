@@ -85,17 +85,8 @@ extension FloatingLyricsService {
         self.init(cachedLyricsLoader: { await MetadataAssetStore.shared.cachedLyrics(forSongID: $0) }, loader: loader)
     }
 
-    private static func loadLyrics(_ song: Song) async -> [LyricLine] {
-        if song.sourceID == AppleMusicLibraryService.systemSourceID {
-            let raw: [LyricLine]
-            if let cached = await MetadataAssetStore.shared.cachedLyrics(forSongID: song.id) {
-                raw = cached
-            } else {
-                raw = await AppServices.shared.appleMusicLibrary.fetchLyrics(for: song) ?? []
-            }
-            return LyricsTrackSelectionStore.shared.presentingDisplayLines(raw, forSongID: song.id)
-        }
-        return await LyricsLoader.loadForDisplay(for: song, sourceManager: AppServices.shared.sourceManager)
+    static func loadLyrics(_ song: Song) async -> [LyricLine] {
+        await LyricsLoader.loadForDisplay(for: song, sourceManager: AppServices.shared.sourceManager)
     }
 
     func setConsumer(_ id: UUID, active: Bool, player: AudioPlayerService) {
@@ -109,7 +100,8 @@ extension FloatingLyricsService {
         updateDemand()
     }
 
-    private var hasDemand: Bool { !consumers.isEmpty || pictureInPictureDemand }
+    /// 有没有谁跟着唱：看得见的迷你播放条，或者开着的画中画。
+    var hasDemand: Bool { !consumers.isEmpty || pictureInPictureDemand }
     var hasTimedLyrics: Bool { !miniPlayerLineIndices.isEmpty }
 
     private func updateDemand() {

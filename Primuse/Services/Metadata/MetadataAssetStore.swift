@@ -28,7 +28,7 @@ nonisolated struct CacheCleanupPacer {
                 try await Task.sleep(for: max(.milliseconds(5), batchStarted.duration(to: .now) * 3))
             }
             while await isPaused() {
-                try await Task.sleep(for: .seconds(1))
+                guard await AppBackgroundFlag.state.waitUntilCleared(after: .seconds(1)) else { throw CancellationError() }
             }
             batchStarted = .now
             processed = 0
@@ -65,8 +65,8 @@ actor MetadataAssetStore {
     var lyricsMutationReservations: [String: UUID] = [:]
     private let lyricsPreferencesDirectory: URL
     private var lyricsPreferenceNames: Set<String>?
-    private var loadedLyricsPreferences: [String: LyricsVersionPreferences] = [:]
-    private var artworkSelections: [String: String] = [:]
+    var loadedLyricsPreferences = BoundedMetadataCache<String, LyricsVersionPreferences>(limit: MetadataAssetStore.maxLoadedLyricsPreferences)
+    var artworkSelections = BoundedMetadataCache<String, String>(limit: MetadataAssetStore.maxArtworkSelectionEntries)
     nonisolated private let artworkRefreshClock = ArtworkRefreshClock()
     nonisolated private let contentMutationLock = NSLock()
     nonisolated private let artworkDisplayRevisions = ArtworkDisplayRevisions()
@@ -340,14 +340,9 @@ actor MetadataAssetStore {
         return "legacy:\(size):\(modified.timeIntervalSinceReferenceDate.bitPattern)"
     }
 
-    /// 封面库自己起的文件名(歌曲 ID 的哈希 + `.jpg`), 不是音乐源里的路径、网址或
-    /// 服务端的封面 ID。
+    /// 封面库自己起的文件名, 不是音乐源里的路径、网址或服务端的封面 ID。
     nonisolated static func isLocalCoverFileName(_ reference: String) -> Bool {
-        if StoredArtworkOrigin.resolve(reference) != nil { return true }
-        guard reference.hasSuffix(".jpg") else { return false }
-        let stem = reference.utf8.dropLast(4)
-        return stem.count == 32
-            && stem.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        StoredArtworkOrigin.isLocalFileName(reference)
     }
 
     /// 这个封面文件本机现在读得到: 文件在, 是 redirect 指针的话它指向的内容也在。
@@ -593,19 +588,6 @@ actor MetadataAssetStore {
             NotificationCenter.default.post(name: .primuseArtworkDidInvalidate, object: nil,
                                             userInfo: ["sourceID": sourceID])
         }
-    }
-
-    func beginArtworkLoad(songID: String?, sourceID: String?, reference: String) -> ArtworkLoadTicket {
-        let epoch = artworkFreshnessToken(sourceID: sourceID)
-        let identity = "\(sourceID ?? "")|\(reference)|\(epoch)"
-        if let songID { artworkSelections[songID] = identity }
-        return ArtworkLoadTicket(songID: songID, sourceID: sourceID, reference: reference,
-                                 identity: identity, epoch: epoch)
-    }
-
-    func isCurrentArtworkLoad(_ ticket: ArtworkLoadTicket) -> Bool {
-        ticket.epoch == artworkFreshnessToken(sourceID: ticket.sourceID)
-            && ticket.songID.map { artworkSelections[$0] == ticket.identity } != false
     }
 
     /// Source requests may populate their own namespace, but must not publish a
@@ -2100,6 +2082,8 @@ actor MetadataAssetStore {
 
     func clearAll() {
         userChoiceCache.removeAll()
+        artworkSelections.removeAll()
+        loadedLyricsPreferences.removeAll()
         // 注意: artwork/ 下还有 album / artist 子目录, 父目录 contentsOf 会
         // 把它们当文件 entry 一并 removeItem (递归删整棵), 子调用 clear()
         // 时再补建即可。content/ 是 root-level 兄弟目录, 必须显式清。
@@ -2638,7 +2622,7 @@ actor MetadataAssetStore {
 }
 
 enum LibraryArtworkImageProcessor {
-    private static let maximumInputBytes = 32 * 1024 * 1024
+    nonisolated static let maximumInputBytes = 32 * 1024 * 1024
     private static let targetLongSides = [1200, 1024, 896, 768, 640]
     private static let qualities: [Double] = [0.86, 0.78, 0.70, 0.62, 0.54, 0.46]
 

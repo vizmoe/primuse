@@ -224,7 +224,7 @@ extension SpotlightIndexService {
                     resolved.reserveCapacity(fetchSongIDs.count + fetchAlbumIDs.count + fetchArtistIDs.count)
                     var identities: [String: String?] = [:]
                     if !fetchSongIDs.isEmpty {
-                        for song in try catalog.songs(ids: fetchSongIDs, scope: .visible) {
+                        for song in try catalog.songs(ids: fetchSongIDs, scope: .gathered) {
                             let entry = songEntry(
                                 song,
                                 content: content,

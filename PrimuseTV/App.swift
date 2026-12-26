@@ -68,6 +68,7 @@ final class PrimuseTVAppDelegate: NSObject, UIApplicationDelegate {
         // 冷启动停在启动画面时区分「后台拉起(推送等)」与「前台启动后被冻结」。
         let launchKeys = (launchOptions?.keys.map(\.rawValue) ?? []).sorted()
         plog("🎬 TV launch state=\(application.applicationState.rawValue) options=\(launchKeys)")
+        BackgroundGPURenderGate.shared.startObserving()
         // CKSyncEngine 靠 CloudKit 的静默推送才知道该去拉取。不注册就只剩启动时
         // 那一次和设置页的手动同步 —— 与 iOS / macOS 端注册的理由完全相同。
         application.registerForRemoteNotifications()
@@ -182,6 +183,7 @@ final class PrimuseTVAppDelegate: NSObject, UIApplicationDelegate {
         store.releaseSearchCache()
         store.clearArtworkPalettes()
         store.releaseRebuildableCachesForMemoryPressure(keepingActivePlayback: store.isPlaying || store.isLoading)
+        TVArtworkRefresh.shared.clear()
         TVDecodedArtworkCache.shared.clear()
         // 上限不变(前台仍是前台那一档),只清空。
         applyDecodedImageBudget(inBackground: isDecodedImageBudgetLowered, purge: true)
@@ -210,6 +212,7 @@ final class PrimuseTVAppDelegate: NSObject, UIApplicationDelegate {
             DecodedImageCacheBudget.limit(for: cache, inBackground: inBackground, carPlayActive: false, isTV: true)
         }
         PlayerBackdropMemoryCache.shared.applyBudget(limit(.playerBackdrop), purge: purge)
+        if purge { ImmersiveWatercolorCaches.purgeAll() }
         AnimatedArtworkFrameCache.applyBudget(limit(.animatedArtwork), purge: purge)
         ScrapeReviewImageCache.applyBudgetToAll(limit(.scrapeReview), purge: purge)
     }
@@ -245,6 +248,7 @@ final class PrimuseTVAppDelegate: NSObject, UIApplicationDelegate {
             MemoryResidencyLog.noteNow("entered background", library: self.store.library)
             self.applyDecodedImageBudget(inBackground: true, purge: true)
             TVDecodedArtworkCache.shared.clear()
+            TVArtworkRefresh.shared.clear()
             URLCache.shared.removeAllCachedResponses()
             self.store.releaseRebuildableCachesForMemoryPressure(
                 keepingActivePlayback: self.store.backgroundMemoryTrimActivity.isPlaybackActive
@@ -398,8 +402,11 @@ struct PrimuseTVApp: App {
                     CloudKVSSync.shared.register(key: PlayerAppearancePreferences.showsLyricsInterludeAlwaysKey) { }
                     // 播放页写不写专辑名也跟着 iPhone / Mac 的「歌名下显示专辑名」走。
                     CloudKVSSync.shared.register(key: PlayerAppearancePreferences.showsAlbumInSubtitleKey) { }
-                    // 歌词的逐字波浪也跟着 iPhone / Mac 的设置走(那两端由 InterfaceLayoutSync 登记同一个键)。
+                    // 歌词的逐字波浪、波浪起伏和行距也跟着 iPhone / Mac 的设置走(那两端由 InterfaceLayoutSync 登记同一组键),
+                    // 在电视的「设置 › 歌词」里改了也推回去。
                     CloudKVSSync.shared.register(key: LyricSyllableWavePolicy.preferenceKey) { }
+                    CloudKVSSync.shared.register(key: LyricSyllableWaveFeel.preferenceKey) { }
+                    CloudKVSSync.shared.register(key: LyricLineSpacing.preferenceKey) { }
                     // 歌词字体也跟着 iPhone / Mac 选的走;在电视上换了也推回去,几台设备同一份。
                     CloudKVSSync.shared.register(key: PlayerAppearancePreferences.lyricsFontKey) { }
                     CloudKVSSync.shared.register(key: LyricsFontLanguage.preferencesKey) { }

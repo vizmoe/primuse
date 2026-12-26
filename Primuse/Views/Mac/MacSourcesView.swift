@@ -30,6 +30,8 @@ struct MacSourcesView: View {
     @State private var cloudDirectoryNameRefreshID = UUID()
     @State private var detailSource: MusicSource?
     @State private var nowPlayingSource: MusicSource?
+    /// 整源下载。文件页、概览页那张弹出页也用这一份。
+    @State private var downloads = SourceOfflineDownloadFlow()
 
     private static let relativeFormatter: RelativeDateTimeFormatter = {
         let f = RelativeDateTimeFormatter()
@@ -42,6 +44,8 @@ struct MacSourcesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             actionBar
+                .sourceOfflineDownloadPrompts(downloads)
+                .onDisappear { downloads.ownerDidLeave() }
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -100,6 +104,7 @@ struct MacSourcesView: View {
                         }
                     }
             }
+            .sourceOfflineDownloadPrompts(downloads)
             .frame(minWidth: 720, idealWidth: 820, minHeight: 560, idealHeight: 680)
         }
         .sheet(item: $nowPlayingSource) { source in
@@ -457,11 +462,13 @@ struct MacSourcesView: View {
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
 
+            MacSourceDownloadProgress(sourceID: source.id, flow: downloads)
+
             if !source.type.isServerLibrary {
                 macLocalRemovalsButton(source)
                 hiddenPlaylistsButton(source)
                 if AppServices.shared.serverCatalogAutoRefresh.supportsAutomaticRefresh(source) {
-                    fileAutoRefreshControl(for: source)
+                    MacSourceAutoRefreshControl(source: source)
                 }
             }
 
@@ -540,49 +547,16 @@ struct MacSourcesView: View {
                         || scanService.scanningSourceIDs.contains(source.id)
                 )
             }
+            let download = downloads.entry(for: source, library: library, sourceManager: sourceManager)
+            SourceOfflineDownloadMenuButton(entry: download) {
+                downloads.tap(download, source: source, services: SourceOfflineDownloadFlow.Services(
+                    library: library, sourceManager: sourceManager, sourcesStore: sourceStore
+                ))
+            }
+            if source.type != .appleMusic { TagRereadMenuButton(target: .source(source)) }
             Divider()
-            Button(role: .destructive) { sourceToDelete = source } label: {
-                Label("delete", systemImage: "trash")
-            }
+            Button(role: .destructive) { sourceToDelete = source } label: { Label("delete", systemImage: "trash") }
         }
-    }
-
-    private func fileAutoRefreshControl(for source: MusicSource) -> some View {
-        let refresh = AppServices.shared.serverCatalogAutoRefresh
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .center, spacing: 12) {
-                Text("server_auto_refresh")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(PMColor.text)
-                Spacer(minLength: 10)
-                Toggle("server_auto_refresh", isOn: refresh.enabledBinding(for: source.id))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .accessibilityLabel(Text("server_auto_refresh"))
-                    .accessibilityHint(Text("source_auto_refresh_description"))
-            }
-            if refresh.isEnabled(for: source.id) {
-                Rectangle().fill(PMColor.divider).frame(height: 0.5)
-                HStack(spacing: 12) {
-                    Text("source_auto_refresh_interval")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(PMColor.text)
-                    Spacer(minLength: 10)
-                    Picker("source_auto_refresh_interval", selection: refresh.intervalBinding(for: source.id)) {
-                        ForEach(SourceAutomaticRefreshInterval.allCases, id: \.self) { interval in
-                            if interval.isOnAppOpen {
-                                Text("source_auto_refresh_on_app_open").tag(interval)
-                            } else {
-                                Text(Duration.seconds(interval.timeInterval), format: .units(allowed: [.hours], width: .wide)).tag(interval)
-                            }
-                        }
-                    }
-                    .pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
-                }
-            }
-        }
-        .padding(10)
-        .background(PMColor.bgDeep.opacity(0.5), in: .rect(cornerRadius: 9))
     }
 
     // MARK: - Card body
@@ -622,13 +596,7 @@ struct MacSourcesView: View {
         } else if let reconciliationMessage = scanning?.reconciliationMessage,
                   !reconciliationMessage.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Label {
-                    Text(reconciliationMessage)
-                        .font(.system(size: 10.5))
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "checkmark.shield.fill")
-                }
+                MacSourceNote(text: reconciliationMessage, symbol: "checkmark.shield.fill")
                 if scanning?.pickedFilesRemovalCount != nil {
                     PickedFilesRemovalActions(sourceID: source.id)
                         .controlSize(.small)
@@ -648,6 +616,9 @@ struct MacSourcesView: View {
             appleMusicSyncStatus(songCount: source.songCount)
                 .pmAppearFade(.contentAppear)
         } else {
+            if let pause = scanning?.pauseMessage {
+                MacSourceNote(text: pause, detail: scanning?.pauseAdvice, symbol: "pause.circle").foregroundStyle(PMColor.textMuted)
+            }
             SourceMetadataStatusCard(sourceID: source.id, openDetails: {
                 inspectingMetadataSource = source
             }) {
@@ -726,31 +697,26 @@ struct MacSourcesView: View {
 
     private func scanBox(_ scan: ScanService.ScanState) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !scan.currentFile.isEmpty {
-                Text(scan.currentFile)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(PMColor.textFaint)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            Group {
+                if scan.totalCount > 0 { ProgressView(value: min(scan.progress, 1.0)) } else { ProgressView() }
             }
-            if scan.totalCount > 0 {
-                ProgressView(value: min(scan.progress, 1.0)).tint(theme.uiAccentColor)
-            }
+            .progressViewStyle(.linear).controlSize(.small).tint(theme.uiAccentColor)
             HStack(spacing: 6) {
-                if scan.totalCount == 0 {
-                    ProgressView().controlSize(.mini)
+                Text(scan.currentFile.isEmpty ? String(localized: "scanning") : scan.currentFile)
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 6)
+                Group {
+                    if scan.totalCount > 0 {
+                        Text(verbatim: "\(scan.scannedCount)/\(scan.totalCount)")
+                    } else if scan.addedCount > 0 || scan.scannedCount == 0 {
+                        Text(String(format: String(localized: "new_songs_added"), scan.addedCount))
+                    } else {
+                        Text(verbatim: scan.scannedCount.formatted())
+                    }
                 }
-                Text("scanning")
-                Spacer()
-                if scan.totalCount > 0 {
-                    Text(verbatim: "\(scan.scannedCount)/\(scan.totalCount)").monospacedDigit()
-                } else {
-                    Text(String(format: String(localized: "new_songs_added"), scan.addedCount))
-                        .monospacedDigit()
-                }
+                .monospacedDigit()
             }
-            .font(.system(size: 10.5))
-            .foregroundStyle(PMColor.textMuted)
+            .font(.system(size: 10.5)).foregroundStyle(PMColor.textMuted)
         }
         .padding(10)
         .background(PMColor.bgDeep.opacity(0.5), in: .rect(cornerRadius: 9))
@@ -817,6 +783,7 @@ struct MacSourcesView: View {
                 pill("settings_title", systemImage: "slider.horizontal.3") { editingSource = source }
             }
 
+            MacSourceDownloadPill(source: source, flow: downloads)
             // 移除音乐源 —— 之前只藏在右键菜单里, 用户找不到; 这里给个显式入口。
             pill("delete", systemImage: "trash", tint: PMColor.bad) { sourceToDelete = source }
         } toggle: {
@@ -838,6 +805,7 @@ struct MacSourcesView: View {
                 runScan(source)
             }
             .disabled(!source.isEnabled || sourceManager.isSourceManuallyOffline(source))
+            if scanning?.pauseAdvice != nil { pill("source_diagnostics_short", systemImage: "stethoscope") { diagnosingSource = source } }
         }
     }
 

@@ -1197,12 +1197,12 @@ struct SearchView: View {
         let isCurrent = chapter.map { $0.id == player.currentSong?.id }
             ?? hit.songs.contains { $0.id == player.currentSong?.id }
         let tint = SearchSpaceTint.spokenWord(colorScheme)
-        let title = chapter?.title ?? book.title
+        let bookTitle = SpokenWordBookSupport.title(of: book)
+        let title = chapter.map { SpokenWordBookSupport.chapterTitle(of: $0, in: book, library: library, player: player) } ?? bookTitle
         var subtitleParts: [String] = []
         if let chapter {
             // 一章一行: 标题写这一章, 下面写它在哪本书里、这一章还剩多久。
-            if book.title != title { subtitleParts.append(book.title) }
-            if let author = book.author { subtitleParts.append(author) }
+            subtitleParts = [bookTitle == title ? nil : bookTitle, SpokenWordBookSupport.names(of: book).author].compactMap { $0 }
             if chapter.isInProgress, let position = chapter.position, chapter.duration > position {
                 subtitleParts.append(String(
                     format: String(localized: "spoken_word_remaining_format"),
@@ -1318,7 +1318,7 @@ struct SearchView: View {
             #if os(macOS)
             macBody
             #else
-            NavigationStack(path: $path) { iosBody }
+            NavigationStack(path: $path) { iosBody }.searchStack()
             #endif
         }
         .mediaZoomNamespace(searchZoomNamespace)
@@ -1566,7 +1566,7 @@ struct SearchView: View {
         .minimalPageHeader(isPresented: { selection.isActive }) {
             SongSelectionMinimalHeader(selection: selection, orderedIDs: { selectableSongIDs })
         }
-        .minimalNavigationRoot()
+        .minimalNavigationRoot().navigationStackDebugRoot("search")
         .toolbar {
             if !usesMinimalNavigation, let contextualScope {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -5065,7 +5065,7 @@ struct SearchView: View {
                             try LibraryFolderIndexBuilder.build(
                                 sources: resolved,
                                 catalog: LibraryFolderCatalogInput(
-                                    catalog: catalog, kinds: [.music], ordersSpokenWordLikeShelf: false
+                                    catalog: catalog, kinds: LibraryCatalogContentKind.folderKinds, ordersSpokenWordLikeShelf: false
                                 ),
                                 isCancelled: isCancelled
                             )

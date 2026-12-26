@@ -534,12 +534,14 @@ private struct NowPlayingCarouselSimilarCard: View {
     @State private var localResults: [MusicDiscoveryResult]?
     @State private var lastFmSongs: [Song] = [] // crash-pattern: allow library-array-property bounded matched Last.fm similar tracks for current song
     @State private var isLoadingLastFm = false
-    @State private var isBuildingRadio = false
+    /// 电台要等服务器和 Last.fm,头一次可能几十秒:按钮上转圈,再点一下就不等了。
+    private let radio = SongRadioStarter.shared
 
     private static let visibleCount = 8
 
     var body: some View {
         let mixed = mixedResults
+        let isBuildingRadio = radio.isBuilding(from: seed)
         NowPlayingCarouselCardContainer(
             card: .similarSongs,
             appearance: appearance,
@@ -578,10 +580,11 @@ private struct NowPlayingCarouselSimilarCard: View {
                                 startQueue(queue(startingWith: seed))
                             }
                             NowPlayingCarouselCapsuleButton(
-                                title: "start_song_radio",
+                                title: isBuildingRadio ? "cancel" : "start_song_radio",
                                 symbol: "dot.radiowaves.left.and.right",
                                 isProminent: false,
                                 isBusy: isBuildingRadio,
+                                cancelsWhileBusy: true,
                                 appearance: appearance
                             ) {
                                 startRadio()
@@ -664,20 +667,20 @@ private struct NowPlayingCarouselSimilarCard: View {
             localResults = []
             return
         }
-        if let cached = state.similarResults[seed.id] {
+        if let cached = state.similarCache.localResults(for: seed.id) {
             localResults = cached
             return
         }
         guard isSettled, await NowPlayingCarouselExploreFace.canStartLookup() else { return }
         guard let computed = await MusicDiscoveryEngine.similarSongsAnswer(to: seed, in: library, limit: 30, fallback: .unanswered),
               !Task.isCancelled else { return }
-        state.similarResults[seed.id] = computed
+        state.similarCache.storeLocalResults(computed, for: seed.id)
         localResults = computed
     }
 
     private func loadLastFm() async {
         guard let seed else { return }
-        if let cached = state.lastFmSimilar[seed.id] {
+        if let cached = state.similarCache.lastFmSongs(for: seed.id) {
             lastFmSongs = cached
             return
         }
@@ -696,7 +699,7 @@ private struct NowPlayingCarouselSimilarCard: View {
         )
         guard !Task.isCancelled else { return }
         let songs = (candidates ?? []).compactMap(\.librarySong)
-        state.lastFmSimilar[seed.id] = songs
+        state.similarCache.storeLastFmSongs(songs, for: seed.id)
         lastFmSongs = songs
     }
 
@@ -721,14 +724,8 @@ private struct NowPlayingCarouselSimilarCard: View {
     }
 
     private func startRadio() {
-        guard let seed, !isBuildingRadio else { return }
-        isBuildingRadio = true
-        Task { @MainActor in
-            await Task.yield()
-            let radio = await SongRadioBuilder.queueForPlayback(from: seed, in: library)
-            isBuildingRadio = false
-            await radio?.play(on: player)
-        }
+        guard let seed else { return }
+        radio.toggle(from: seed, in: library, on: player, fromPlayerPage: true)
     }
 }
 #endif
