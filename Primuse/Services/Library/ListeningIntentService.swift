@@ -581,6 +581,12 @@ extension ListeningIntentService {
         #endif
     }
 
+    /// 自定义标签批量变更完成后立即重算听歌意图可用性与曲数，绕过整库长周期节流。
+    func refreshNow(library: MusicLibrary) {
+        forcesNextRefresh = true
+        refresh(library: library)
+    }
+
     /// 「重新整理」:不等节奏,马上再问一次。
     func recurate() {
         if profile == nil, let library {

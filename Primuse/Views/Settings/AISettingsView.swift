@@ -1708,23 +1708,8 @@ struct AISettingsView: View {
         )
     }
 
-    private var onDemandFeatureSection: some View {
-        Section {
-            routeRow(.tagCleanup, title: AIFeature.tagCleanup.localizedTitle)
-                .settingsAnchor("intelligence.routes")
-            routeRow(.songDiscovery, title: AIFeature.songDiscovery.localizedTitle)
-            routeRow(.libraryInsight, title: AIFeature.libraryInsight.localizedTitle)
-            routeRow(.spokenChapters, title: AIFeature.spokenChapters.localizedTitle)
-            routeRow(.listeningMood, title: AIFeature.listeningMood.localizedTitle)
-        } header: {
-            SettingsInfoHeader("ai_features_on_demand_section") {
-                Text("ai_features_on_demand_footer")
-            }
-        }
-    }
-
     /// 一个功能交给谁。开关下面的那种标题是「由谁处理」,按需功能直接用功能名。
-    private func routeRow(_ feature: AIFeature, title: String? = nil) -> some View {
+    func routeRow(_ feature: AIFeature, title: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             LabeledContent {
                 Menu {

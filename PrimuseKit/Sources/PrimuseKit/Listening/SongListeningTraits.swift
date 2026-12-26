@@ -190,11 +190,12 @@ private final class LightingWalkState {
         position += 1
         guard song.isPlayable else { return }
         let mask = tally.memo.mask(for: song.genre)
+        let mood = tally.moodMemo.classification(for: song.mood)
         let artistKey = builder.artistMemo.key(for: song)
         let plays = history.recentPlays > 0 ? history.recentPlayCounts[song.id] ?? 0 : 0
         let countedArtistKey = tally.needsArtistKey ? artistKey : nil
-        tally.add(song, mask: mask, artistKey: countedArtistKey, plays: plays)
-        builder.add(song, rowid: rowid, position: position, mask: mask, artistKey: artistKey, plays: plays)
+        tally.add(song, mask: mask, mood: mood, artistKey: countedArtistKey, plays: plays)
+        builder.add(song, rowid: rowid, position: position, mask: mask | mood.genreMask, artistKey: artistKey, plays: plays)
     }
 
     func finish(libraryGeneration: UInt64, in catalog: LibraryCatalog) throws -> ListeningLightingResult {

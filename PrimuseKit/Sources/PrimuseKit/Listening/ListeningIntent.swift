@@ -13,6 +13,7 @@ public protocol ListeningSongTraits {
     var artistName: String? { get }
     var albumArtistName: String? { get }
     var genre: String? { get }
+    var mood: String? { get }
     var year: Int? { get }
     var duration: TimeInterval { get }
     var dateAdded: Date { get }
@@ -29,6 +30,7 @@ public protocol ListeningSongTraits {
 }
 
 public extension ListeningSongTraits {
+    var mood: String? { nil }
     var sourceID: String { "" }
     var filePath: String { "" }
     var listeningQuality: ListeningAudioQuality { .lossy }
@@ -306,6 +308,8 @@ public struct ListeningIntentRule: Codable, Hashable, Sendable {
     public var songIDs: [String]?
     /// At least this quality.
     public var minimumQuality: ListeningAudioQuality?
+    /// Built-in mood/state intent semantics when `song.mood` carries custom tags.
+    public var moodKind: ListeningMoodKind?
 
     public init(
         genreFamilies: Set<ListeningGenreFamily> = [],
@@ -318,7 +322,8 @@ public struct ListeningIntentRule: Codable, Hashable, Sendable {
         artistKeys: [String]? = nil,
         albumIDs: [String]? = nil,
         songIDs: [String]? = nil,
-        minimumQuality: ListeningAudioQuality? = nil
+        minimumQuality: ListeningAudioQuality? = nil,
+        moodKind: ListeningMoodKind? = nil
     ) {
         self.genreFamilies = genreFamilies
         self.excludedGenreFamilies = excludedGenreFamilies
@@ -331,6 +336,7 @@ public struct ListeningIntentRule: Codable, Hashable, Sendable {
         self.albumIDs = albumIDs
         self.songIDs = songIDs
         self.minimumQuality = minimumQuality
+        self.moodKind = moodKind
     }
 
     /// Needs a play history to mean anything.
@@ -563,25 +569,29 @@ public enum BuiltInListeningIntent: String, CaseIterable, Codable, Hashable, Sen
             return ListeningIntentRule(
                 genreFamilies: ListeningGenreFamily.gentle,
                 excludedGenreFamilies: ListeningGenreFamily.energetic,
-                duration: 120...900
+                duration: 120...900,
+                moodKind: .calm
             )
         case .focus:
             return ListeningIntentRule(
                 genreFamilies: [.classical, .easyListening, .soundtrack, .jazz],
                 excludedGenreFamilies: [.hipHop],
-                duration: 150...1_200
+                duration: 150...1_200,
+                moodKind: .focus
             )
         case .workout:
             return ListeningIntentRule(
                 genreFamilies: ListeningGenreFamily.energetic.union([.pop]),
                 excludedGenreFamilies: [.classical, .easyListening],
-                duration: 120...360
+                duration: 120...360,
+                moodKind: .workout
             )
         case .bedtime:
             return ListeningIntentRule(
                 genreFamilies: [.classical, .easyListening, .jazz, .folk],
                 excludedGenreFamilies: ListeningGenreFamily.energetic,
-                duration: 120...900
+                duration: 120...900,
+                moodKind: .bedtime
             )
         case .anything:
             return ListeningIntentRule()
@@ -775,6 +785,7 @@ public enum ListeningIntentEngine {
         return compiled.matches(
             song,
             mask: ListeningGenreFamily.mask(of: families),
+            mood: ListeningMoodClassifier.classification(for: song.mood),
             artistKey: compiled.needsArtistKey ? artistMemo.key(for: song) : nil,
             history: history
         )
@@ -785,6 +796,7 @@ public enum ListeningIntentEngine {
     struct CompiledRule {
         let include: UInt16
         let exclude: UInt16
+        let moodKind: ListeningMoodKind?
         let years: ClosedRange<Int>?
         let duration: ClosedRange<Double>?
         let addedAfter: Date?
@@ -801,6 +813,7 @@ public enum ListeningIntentEngine {
         init(_ rule: ListeningIntentRule, now: Date) {
             include = ListeningGenreFamily.mask(of: rule.genreFamilies)
             exclude = ListeningGenreFamily.mask(of: rule.excludedGenreFamilies)
+            moodKind = rule.moodKind
             years = rule.years
             duration = rule.duration
             addedAfter = rule.addedWithinDays.map { now.addingTimeInterval(-Double($0) * 86_400) }
@@ -815,11 +828,17 @@ public enum ListeningIntentEngine {
         func matches<Song: ListeningSongTraits>(
             _ song: Song,
             mask: UInt16,
+            mood: ListeningMoodClassification = .empty,
             artistKey: String?,
             history: ListeningHistoryIndex
         ) -> Bool {
-            if include != 0, mask & include == 0 { return false }
-            if exclude != 0, mask & exclude != 0 { return false }
+            let effectiveMask = mask | mood.genreMask
+            if let moodKind, let moodDecision = mood.evaluate(moodKind, effectiveGenreMask: effectiveMask) {
+                if !moodDecision { return false }
+            } else {
+                if include != 0, effectiveMask & include == 0 { return false }
+                if exclude != 0, effectiveMask & exclude != 0 { return false }
+            }
             if let songIDs, !songIDs.contains(song.id) { return false }
             if let albumIDs {
                 guard let albumID = song.albumID, albumIDs.contains(albumID) else { return false }
@@ -882,6 +901,7 @@ public enum ListeningIntentEngine {
         var playTallies: [Int]
         var covers: [[CoverSample]]
         var memo = ListeningGenreClassifier.Memo()
+        var moodMemo = ListeningMoodClassifier.Memo()
         var artistMemo = ListeningArtistKeyMemo()
         var playable = 0
 
@@ -901,16 +921,23 @@ public enum ListeningIntentEngine {
 
         mutating func add<Song: ListeningSongTraits>(_ song: Song) {
             let mask = memo.mask(for: song.genre)
+            let mood = moodMemo.classification(for: song.mood)
             let artistKey = needsArtistKey ? artistMemo.key(for: song) : nil
             let plays = countsPlays ? history.recentPlayCounts[song.id] ?? 0 : 0
-            add(song, mask: mask, artistKey: artistKey, plays: plays)
+            add(song, mask: mask, mood: mood, artistKey: artistKey, plays: plays)
         }
 
-        mutating func add<Song: ListeningSongTraits>(_ song: Song, mask: UInt16, artistKey: String?, plays: Int) {
+        mutating func add<Song: ListeningSongTraits>(
+            _ song: Song,
+            mask: UInt16,
+            mood: ListeningMoodClassification = .empty,
+            artistKey: String?,
+            plays: Int
+        ) {
             if song.isPlayable { playable += 1 }
             var cover: CoverSample??
             for slot in ruled.indices
-            where ruled[slot].rule.matches(song, mask: mask, artistKey: artistKey, history: history) {
+            where ruled[slot].rule.matches(song, mask: mask, mood: mood, artistKey: artistKey, history: history) {
                 tallies[slot] += 1
                 playTallies[slot] += plays
                 if cover == nil { cover = CoverSample(song, day: coverDay) }
@@ -1010,6 +1037,7 @@ public enum ListeningIntentEngine {
         private let albumRank: [String: Int]?
         private var generator: ListeningSeededGenerator
         private var memo = ListeningGenreClassifier.Memo()
+        private var moodMemo = ListeningMoodClassifier.Memo()
         private var artistMemo = ListeningArtistKeyMemo()
         // Reservoir sampling keeps memory at `limit` whatever the library size.
         private var sample: [(id: String, key: Double)] = []
@@ -1036,16 +1064,17 @@ public enum ListeningIntentEngine {
 
         mutating func add<Song: ListeningSongTraits>(_ song: Song) {
             position += 1
+            let mood = moodMemo.classification(for: song.mood)
             if let albumRank {
                 // Whole albums in the rule's order, each by disc and track.
                 guard let albumID = song.albumID, let rank = albumRank[albumID] else { return }
                 let artistKey = rule.needsArtistKey ? artistMemo.key(for: song) : nil
-                guard rule.matches(song, mask: memo.mask(for: song.genre), artistKey: artistKey, history: history) else { return }
+                guard rule.matches(song, mask: memo.mask(for: song.genre), mood: mood, artistKey: artistKey, history: history) else { return }
                 picked.append((song.id, rank, song.discNumber ?? 1, song.trackNumber ?? Int.max, position))
                 return
             }
             let artistKey = rule.needsArtistKey ? artistMemo.key(for: song) : nil
-            guard rule.matches(song, mask: memo.mask(for: song.genre), artistKey: artistKey, history: history) else { return }
+            guard rule.matches(song, mask: memo.mask(for: song.genre), mood: mood, artistKey: artistKey, history: history) else { return }
             var key = Double(generator.next() >> 11) / Double(1 << 53)
             if intent.habit == .longUnplayed {
                 // Never played first, then the longest ago; randomness only
@@ -1076,52 +1105,4 @@ public enum ListeningIntentEngine {
             return ids
         }
     }
-}
-
-/// Small deterministic generator (SplitMix64) for "stable within a day"
-/// choices. Not for anything security related.
-public struct ListeningSeededGenerator: RandomNumberGenerator, Sendable {
-    private var state: UInt64
-
-    public init(seed: UInt64) {
-        state = seed
-    }
-
-    public mutating func next() -> UInt64 {
-        state &+= 0x9E37_79B9_7F4A_7C15
-        var z = state
-        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
-        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
-        return z ^ (z >> 31)
-    }
-
-    /// A stable 64-bit seed from text (FNV-1a), e.g. an album ID plus a day.
-    public static func seed(_ text: String) -> UInt64 {
-        var hash: UInt64 = 0xCBF2_9CE4_8422_2325
-        for byte in text.utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 0x0000_0100_0000_01B3
-        }
-        return hash
-    }
-
-    /// A value in 0..<1 that depends only on `text`.
-    public static func unitNoise(_ text: String) -> Double {
-        var generator = ListeningSeededGenerator(seed: seed(text))
-        return Double(generator.next() >> 11) / Double(1 << 53)
-    }
-}
-
-/// CJK genre words, matched anywhere in a folded genre tag. Data matched
-/// against tags written by taggers and servers, never shown as UI copy.
-enum ListeningGenreTerms {
-    static let pop: [String] = ["流行", "国语", "國語", "粤语", "粵語", "华语", "華語", "港台", "ポップ", "歌谣", "歌謠"]
-    static let rock: [String] = ["摇滚", "搖滾", "金属", "金屬", "朋克", "ロック"]
-    static let electronic: [String] = ["电子", "電子", "舞曲", "エレクトロ", "テクノ"]
-    static let classical: [String] = ["古典", "交响", "交響", "歌剧", "歌劇", "室内乐", "室內樂", "クラシック"]
-    static let jazz: [String] = ["爵士", "蓝调", "藍調", "ジャズ", "ブルース"]
-    static let soundtrack: [String] = ["原声", "原聲", "影视", "影視", "电影", "電影", "动漫", "動漫", "动画", "動畫", "游戏", "遊戲", "配乐", "配樂", "サウンドトラック", "アニメ"]
-    static let folk: [String] = ["民谣", "民謠", "乡村", "鄉村", "民歌", "フォーク"]
-    static let hipHop: [String] = ["说唱", "說唱", "嘻哈", "饶舌", "饒舌", "ヒップホップ"]
-    static let easyListening: [String] = ["轻音乐", "輕音樂", "纯音乐", "純音樂", "新世纪", "新世紀", "器乐", "器樂", "钢琴", "鋼琴", "冥想", "放松", "放鬆", "ヒーリング"]
 }

@@ -1204,7 +1204,7 @@ private struct MacSTTabBar<Value: Hashable>: View {
 }
 
 /// 和 `MacSTPicker` 一样的描边下拉盒子,但菜单内容自己给:可以分组、带副标题和勾。
-private struct MacAIChoiceMenu<Items: View>: View {
+struct MacAIChoiceMenu<Items: View>: View {
     let title: String
     var width: CGFloat = 260
     private let items: Items
@@ -1701,7 +1701,7 @@ struct MacSTButton: View {
     }
 }
 
-private struct MacSTTextField: View {
+struct MacSTTextField: View {
     @Binding var text: String
     let prompt: String
     var secure = false
@@ -1765,7 +1765,7 @@ private struct MacAIModelField: View {
     }
 }
 
-private struct MacSTIntelligenceView: View {
+struct MacSTIntelligenceView: View {
     /// 「功能」管每个功能交给谁,「服务」管每项服务怎么连。
     private enum Tab: Hashable {
         case features
@@ -1838,6 +1838,7 @@ private struct MacSTIntelligenceView: View {
                 defaultEngineSection
                 automaticFeatureSection
                 onDemandFeatureSection
+                MacAISongTaggingSettingsSection()
             case .services:
                 serviceSwitcherSection
                 switch resolvedServiceSelection {
@@ -2062,23 +2063,8 @@ private struct MacSTIntelligenceView: View {
         )
     }
 
-    private var onDemandFeatureSection: some View {
-        MacSTSection(
-            String(localized: "ai_features_on_demand_section"),
-            help: String(localized: "ai_features_on_demand_footer")
-        ) {
-            MacSTGroup {
-                routeRow(.tagCleanup, title: AIFeature.tagCleanup.localizedTitle, divider: false)
-                    .settingsAnchor("intelligence.routes")
-                routeRow(.songDiscovery, title: AIFeature.songDiscovery.localizedTitle)
-                routeRow(.libraryInsight, title: AIFeature.libraryInsight.localizedTitle)
-                routeRow(.listeningMood, title: AIFeature.listeningMood.localizedTitle)
-            }
-        }
-    }
-
     /// 一个功能交给谁。开关下面那行叫「由谁处理」,按需功能直接用功能名。
-    private func routeRow(
+    func routeRow(
         _ feature: AIFeature,
         title: String? = nil,
         divider: Bool = true
